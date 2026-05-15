@@ -1,0 +1,116 @@
+package channels
+
+import (
+	"context"
+	"net/http"
+	"time"
+)
+
+type ResponseClass int
+
+const (
+	ClassOk ResponseClass = iota
+	ClassRateLimited
+	ClassAuthExpired
+	ClassRetryable
+	ClassFatal
+)
+
+func (c ResponseClass) String() string {
+	switch c {
+	case ClassOk:
+		return "ok"
+	case ClassRateLimited:
+		return "rate_limited"
+	case ClassAuthExpired:
+		return "auth_expired"
+	case ClassRetryable:
+		return "retryable"
+	case ClassFatal:
+		return "fatal"
+	}
+	return "unknown"
+}
+
+type Verdict int
+
+const (
+	VerdictHealthy Verdict = iota
+	VerdictExpire
+	VerdictRefresh
+)
+
+type State map[string]any
+
+func (s State) String(key string) string {
+	if v, ok := s[key].(string); ok {
+		return v
+	}
+	return ""
+}
+
+type Account struct {
+	ID         string
+	ChannelID  string
+	Name       string
+	Credential string
+	Metadata   map[string]any
+}
+
+type InboundRequest struct {
+	ChannelID string
+	Method    string
+	Path      string
+	RawQuery  string
+	Headers   http.Header
+	Body      []byte
+}
+
+type OutboundRequest struct {
+	Method  string
+	URL     string
+	Headers http.Header
+	Body    []byte
+	Timeout time.Duration
+}
+
+type OutboundResponse struct {
+	Status      int
+	Headers     http.Header
+	Body        []byte
+	BodyPreview []byte
+}
+
+type Transport interface {
+	Do(ctx context.Context, req *OutboundRequest) (*OutboundResponse, error)
+}
+
+type Lease struct {
+	SessionID string
+	AccountID string
+	ChannelID string
+	Key       string
+	State     State
+
+	releaseFn func(Verdict)
+}
+
+func NewLease(sessionID, accountID, channelID, key string, state State, release func(Verdict)) *Lease {
+	return &Lease{
+		SessionID: sessionID,
+		AccountID: accountID,
+		ChannelID: channelID,
+		Key:       key,
+		State:     state,
+		releaseFn: release,
+	}
+}
+
+func (l *Lease) Release(v Verdict) {
+	if l == nil || l.releaseFn == nil {
+		return
+	}
+	fn := l.releaseFn
+	l.releaseFn = nil
+	fn(v)
+}

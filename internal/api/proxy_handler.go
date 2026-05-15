@@ -1,0 +1,87 @@
+package api
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+
+	"any-reverse/internal/channels"
+	"any-reverse/internal/orchestration"
+)
+
+type ProxyHandler struct {
+	registry *channels.Registry
+	runner   *orchestration.Runner
+}
+
+func NewProxyHandler(reg *channels.Registry, runner *orchestration.Runner) *ProxyHandler {
+	return &ProxyHandler{registry: reg, runner: runner}
+}
+
+func (h *ProxyHandler) Handle(w http.ResponseWriter, r *http.Request) {
+	channelID := r.PathValue("id")
+	if channelID == "" {
+		writeJSONError(w, http.StatusNotFound, "missing channel id")
+		return
+	}
+	if _, ok := h.registry.Get(channelID); !ok {
+		writeJSONError(w, http.StatusNotFound, "channel not registered: "+channelID)
+		return
+	}
+
+	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "read body: "+err.Error())
+		return
+	}
+
+	prefix := "/channels/" + channelID
+	path := strings.TrimPrefix(r.URL.Path, prefix)
+	if path == "" {
+		path = "/"
+	}
+
+	in := &channels.InboundRequest{
+		ChannelID: channelID,
+		Method:    r.Method,
+		Path:      path,
+		RawQuery:  r.URL.RawQuery,
+		Headers:   r.Header.Clone(),
+		Body:      body,
+	}
+
+	outcome, err := h.runner.Execute(r.Context(), in)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	for k, vs := range outcome.Response.Headers {
+		if shouldDropHeader(k) {
+			continue
+		}
+		for _, v := range vs {
+			w.Header().Add(k, v)
+		}
+	}
+	w.Header().Set("X-Reverse-Channel", channelID)
+	w.Header().Set("X-Reverse-Class", outcome.Class.String())
+	w.WriteHeader(outcome.Response.Status)
+	_, _ = w.Write(outcome.Response.Body)
+}
+
+func shouldDropHeader(name string) bool {
+	switch strings.ToLower(name) {
+	case "content-length", "transfer-encoding", "connection", "keep-alive",
+		"proxy-authenticate", "proxy-authorization", "te", "trailer", "upgrade":
+		return true
+	}
+	return false
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": msg})
+}

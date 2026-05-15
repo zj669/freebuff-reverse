@@ -1,0 +1,75 @@
+package channels
+
+import (
+	"context"
+	"net/http"
+	"time"
+)
+
+type ChannelAdapter interface {
+	ID() string
+	InboundPathPrefix() string
+
+	SessionPolicy() SessionPolicy
+	AuthFlow() AuthFlow
+
+	PrepareOutbound(ctx context.Context, lease *Lease, in *InboundRequest) (*OutboundRequest, error)
+	ClassifyResponse(status int, headers http.Header, bodyPreview []byte) ResponseClass
+}
+
+type SessionPolicy interface {
+	SelectionKey(in *InboundRequest) string
+	SessionTTL() time.Duration
+	MaxSessionsPerAccount() int
+	MaxConcurrentPerSession() int
+
+	CreateSession(ctx context.Context, acc Account, key string, tp Transport) (State, error)
+	ClassifySessionHealth(s State, c ResponseClass) Verdict
+
+	Heartbeat(ctx context.Context, acc Account, s State, tp Transport) error
+}
+
+type AuthFlow interface {
+	EnsureAuthenticated(ctx context.Context, acc *Account) error
+	CredentialExpired(acc *Account) bool
+}
+
+type NoopSessionPolicy struct {
+	TTL            time.Duration
+	MaxPerAccount  int
+	MaxConcurrency int
+}
+
+func (p NoopSessionPolicy) SelectionKey(in *InboundRequest) string { return in.ChannelID }
+func (p NoopSessionPolicy) SessionTTL() time.Duration {
+	if p.TTL == 0 {
+		return 24 * time.Hour
+	}
+	return p.TTL
+}
+func (p NoopSessionPolicy) MaxSessionsPerAccount() int {
+	if p.MaxPerAccount == 0 {
+		return 1 << 30
+	}
+	return p.MaxPerAccount
+}
+func (p NoopSessionPolicy) MaxConcurrentPerSession() int {
+	if p.MaxConcurrency == 0 {
+		return 1 << 30
+	}
+	return p.MaxConcurrency
+}
+func (p NoopSessionPolicy) CreateSession(_ context.Context, _ Account, _ string, _ Transport) (State, error) {
+	return State{}, nil
+}
+func (p NoopSessionPolicy) ClassifySessionHealth(_ State, c ResponseClass) Verdict {
+	switch c {
+	case ClassAuthExpired, ClassFatal:
+		return VerdictExpire
+	default:
+		return VerdictHealthy
+	}
+}
+func (p NoopSessionPolicy) Heartbeat(_ context.Context, _ Account, _ State, _ Transport) error {
+	return nil
+}
