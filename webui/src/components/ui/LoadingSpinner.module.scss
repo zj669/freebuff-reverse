@@ -1,0 +1,26 @@
+.spinner {
+  display: inline-block;
+  border-style: solid;
+  border-color: currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spinner-rotate 0.7s linear infinite;
+}
+
+.sm {
+  width: 10px;
+  height: 10px;
+  border-width: 2px;
+}
+
+.md {
+  width: 16px;
+  height: 16px;
+  border-width: 2px;
+}
+
+@keyframes spinner-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}

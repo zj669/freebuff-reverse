@@ -1,0 +1,22 @@
+@use 'variables' as *;
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-md;
+}
+
+.toolbar {
+  display: flex;
+  align-items: flex-end;
+  gap: $spacing-md;
+  flex-wrap: wrap;
+}
+
+.filterChannel {
+  min-width: 200px;
+}
+
+.filterLimit {
+  width: 120px;
+}

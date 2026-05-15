@@ -1,0 +1,168 @@
+{
+  "app": {
+    "title": "any-reverse · 反代控制面",
+    "subtitle": "管理后台",
+    "connected": "已连接"
+  },
+  "nav": {
+    "overview": "总览",
+    "channels": "渠道",
+    "accounts": "账号",
+    "sessions": "会话",
+    "logs": "请求日志"
+  },
+  "common": {
+    "refresh": "刷新",
+    "cancel": "取消",
+    "confirm": "确认",
+    "delete": "删除",
+    "save": "保存",
+    "loading": "加载中...",
+    "empty": "暂无数据",
+    "all": "全部",
+    "search": "搜索",
+    "create": "新建",
+    "edit": "编辑",
+    "actions": "操作",
+    "yes": "是",
+    "no": "否",
+    "unknown": "未知",
+    "error": {
+      "generic": "操作失败"
+    }
+  },
+  "overview": {
+    "title": "总览",
+    "stat": {
+      "channels": "渠道数",
+      "accounts": "账号数",
+      "sessions": "活跃会话",
+      "successRate": "成功率(近100条)"
+    },
+    "recentLogs": "最近请求"
+  },
+  "channels": {
+    "title": "渠道",
+    "hint": "渠道由后端代码注册，此处只读",
+    "emptyHint": "尚未注册任何 channel adapter",
+    "col": {
+      "id": "ID",
+      "inboundPath": "入站路径",
+      "sessionTtl": "会话 TTL",
+      "maxPerAccount": "账号上限",
+      "maxConcurrent": "并发上限",
+      "hasAuthFlow": "Auth Flow",
+      "activeSessions": "活跃会话"
+    }
+  },
+  "accounts": {
+    "title": "账号",
+    "create": "新建账号",
+    "filter": {
+      "channel": "按渠道过滤"
+    },
+    "cooldown": "冷却中",
+    "col": {
+      "name": "名称",
+      "channel": "渠道",
+      "priority": "优先级",
+      "status": "状态",
+      "sessions": "会话",
+      "cooldown": "冷却",
+      "failures": "失败",
+      "updated": "更新时间"
+    },
+    "status": {
+      "active": "启用",
+      "inactive": "停用"
+    },
+    "deleteConfirm": {
+      "title": "删除账号",
+      "message": "确认删除该账号？此操作无法撤销。"
+    },
+    "notify": {
+      "created": "账号已创建",
+      "updated": "账号已更新",
+      "deleted": "账号已删除",
+      "fetchError": "拉取账号列表失败",
+      "deleteError": "删除账号失败"
+    },
+    "form": {
+      "title": {
+        "create": "新建账号",
+        "edit": "编辑账号"
+      },
+      "field": {
+        "channel": "渠道",
+        "name": "名称",
+        "credential": "凭据",
+        "priority": "优先级",
+        "rpmLimit": "RPM 上限",
+        "isActive": "启用",
+        "metadata": "元数据 (JSON)"
+      },
+      "placeholder": {
+        "credential": "凭据 (write-only，不会回显)",
+        "metadata": "{}"
+      },
+      "hint": {
+        "channelLocked": "编辑模式下渠道不可修改",
+        "credentialEdit": "保留为空则不更新凭据"
+      },
+      "error": {
+        "metadataJson": "元数据必须是合法 JSON 对象",
+        "required": "此字段必填",
+        "channelRequired": "请选择渠道",
+        "nameRequired": "请输入名称",
+        "credentialRequired": "请输入凭据"
+      }
+    }
+  },
+  "sessions": {
+    "title": "会话",
+    "hint": "内存中的活跃会话（每 5s 自动刷新）",
+    "empty": "暂无活跃会话",
+    "col": {
+      "id": "ID",
+      "channel": "渠道",
+      "account": "账号",
+      "key": "选择键",
+      "health": "健康",
+      "concurrency": "并发",
+      "created": "创建时间",
+      "expires": "过期时间"
+    },
+    "health": {
+      "healthy": "健康",
+      "expired": "已过期",
+      "refreshing": "刷新中"
+    }
+  },
+  "logs": {
+    "title": "请求日志",
+    "empty": "暂无日志",
+    "filter": {
+      "channel": "按渠道过滤",
+      "limit": "条数"
+    },
+    "col": {
+      "time": "时间",
+      "channel": "渠道",
+      "method": "方法",
+      "path": "路径",
+      "status": "状态",
+      "class": "分类",
+      "latency": "耗时",
+      "account": "账号",
+      "error": "错误"
+    },
+    "class": {
+      "ok": "ok",
+      "rate_limited": "限流",
+      "auth_expired": "鉴权过期",
+      "retryable": "可重试",
+      "fatal": "致命",
+      "unknown": "未知"
+    }
+  }
+}

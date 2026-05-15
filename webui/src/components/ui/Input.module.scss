@@ -1,0 +1,61 @@
+@use 'variables' as *;
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-xs;
+}
+
+.label {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+
+.input {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-family: inherit;
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+  transition:
+    border-color $transition-fast,
+    background-color $transition-fast;
+
+  &:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+
+  &::placeholder {
+    color: var(--muted);
+  }
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
+.invalid {
+  border-color: var(--bad);
+
+  &:focus {
+    border-color: var(--bad);
+  }
+}
+
+.error {
+  font-size: 11px;
+  color: var(--bad);
+}
+
+.hint {
+  font-size: 11px;
+  color: var(--muted);
+}

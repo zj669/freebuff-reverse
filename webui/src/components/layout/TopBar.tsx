@@ -1,0 +1,38 @@
+import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import styles from './TopBar.module.scss';
+
+function formatClock(date: Date): string {
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+export function TopBar() {
+  const { t } = useTranslation();
+  const [clock, setClock] = useState<string>(() => formatClock(new Date()));
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setClock(formatClock(new Date()));
+    }, 1000);
+    return () => {
+      window.clearInterval(id);
+    };
+  }, []);
+
+  return (
+    <header className={styles.topbar}>
+      <div className={styles.title}>{t('app.title')}</div>
+      <div className={styles.meta}>
+        <span className={styles.subtitle}>{t('app.subtitle')}</span>
+        <span className={styles.separator}>·</span>
+        <span className={styles.connected}>
+          <span className={styles.indicator} aria-hidden="true" />
+          {t('app.connected')}
+        </span>
+        <span className={styles.separator}>·</span>
+        <span className={styles.clock}>{clock}</span>
+      </div>
+    </header>
+  );
+}

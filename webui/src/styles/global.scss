@@ -1,0 +1,23 @@
+// Single global entry point. Imported once in main.tsx.
+// Order matters: reset before themes before components.
+
+@use 'variables' as *;
+@use 'reset';
+@use 'themes';
+@use 'mixins';
+@use 'components';
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: $font-family;
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+#root {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
