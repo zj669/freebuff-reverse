@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/frontend/state-and-api.md", "reason": "Verify Wrong-vs-Correct examples are not present: no page calls apiClient; no service caches; no compound selectors; store actions re-throw."}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Verify type-check passes (strict mode); no any without justification; review checklist."}
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "Verify layer import compliance: services/api → utils + types only; utils → types only (no react/axios/zustand)."}

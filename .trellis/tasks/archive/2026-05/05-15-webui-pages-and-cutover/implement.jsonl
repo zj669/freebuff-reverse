@@ -1,0 +1,9 @@
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "pages/ + features/<domain>/ rules; one page = one file; layered import compliance."}
+{"file": ".trellis/spec/frontend/state-and-api.md", "reason": "Pages consume stores via narrow selectors; never call apiClient directly; error handling pattern."}
+{"file": ".trellis/spec/frontend/component-conventions.md", "reason": "Props shape, named exports, accessibility, feature-folder organization."}
+{"file": ".trellis/spec/frontend/styling-and-theming.md", "reason": "CSS Modules per page; reuse global .badge/.empty/.toolbar; @use 'variables' as * rule (Child 02 deviation)."}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Strict TS, no Chinese literals in TSX, polling cleanup, review checklist."}
+{"file": ".trellis/tasks/05-15-webui-react-rewrite/prd.md", "reason": "Parent PRD: overall scope + final acceptance criteria the cutover gate must satisfy."}
+{"file": ".trellis/tasks/05-15-webui-react-rewrite/design.md", "reason": "§3 data contracts (exact wire field names per page), §5 polling cadences (Overview/Sessions 5s; rest 15s), §7 build verification."}
+{"file": ".trellis/tasks/05-15-webui-react-rewrite/implement.md", "reason": "Phase 4 acceptance script — the parent's cutover verification commands."}
+{"file": ".trellis/tasks/archive/2026-05/05-15-webui-theming-styles/research/spec-deviation-sass-additionaldata.md", "reason": "Carry-forward note: every page-level .module.scss using $-tokens needs @use 'variables' as *;."}

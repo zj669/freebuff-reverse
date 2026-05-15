@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/frontend/index.md", "reason": "Parent design's authoritative source for tech-stack pins and endpoint table."}
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "Defines webui/ vs web/ split and layer import rules."}
+{"file": ".trellis/spec/frontend/tech-stack.md", "reason": "Canonical vite.config.ts / tsconfig / eslint / package.json scripts."}
+{"file": ".trellis/spec/frontend/state-and-api.md", "reason": "apiClient + service object + Zustand store conventions."}
+{"file": ".trellis/spec/frontend/component-conventions.md", "reason": "Props shape, variants, file co-location."}
+{"file": ".trellis/spec/frontend/styling-and-theming.md", "reason": "Token table, BEM-ish + CSS Modules camelCase rule."}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Strict TS rules, ESLint config, review checklist."}

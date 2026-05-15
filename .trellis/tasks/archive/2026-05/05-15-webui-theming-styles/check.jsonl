@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/styling-and-theming.md", "reason": "Verify: dark default tokens match legacy; no hardcoded hex outside variables.scss/themes.scss; CSS Modules camelCase."}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Verify lint passes; review checklist."}

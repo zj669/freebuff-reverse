@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Final review checklist; lint + type-check; no Chinese literals; polling cleanup."}
+{"file": ".trellis/spec/frontend/state-and-api.md", "reason": "Verify pages do not call apiClient directly; narrow selectors only."}
+{"file": ".trellis/tasks/05-15-webui-react-rewrite/prd.md", "reason": "Cross-check acceptance criteria are all met."}
+{"file": ".trellis/tasks/05-15-webui-react-rewrite/implement.md", "reason": "Run the §Phase 4 cutover verification block end-to-end."}

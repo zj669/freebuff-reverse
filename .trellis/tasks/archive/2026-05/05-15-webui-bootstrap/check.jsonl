@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/frontend/tech-stack.md", "reason": "Verify ls web/ shows exactly embed.go + index.html; verify pinned versions match exactly."}
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "Verify webui/ layout and .gitignore contents."}

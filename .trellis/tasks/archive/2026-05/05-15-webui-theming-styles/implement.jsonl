@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/styling-and-theming.md", "reason": "Authoritative: SCSS variables canonical block, themes.scss CSS vars (dark default + light variant), components.scss primitives, global.scss wiring, Wrong-vs-Correct examples."}
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "styles/ directory layout (variables.scss / themes.scss / reset.scss / global.scss / components.scss / mixins.scss)."}
+{"file": ".trellis/tasks/05-15-webui-react-rewrite/prd.md", "reason": "Parent PRD: scope/deviations; confirms zh-CN only and that legacy palette must be preserved."}
+{"file": ".trellis/tasks/05-15-webui-react-rewrite/design.md", "reason": "Parent design §6 Theme Tokens — exact hex values to preserve; §2 boundaries — this task writes only webui/src/styles/."}

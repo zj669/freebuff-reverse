@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/frontend/tech-stack.md", "reason": "Canonical package.json deps, vite.config.ts, tsconfig.json, eslint.config.js, .prettierrc — copy verbatim."}
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "webui/ vs web/ split rules; .gitignore contents; verifies layout."}
+{"file": ".trellis/tasks/05-15-webui-react-rewrite/prd.md", "reason": "Parent PRD: scope, deviations (auth deferred), deferred follow-ups (metrics+quota)."}
+{"file": ".trellis/tasks/05-15-webui-react-rewrite/design.md", "reason": "Parent design: §1 architecture, §2 child boundaries (this task owns config + shell only)."}
+{"file": ".trellis/tasks/05-15-webui-react-rewrite/implement.md", "reason": "Parent orchestration: Phase 1 hand-off requirements + parent's cross-check commands."}

@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Final review checklist; lint + type-check + import-layer compliance."}
+{"file": ".trellis/spec/frontend/tech-stack.md", "reason": "Verify ls web/ produces exactly embed.go + index.html; verify pinned versions."}
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "Verify layer import rules and naming conventions."}

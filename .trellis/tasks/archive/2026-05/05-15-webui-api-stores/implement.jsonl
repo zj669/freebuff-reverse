@@ -1,0 +1,9 @@
+{"file": ".trellis/spec/frontend/state-and-api.md", "reason": "Authoritative: apiClient class skeleton, ApiError shape, service object contracts for channels/accounts/sessions/logs, Zustand store conventions, error handling rules, Wrong-vs-Correct examples."}
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "Layer import rules (services/api/* → utils, types only; pages must not call apiClient); naming conventions for stores (use<Name>Store), services (<resource>Api), types."}
+{"file": ".trellis/tasks/05-15-webui-react-rewrite/prd.md", "reason": "Parent PRD §Out-of-scope: useAuthStore deferred; no caching; no auth header in v1."}
+{"file": ".trellis/tasks/05-15-webui-react-rewrite/design.md", "reason": "Parent design §3 Data Contracts — exact wire-format JSON field names for Channel/Account/AccountInput/Session/LogEntry/AccountRuntime; §5 Stores Map."}
+{"file": "internal/api/admin_handler.go", "reason": "Reference: backend Go source for admin endpoints — channelView, accountView, createAccountReq shapes."}
+{"file": "internal/accounts/record.go", "reason": "Reference: Account Record JSON tags — note credential is json:\"-\" (never returned by GET)."}
+{"file": "internal/accounts/pool.go", "reason": "Reference: Pool.Snapshot field names (AccountRuntime wire shape)."}
+{"file": "internal/session/session.go", "reason": "Reference: Session Snapshot JSON tag names."}
+{"file": "internal/logs/repo.go", "reason": "Reference: logs.Entry JSON tag names + Query shape."}

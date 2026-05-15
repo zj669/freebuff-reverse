@@ -1,0 +1,32 @@
+{
+  "id": "webui-react-rewrite",
+  "name": "webui-react-rewrite",
+  "title": "Frontend React Rewrite (parent)",
+  "description": "Replace hand-written web/index.html with a React 19 + TS + Vite single-file admin UI per .trellis/spec/frontend/*. Parent task: owns requirement set, child task map, integration verification.",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P1",
+  "creator": "zj669",
+  "assignee": "zj669",
+  "createdAt": "2026-05-15",
+  "completedAt": "2026-05-15",
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "05-15-webui-bootstrap",
+    "05-15-webui-theming-styles",
+    "05-15-webui-api-stores",
+    "05-15-webui-layout-routing",
+    "05-15-webui-pages-and-cutover"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
