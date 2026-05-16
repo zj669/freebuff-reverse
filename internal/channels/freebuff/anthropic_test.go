@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -384,25 +385,23 @@ func TestAddCodebuffStopPreservesExistingStops(t *testing.T) {
 func TestPrepareStreamOutboundSupportsAnthropicMessages(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
+	var runStarted bool
 	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
-		switch idx {
-		case 0:
+		path := mustPath(t, req.URL)
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session":
 			return &channels.OutboundResponse{Status: http.StatusNoContent, Headers: http.Header{}}, nil
-		case 1:
+		case req.Method == http.MethodPost && path == "/api/v1/freebuff/session":
 			return jsonResponse(200, map[string]any{
 				"status":     "active",
 				"instanceId": "inst-1",
 				"model":      "minimax/minimax-m2.7",
 			}), nil
-		case 2:
-			if got, want := mustPath(t, req.URL), "/api/v1/agent-runs"; got != want {
-				t.Fatalf("run start path = %s, want %s", got, want)
-			}
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(string(req.Body), agentID) && strings.Contains(string(req.Body), "START"):
+			runStarted = true
 			return jsonResponse(200, map[string]any{"runId": "run-anthropic"}), nil
-		default:
-			t.Fatalf("unexpected request index %d", idx)
-			return nil, nil
 		}
+		return nil, errors.New("unexpected request")
 	}
 
 	state, err := a.CreateSession(context.Background(), account(), "freebuff|minimax/minimax-m2.7", tp)
@@ -427,6 +426,9 @@ func TestPrepareStreamOutboundSupportsAnthropicMessages(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("prepare stream outbound: %v", err)
+	}
+	if !runStarted {
+		t.Fatal("run start was not called")
 	}
 	if got, want := mustPath(t, out.URL), "/api/v1/chat/completions"; got != want {
 		t.Fatalf("out path = %s, want %s", got, want)

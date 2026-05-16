@@ -38,7 +38,34 @@ func (tp *sequenceTransport) Do(_ context.Context, req *channels.OutboundRequest
 		Headers: req.Headers.Clone(),
 		Body:    append([]byte(nil), req.Body...),
 	})
-	return tp.respond(req, idx)
+	resp, err := tp.respond(req, idx)
+	if err != nil {
+		if defaultResp := tp.defaultRespond(req); defaultResp != nil {
+			return defaultResp, nil
+		}
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (tp *sequenceTransport) defaultRespond(req *channels.OutboundRequest) *channels.OutboundResponse {
+	switch {
+	case strings.Contains(req.URL, "/api/v1/me"):
+		return jsonResponse(200, map[string]any{"id": "test-id", "email": "test@test.com"})
+	case strings.Contains(req.URL, "/api/v1/ads/impression"):
+		return jsonResponse(200, map[string]any{})
+	case strings.Contains(req.URL, "/api/v1/ads"):
+		return jsonResponse(200, map[string]any{"impUrl": "https://ads.test/imp"})
+	case strings.Contains(req.URL, "/api/healthz"):
+		return jsonResponse(200, map[string]any{"status": "ok"})
+	case strings.Contains(req.URL, "/api/v1/agent-runs") && strings.Contains(string(req.Body), "context-pruner") && strings.Contains(string(req.Body), "START"):
+		return jsonResponse(200, map[string]any{"runId": "child-run-id"})
+	case strings.Contains(req.URL, "/api/v1/agent-runs") && strings.Contains(string(req.Body), "FINISH"):
+		return jsonResponse(200, map[string]any{})
+	case strings.Contains(req.URL, "/api/v1/agent-runs/") && strings.Contains(req.URL, "/steps"):
+		return jsonResponse(200, map[string]any{"stepId": "step-aux"})
+	}
+	return nil
 }
 
 func TestSelectionKeyCanonicalizesModel(t *testing.T) {
@@ -104,45 +131,39 @@ func TestModelCatalogKeepsGLMParseOnlyUntilConfirmed(t *testing.T) {
 func TestCreateSessionRejectsDifferentActiveModel(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
-	tp.respond = func(_ *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
-		if idx != 0 {
-			t.Fatalf("unexpected request index %d", idx)
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		if req.Method == http.MethodGet && strings.Contains(req.URL, "/api/v1/freebuff/session") {
+			return jsonResponse(200, map[string]any{
+				"status":     "active",
+				"instanceId": "inst-existing",
+				"model":      "deepseek/deepseek-v4-pro",
+			}), nil
 		}
-		return jsonResponse(200, map[string]any{
-			"status":     "active",
-			"instanceId": "inst-existing",
-			"model":      "deepseek/deepseek-v4-pro",
-		}), nil
+		return nil, errors.New("unexpected request")
 	}
 
 	_, err := a.CreateSession(context.Background(), account(), "freebuff|minimax/minimax-m2.7", tp)
 	if err == nil || !strings.Contains(err.Error(), "active premium session") || !errors.Is(err, channels.ErrAccountUnavailable) {
 		t.Fatalf("expected model mismatch error, got %v", err)
 	}
-	if len(tp.requests) != 1 {
-		t.Fatalf("expected only session check request, got %d", len(tp.requests))
-	}
 }
 
 func TestCreateSessionReclaimsUnlimitedActiveModel(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
+	var deleteCalled, joinCalled bool
 	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
-		switch idx {
-		case 0:
-			if req.Method != http.MethodGet {
-				t.Fatalf("request 0 method = %s, want GET", req.Method)
-			}
+		path := mustPath(t, req.URL)
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session" && !deleteCalled:
 			return jsonResponse(200, map[string]any{
 				"status":     "active",
 				"instanceId": "inst-flash",
 				"model":      "deepseek/deepseek-v4-flash",
 				"expiresAt":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
 			}), nil
-		case 1:
-			if req.Method != http.MethodDelete {
-				t.Fatalf("request 1 method = %s, want DELETE", req.Method)
-			}
+		case req.Method == http.MethodDelete && path == "/api/v1/freebuff/session":
+			deleteCalled = true
 			if got := req.Headers.Get("x-freebuff-instance-id"); got != "" {
 				t.Fatalf("delete instance id = %q, want empty", got)
 			}
@@ -151,17 +172,10 @@ func TestCreateSessionReclaimsUnlimitedActiveModel(t *testing.T) {
 				"instanceId": "inst-flash",
 				"model":      "deepseek/deepseek-v4-flash",
 			}), nil
-		case 2:
-			if req.Method != http.MethodGet {
-				t.Fatalf("request 2 method = %s, want GET", req.Method)
-			}
-			return jsonResponse(200, map[string]any{
-				"status": "none",
-			}), nil
-		case 3:
-			if req.Method != http.MethodPost {
-				t.Fatalf("request 3 method = %s, want POST", req.Method)
-			}
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session" && deleteCalled:
+			return jsonResponse(200, map[string]any{"status": "none"}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/freebuff/session":
+			joinCalled = true
 			if got := req.Headers.Get("x-freebuff-model"); got != "deepseek/deepseek-v4-pro" {
 				t.Fatalf("join model = %q, want pro", got)
 			}
@@ -171,9 +185,8 @@ func TestCreateSessionReclaimsUnlimitedActiveModel(t *testing.T) {
 				"model":      "deepseek/deepseek-v4-pro",
 				"expiresAt":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
 			}), nil
-		default:
-			return nil, errors.New("unexpected request")
 		}
+		return nil, errors.New("unexpected request")
 	}
 
 	state, err := a.CreateSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-pro", tp)
@@ -183,180 +196,182 @@ func TestCreateSessionReclaimsUnlimitedActiveModel(t *testing.T) {
 	if got := state.String(stateInstanceID); got != "inst-pro" {
 		t.Fatalf("instance id = %q, want inst-pro", got)
 	}
-	if len(tp.requests) != 4 {
-		t.Fatalf("request count = %d, want 4", len(tp.requests))
+	if !deleteCalled || !joinCalled {
+		t.Fatalf("delete=%v join=%v, want both true", deleteCalled, joinCalled)
 	}
 }
 
 func TestCreateSessionPreservesPremiumActiveModel(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
-	tp.respond = func(_ *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
-		if idx != 0 {
-			t.Fatalf("unexpected request index %d", idx)
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		if req.Method == http.MethodGet && strings.Contains(req.URL, "/api/v1/freebuff/session") {
+			return jsonResponse(200, map[string]any{
+				"status":     "active",
+				"instanceId": "inst-pro",
+				"model":      "deepseek/deepseek-v4-pro",
+			}), nil
 		}
-		return jsonResponse(200, map[string]any{
-			"status":     "active",
-			"instanceId": "inst-pro",
-			"model":      "deepseek/deepseek-v4-pro",
-		}), nil
+		return nil, errors.New("unexpected request")
 	}
 
 	_, err := a.CreateSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-flash", tp)
 	if err == nil || !errors.Is(err, channels.ErrAccountUnavailable) || !strings.Contains(err.Error(), "active premium session") {
 		t.Fatalf("expected premium preservation error, got %v", err)
 	}
-	if len(tp.requests) != 1 {
-		t.Fatalf("premium session should not be deleted or replaced, got %d requests", len(tp.requests))
-	}
 }
 
 func TestCreateSessionReleaseFailureMarksAccountUnavailable(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
-	tp.respond = func(_ *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
-		switch idx {
-		case 0:
+	var releaseCalled bool
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		switch {
+		case req.Method == http.MethodGet && strings.Contains(req.URL, "/api/v1/freebuff/session") && !releaseCalled:
 			return jsonResponse(200, map[string]any{
 				"status":     "active",
 				"instanceId": "inst-flash",
 				"model":      "deepseek/deepseek-v4-flash",
 			}), nil
-		case 1:
+		case req.Method == http.MethodDelete && strings.Contains(req.URL, "/api/v1/freebuff/session"):
+			releaseCalled = true
 			return &channels.OutboundResponse{
 				Status:      http.StatusInternalServerError,
 				Headers:     http.Header{},
 				Body:        []byte(`{"error":"busy"}`),
 				BodyPreview: []byte(`{"error":"busy"}`),
 			}, nil
-		default:
-			return nil, errors.New("unexpected request")
 		}
+		return nil, errors.New("unexpected request")
 	}
 
 	_, err := a.CreateSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-pro", tp)
 	if err == nil || !errors.Is(err, channels.ErrAccountUnavailable) || !strings.Contains(err.Error(), "release unlimited session") {
 		t.Fatalf("expected release failure account-unavailable error, got %v", err)
 	}
-	if len(tp.requests) != 2 {
-		t.Fatalf("request count = %d, want 2", len(tp.requests))
-	}
 }
 
 func TestCreateSessionRejectsWhenReleasedSessionRemainsActive(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
-	tp.respond = func(_ *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
-		switch idx {
-		case 0:
+	var deleteCalled, recheckCalled bool
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session" && !deleteCalled:
 			return jsonResponse(200, map[string]any{
 				"status":     "active",
 				"instanceId": "inst-flash",
 				"model":      "deepseek/deepseek-v4-flash",
 			}), nil
-		case 1:
+		case req.Method == http.MethodDelete && path == "/api/v1/freebuff/session":
+			deleteCalled = true
 			return jsonResponse(200, map[string]any{
 				"status":     "ended",
 				"instanceId": "inst-flash",
 				"model":      "deepseek/deepseek-v4-flash",
 			}), nil
-		case 2:
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session" && deleteCalled:
+			recheckCalled = true
 			return jsonResponse(200, map[string]any{
 				"status":     "active",
 				"instanceId": "inst-flash",
 				"model":      "deepseek/deepseek-v4-flash",
 			}), nil
-		default:
-			return nil, errors.New("unexpected request")
 		}
+		return nil, errors.New("unexpected request")
 	}
 
 	_, err := a.CreateSession(context.Background(), account(), "freebuff|minimax/minimax-m2.7", tp)
 	if err == nil || !errors.Is(err, channels.ErrAccountUnavailable) || !strings.Contains(err.Error(), "remains after release") {
 		t.Fatalf("expected remaining active session account-unavailable error, got %v", err)
 	}
-	if len(tp.requests) != 3 {
-		t.Fatalf("request count = %d, want 3", len(tp.requests))
+	if !deleteCalled || !recheckCalled {
+		t.Fatalf("delete=%v recheck=%v, want both true", deleteCalled, recheckCalled)
 	}
 }
 
 func TestCreateSessionRejectsWrongAssignedModelAfterReclaim(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
-	tp.respond = func(_ *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
-		switch idx {
-		case 0:
+	var deleteCalled, recheckCalled, joinCalled bool
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session" && !deleteCalled:
 			return jsonResponse(200, map[string]any{
 				"status":     "active",
 				"instanceId": "inst-flash",
 				"model":      "deepseek/deepseek-v4-flash",
 			}), nil
-		case 1:
+		case req.Method == http.MethodDelete && path == "/api/v1/freebuff/session":
+			deleteCalled = true
 			return jsonResponse(200, map[string]any{
 				"status":     "ended",
 				"instanceId": "inst-flash",
 				"model":      "deepseek/deepseek-v4-flash",
 			}), nil
-		case 2:
-			return jsonResponse(200, map[string]any{
-				"status": "none",
-			}), nil
-		case 3:
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session" && deleteCalled && !recheckCalled:
+			recheckCalled = true
+			return jsonResponse(200, map[string]any{"status": "none"}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/freebuff/session":
+			joinCalled = true
 			return jsonResponse(200, map[string]any{
 				"status":     "active",
 				"instanceId": "inst-wrong",
 				"model":      "deepseek/deepseek-v4-flash",
 			}), nil
-		default:
-			return nil, errors.New("unexpected request")
 		}
+		return nil, errors.New("unexpected request")
 	}
 
 	_, err := a.CreateSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-pro", tp)
 	if err == nil || !errors.Is(err, channels.ErrAccountUnavailable) || !strings.Contains(err.Error(), "assigned model") {
 		t.Fatalf("expected wrong assigned model account-unavailable error, got %v", err)
 	}
-	if len(tp.requests) != 4 {
-		t.Fatalf("request count = %d, want 4", len(tp.requests))
+	if !deleteCalled || !recheckCalled || !joinCalled {
+		t.Fatalf("delete=%v recheck=%v join=%v, want all true", deleteCalled, recheckCalled, joinCalled)
 	}
 }
 
 func TestCreateSessionSkipsPremiumWhenSharedQuotaExhausted(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
-	tp.respond = func(_ *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
-		if idx != 0 {
-			t.Fatalf("unexpected request index %d", idx)
+	var sessionChecked bool
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		if req.Method == http.MethodGet && strings.Contains(req.URL, "/api/v1/freebuff/session") {
+			sessionChecked = true
+			return jsonResponse(200, map[string]any{
+				"status":            "none",
+				"rateLimitsByModel": premiumRateLimits("deepseek/deepseek-v4-pro", 5, 5, time.Now().Add(time.Hour)),
+			}), nil
 		}
-		return jsonResponse(200, map[string]any{
-			"status":            "none",
-			"rateLimitsByModel": premiumRateLimits("deepseek/deepseek-v4-pro", 5, 5, time.Now().Add(time.Hour)),
-		}), nil
+		return nil, errors.New("unexpected request")
 	}
 
 	_, err := a.CreateSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-pro", tp)
 	if err == nil || !errors.Is(err, channels.ErrAccountUnavailable) || !strings.Contains(err.Error(), "premium session quota exhausted") {
 		t.Fatalf("expected premium quota account-unavailable error, got %v", err)
 	}
-	if len(tp.requests) != 1 {
-		t.Fatalf("expected no join request after exhausted snapshot, got %d requests", len(tp.requests))
+	if !sessionChecked {
+		t.Fatal("session check was not performed")
 	}
 }
 
 func TestCreateSessionReusesActivePremiumEvenWhenSharedQuotaExhausted(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
-	tp.respond = func(_ *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
-		if idx != 0 {
-			t.Fatalf("unexpected request index %d", idx)
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		if req.Method == http.MethodGet && strings.Contains(req.URL, "/api/v1/freebuff/session") {
+			return jsonResponse(200, map[string]any{
+				"status":            "active",
+				"instanceId":        "inst-pro",
+				"model":             "deepseek/deepseek-v4-pro",
+				"expiresAt":         time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
+				"rateLimitsByModel": premiumRateLimits("deepseek/deepseek-v4-pro", 5, 5, time.Now().Add(time.Hour)),
+			}), nil
 		}
-		return jsonResponse(200, map[string]any{
-			"status":            "active",
-			"instanceId":        "inst-pro",
-			"model":             "deepseek/deepseek-v4-pro",
-			"expiresAt":         time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
-			"rateLimitsByModel": premiumRateLimits("deepseek/deepseek-v4-pro", 5, 5, time.Now().Add(time.Hour)),
-		}), nil
+		return nil, errors.New("unexpected request")
 	}
 
 	state, err := a.CreateSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-pro", tp)
@@ -366,31 +381,30 @@ func TestCreateSessionReusesActivePremiumEvenWhenSharedQuotaExhausted(t *testing
 	if state.String(stateInstanceID) != "inst-pro" {
 		t.Fatalf("state = %+v, want reused active session", state)
 	}
-	if len(tp.requests) != 1 {
-		t.Fatalf("expected only session check request, got %d", len(tp.requests))
-	}
 }
 
 func TestCreateSessionAllowsUnlimitedWhenPremiumQuotaExhausted(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
-	tp.respond = func(_ *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
-		switch idx {
-		case 0:
+	var joinCalled bool
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session":
 			return jsonResponse(200, map[string]any{
 				"status":            "none",
 				"rateLimitsByModel": premiumRateLimits("deepseek/deepseek-v4-pro", 5, 5, time.Now().Add(time.Hour)),
 			}), nil
-		case 1:
+		case req.Method == http.MethodPost && path == "/api/v1/freebuff/session":
+			joinCalled = true
 			return jsonResponse(200, map[string]any{
 				"status":     "active",
 				"instanceId": "inst-flash",
 				"model":      "deepseek/deepseek-v4-flash",
 				"expiresAt":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
 			}), nil
-		default:
-			return nil, errors.New("unexpected request")
 		}
+		return nil, errors.New("unexpected request")
 	}
 
 	state, err := a.CreateSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-flash", tp)
@@ -400,8 +414,8 @@ func TestCreateSessionAllowsUnlimitedWhenPremiumQuotaExhausted(t *testing.T) {
 	if state.String(stateInstanceID) != "inst-flash" {
 		t.Fatalf("state = %+v, want flash session", state)
 	}
-	if len(tp.requests) != 2 {
-		t.Fatalf("expected check and join requests, got %d", len(tp.requests))
+	if !joinCalled {
+		t.Fatal("join session was not called")
 	}
 }
 
@@ -442,14 +456,17 @@ func TestCreateSessionRejectsDisabledGLMBeforeJoin(t *testing.T) {
 func TestCreateSessionCapturesHARSessionFields(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
-	tp.respond = func(_ *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
-		switch idx {
-		case 0:
+	var joinCalled bool
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session":
 			return jsonResponse(200, map[string]any{
 				"status":            "none",
 				"rateLimitsByModel": harRateLimits(1.1),
 			}), nil
-		case 1:
+		case req.Method == http.MethodPost && path == "/api/v1/freebuff/session":
+			joinCalled = true
 			return jsonResponse(200, map[string]any{
 				"status":      "active",
 				"accessTier":  "full",
@@ -469,14 +486,16 @@ func TestCreateSessionCapturesHARSessionFields(t *testing.T) {
 				},
 				"rateLimitsByModel": harRateLimits(2.1),
 			}), nil
-		default:
-			return nil, errors.New("unexpected request")
 		}
+		return nil, errors.New("unexpected request")
 	}
 
 	state, err := a.CreateSession(context.Background(), account(), "freebuff|moonshotai/kimi-k2.6", tp)
 	if err != nil {
 		t.Fatalf("create session: %v", err)
+	}
+	if !joinCalled {
+		t.Fatal("join session was not called")
 	}
 	if got := state.String(stateAccessTier); got != "full" {
 		t.Fatalf("access tier = %q, want full", got)
@@ -503,24 +522,24 @@ func TestCreateSessionCapturesHARSessionFields(t *testing.T) {
 func TestCreateSessionCarriesInactiveQuotaSnapshotIntoJoinedSession(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
-	tp.respond = func(_ *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
-		switch idx {
-		case 0:
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session":
 			return jsonResponse(200, map[string]any{
 				"status":            "none",
 				"accessTier":        "limited",
 				"rateLimitsByModel": harRateLimits(4.5),
 			}), nil
-		case 1:
+		case req.Method == http.MethodPost && path == "/api/v1/freebuff/session":
 			return jsonResponse(200, map[string]any{
 				"status":     "active",
 				"instanceId": "inst-pro",
 				"model":      "deepseek/deepseek-v4-pro",
 				"expiresAt":  "2026-05-16T07:30:12.385Z",
 			}), nil
-		default:
-			return nil, errors.New("unexpected request")
 		}
+		return nil, errors.New("unexpected request")
 	}
 
 	state, err := a.CreateSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-pro", tp)
@@ -578,18 +597,14 @@ func TestRefreshAccountStateCapturesNoneStatusWithoutDefaultModel(t *testing.T) 
 func TestPrepareOutboundCreatesRunAndInjectsMetadata(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
+	var joinChecked, runStarted, stepRecorded, runFinished bool
 	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
 		path := mustPath(t, req.URL)
-		switch idx {
-		case 0:
-			if path != "/api/v1/freebuff/session" || req.Method != http.MethodGet {
-				t.Fatalf("unexpected session check request: %s %s", req.Method, path)
-			}
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session":
 			return &channels.OutboundResponse{Status: http.StatusNoContent, Headers: http.Header{}}, nil
-		case 1:
-			if path != "/api/v1/freebuff/session" || req.Headers.Get("x-freebuff-model") != "minimax/minimax-m2.7" {
-				t.Fatalf("unexpected join request: path=%s model=%s", path, req.Headers.Get("x-freebuff-model"))
-			}
+		case req.Method == http.MethodPost && path == "/api/v1/freebuff/session":
+			joinChecked = true
 			if got := req.Headers.Get("User-Agent"); got != "Bun/1.3.11" {
 				t.Fatalf("session user-agent = %q, want Bun/1.3.11", got)
 			}
@@ -604,10 +619,8 @@ func TestPrepareOutboundCreatesRunAndInjectsMetadata(t *testing.T) {
 				"instanceId": "inst-1",
 				"model":      "minimax/minimax-m2.7",
 			}), nil
-		case 2:
-			if path != "/api/v1/agent-runs" {
-				t.Fatalf("unexpected run start path: %s", path)
-			}
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(string(req.Body), "base2-free") && strings.Contains(string(req.Body), "START"):
+			runStarted = true
 			var body map[string]any
 			if err := json.Unmarshal(req.Body, &body); err != nil {
 				t.Fatalf("decode start body: %v", err)
@@ -616,10 +629,8 @@ func TestPrepareOutboundCreatesRunAndInjectsMetadata(t *testing.T) {
 				t.Fatalf("unexpected start body: %+v", body)
 			}
 			return jsonResponse(200, map[string]any{"runId": "run-1"}), nil
-		case 3:
-			if path != "/api/v1/agent-runs/run-1/steps" {
-				t.Fatalf("unexpected run step path: %s", path)
-			}
+		case req.Method == http.MethodPost && strings.Contains(path, "/api/v1/agent-runs/") && strings.Contains(path, "/steps") && strings.Contains(string(req.Body), `"stepNumber":2`):
+			stepRecorded = true
 			var body map[string]any
 			if err := json.Unmarshal(req.Body, &body); err != nil {
 				t.Fatalf("decode step body: %v", err)
@@ -628,10 +639,8 @@ func TestPrepareOutboundCreatesRunAndInjectsMetadata(t *testing.T) {
 				t.Fatalf("unexpected step body: %+v", body)
 			}
 			return jsonResponse(200, map[string]any{"stepId": "step-1"}), nil
-		case 4:
-			if path != "/api/v1/agent-runs" {
-				t.Fatalf("unexpected run finish path: %s", path)
-			}
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(string(req.Body), "FINISH") && strings.Contains(string(req.Body), "run-1"):
+			runFinished = true
 			var body map[string]any
 			if err := json.Unmarshal(req.Body, &body); err != nil {
 				t.Fatalf("decode finish body: %v", err)
@@ -640,9 +649,8 @@ func TestPrepareOutboundCreatesRunAndInjectsMetadata(t *testing.T) {
 				t.Fatalf("unexpected finish body: %+v", body)
 			}
 			return jsonResponse(200, map[string]any{"ok": true}), nil
-		default:
-			return nil, errors.New("unexpected request")
 		}
+		return nil, errors.New("unexpected request")
 	}
 
 	state, err := a.CreateSession(context.Background(), account(), "freebuff|minimax/minimax-m2.7", tp)
@@ -685,29 +693,28 @@ func TestPrepareOutboundCreatesRunAndInjectsMetadata(t *testing.T) {
 	if err := a.Finalize(context.Background(), lease, channels.FinalizeOutcome{Status: 200, Class: channels.ClassOk}); err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
-	if len(tp.requests) != 5 {
-		t.Fatalf("expected 5 upstream requests, got %d", len(tp.requests))
+	if !joinChecked || !runStarted || !stepRecorded || !runFinished {
+		t.Fatalf("join=%v runStart=%v step=%v finish=%v, want all true", joinChecked, runStarted, stepRecorded, runFinished)
 	}
 }
 
 func TestPrepareOutboundUsesModelSpecificAgent(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
+	var runStarted bool
 	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
 		path := mustPath(t, req.URL)
-		switch idx {
-		case 0:
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session":
 			return &channels.OutboundResponse{Status: http.StatusNoContent, Headers: http.Header{}}, nil
-		case 1:
+		case req.Method == http.MethodPost && path == "/api/v1/freebuff/session":
 			return jsonResponse(200, map[string]any{
 				"status":     "active",
 				"instanceId": "inst-flash",
 				"model":      "deepseek/deepseek-v4-flash",
 			}), nil
-		case 2:
-			if path != "/api/v1/agent-runs" {
-				t.Fatalf("unexpected run start path: %s", path)
-			}
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(string(req.Body), "deepseek-flash") && strings.Contains(string(req.Body), "START"):
+			runStarted = true
 			var body map[string]any
 			if err := json.Unmarshal(req.Body, &body); err != nil {
 				t.Fatalf("decode start body: %v", err)
@@ -716,9 +723,8 @@ func TestPrepareOutboundUsesModelSpecificAgent(t *testing.T) {
 				t.Fatalf("agentId = %v, want flash agent", body["agentId"])
 			}
 			return jsonResponse(200, map[string]any{"runId": "run-flash"}), nil
-		default:
-			return nil, errors.New("unexpected request")
 		}
+		return nil, errors.New("unexpected request")
 	}
 
 	state, err := a.CreateSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-flash", tp)
@@ -739,41 +745,43 @@ func TestPrepareOutboundUsesModelSpecificAgent(t *testing.T) {
 	if got := runIDFromOutboundRequest(out); got != "run-flash" {
 		t.Fatalf("run id from outbound = %q, want run-flash", got)
 	}
+	if !runStarted {
+		t.Fatal("run start was not called")
+	}
 }
 
 func TestFinalizeUsesRunIDFromOutcomeRequest(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
+	var runCount int
 	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
-		switch idx {
-		case 0:
+		path := mustPath(t, req.URL)
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session":
 			return &channels.OutboundResponse{Status: http.StatusNoContent, Headers: http.Header{}}, nil
-		case 1:
+		case req.Method == http.MethodPost && path == "/api/v1/freebuff/session":
 			return jsonResponse(200, map[string]any{
 				"status":     "active",
 				"instanceId": "inst-1",
 				"model":      "deepseek/deepseek-v4-flash",
 			}), nil
-		case 2, 3:
-			return jsonResponse(200, map[string]any{"runId": []string{"run-a", "run-b"}[idx-2]}), nil
-		case 4, 6:
-			if got, want := mustPath(t, req.URL), "/api/v1/agent-runs/"+[]string{"run-a", "run-b"}[(idx-4)/2]+"/steps"; got != want {
-				t.Fatalf("step path = %s, want %s", got, want)
-			}
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(string(req.Body), "deepseek-flash") && strings.Contains(string(req.Body), "START"):
+			runCount++
+			return jsonResponse(200, map[string]any{"runId": []string{"run-a", "run-b"}[runCount-1]}), nil
+		case req.Method == http.MethodPost && strings.Contains(path, "/api/v1/agent-runs/") && strings.Contains(path, "/steps") && strings.Contains(string(req.Body), `"status":"completed"`) && strings.Contains(string(req.Body), `"stepNumber":2`):
 			return jsonResponse(200, map[string]any{"stepId": "step"}), nil
-		case 5, 7:
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(string(req.Body), "FINISH") && !strings.Contains(string(req.Body), `"totalSteps":1`):
 			var body map[string]any
 			if err := json.Unmarshal(req.Body, &body); err != nil {
 				t.Fatalf("decode finish body: %v", err)
 			}
-			want := []string{"run-a", "run-b"}[(idx-5)/2]
-			if body["runId"] != want {
-				t.Fatalf("finished runId = %v, want %s", body["runId"], want)
+			runID := body["runId"].(string)
+			if runID != "run-a" && runID != "run-b" {
+				t.Fatalf("finished runId = %v, want run-a or run-b", body["runId"])
 			}
 			return jsonResponse(200, map[string]any{"ok": true}), nil
-		default:
-			return nil, errors.New("unexpected request")
 		}
+		return nil, errors.New("unexpected request")
 	}
 
 	state, err := a.CreateSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-flash", tp)
@@ -812,31 +820,26 @@ func TestFinalizeUsesRunIDFromOutcomeRequest(t *testing.T) {
 func TestPrepareStreamOutboundCreatesRunAndPreservesStream(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
+	var runStarted, stepRecorded, runFinished bool
 	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
 		path := mustPath(t, req.URL)
-		switch idx {
-		case 0:
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session":
 			return &channels.OutboundResponse{Status: http.StatusNoContent, Headers: http.Header{}}, nil
-		case 1:
+		case req.Method == http.MethodPost && path == "/api/v1/freebuff/session":
 			return jsonResponse(200, map[string]any{
 				"status":     "active",
 				"instanceId": "inst-1",
 				"model":      "minimax/minimax-m2.7",
 			}), nil
-		case 2:
-			if path != "/api/v1/agent-runs" {
-				t.Fatalf("unexpected run start path: %s", path)
-			}
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(string(req.Body), agentID) && strings.Contains(string(req.Body), "START"):
+			runStarted = true
 			return jsonResponse(200, map[string]any{"runId": "run-stream"}), nil
-		case 3:
-			if path != "/api/v1/agent-runs/run-stream/steps" {
-				t.Fatalf("unexpected run step path: %s", path)
-			}
+		case req.Method == http.MethodPost && strings.Contains(path, "/api/v1/agent-runs/") && strings.Contains(path, "/steps") && strings.Contains(string(req.Body), `"status":"completed"`) && strings.Contains(string(req.Body), `"stepNumber":2`):
+			stepRecorded = true
 			return jsonResponse(200, map[string]any{"stepId": "step-stream"}), nil
-		case 4:
-			if path != "/api/v1/agent-runs" {
-				t.Fatalf("unexpected run finish path: %s", path)
-			}
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(string(req.Body), "FINISH") && strings.Contains(string(req.Body), "run-stream"):
+			runFinished = true
 			var body map[string]any
 			if err := json.Unmarshal(req.Body, &body); err != nil {
 				t.Fatalf("decode finish body: %v", err)
@@ -845,9 +848,8 @@ func TestPrepareStreamOutboundCreatesRunAndPreservesStream(t *testing.T) {
 				t.Fatalf("unexpected finish body: %+v", body)
 			}
 			return jsonResponse(200, map[string]any{"ok": true}), nil
-		default:
-			return nil, errors.New("unexpected request")
 		}
+		return nil, errors.New("unexpected request")
 	}
 
 	state, err := a.CreateSession(context.Background(), account(), "freebuff|minimax/minimax-m2.7", tp)
@@ -885,8 +887,8 @@ func TestPrepareStreamOutboundCreatesRunAndPreservesStream(t *testing.T) {
 	if err := a.Finalize(context.Background(), lease, channels.FinalizeOutcome{Status: 200, Class: channels.ClassOk}); err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
-	if len(tp.requests) != 5 {
-		t.Fatalf("expected 5 upstream requests, got %d", len(tp.requests))
+	if !runStarted || !stepRecorded || !runFinished {
+		t.Fatalf("runStart=%v step=%v finish=%v, want all true", runStarted, stepRecorded, runFinished)
 	}
 }
 

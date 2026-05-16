@@ -38,6 +38,13 @@ const (
 	stateStatus            = "freebuff_status"
 	stateMessage           = "freebuff_message"
 	stateBaseURL           = "freebuff_base_url"
+	stateAdsSessionID     = "freebuff_ads_session_id"
+	stateDeviceOS         = "freebuff_device_os"
+	stateDeviceTZ         = "freebuff_device_tz"
+	stateDeviceLocale     = "freebuff_device_locale"
+	stateDeviceBrowserUA  = "freebuff_device_browser_ua"
+	stateMeID             = "freebuff_me_id"
+	stateMeEmail          = "freebuff_me_email"
 
 	keyPrefix      = ID + "|"
 	keyInvalidJSON = ID + "|__invalid_json__"
@@ -63,10 +70,20 @@ type Adapter struct {
 }
 
 type runtime struct {
-	credential string
-	baseURL    string
-	transport  channels.Transport
-	runID      string
+	credential   string
+	baseURL      string
+	transport    channels.Transport
+	runID        string
+	parentRunID  string
+	childRunID   string
+	adsSessionID string
+	meProfile    meInfo
+	device       deviceProfile
+}
+
+type meInfo struct {
+	ID    string `json:"id"`
+	Email string `json:"email"`
 }
 
 func New(opts ...Option) *Adapter {
@@ -181,14 +198,28 @@ func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key s
 	}
 	baseURL := a.baseURLFor(acc)
 
+	rt := runtime{
+		credential:   acc.Credential,
+		baseURL:      baseURL,
+		transport:    tp,
+		adsSessionID: generateAdsSessionID(),
+		device:       generateDeviceProfile(),
+	}
+
 	session, err := a.fetchActiveSession(ctx, tp, baseURL, acc.Credential, "")
 	if err != nil {
 		return nil, err
 	}
+
+	if me, meErr := a.fetchMe(ctx, tp, baseURL, acc.Credential); meErr == nil {
+		rt.meProfile = me
+	}
+	a.sendAdsBeforeSession(ctx, tp, baseURL, acc.Credential, rt.adsSessionID, rt.device)
+
 	if session.Status == "active" && session.InstanceID != "" {
 		if session.Model == model {
-			state := sessionState(baseURL, session)
-			a.setRuntime(acc.ID, key, runtime{credential: acc.Credential, baseURL: baseURL, transport: tp})
+			state := mergeRuntimeState(sessionState(baseURL, session), rt)
+			a.setRuntime(acc.ID, key, rt)
 			return state, nil
 		}
 		if !canReclaimActiveSession(session.Model, model) {
@@ -231,8 +262,9 @@ func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key s
 	}
 	created.mergeQuotaFallback(session)
 
-	state := sessionState(baseURL, created)
-	a.setRuntime(acc.ID, key, runtime{credential: acc.Credential, baseURL: baseURL, transport: tp})
+	state := mergeRuntimeState(sessionState(baseURL, created), rt)
+	a.setRuntime(acc.ID, key, rt)
+	a.sendHealthz(ctx, tp, baseURL)
 	return state, nil
 }
 
@@ -311,17 +343,42 @@ func (a *Adapter) PrepareOutbound(ctx context.Context, lease *channels.Lease, in
 		return nil, fmt.Errorf("freebuff: runtime not found for session")
 	}
 
-	runID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model)
-	if err != nil {
-		return nil, err
-	}
-	a.setRunID(lease.AccountID, lease.Key, runID)
-
 	instanceID := lease.State.String(stateInstanceID)
 	if instanceID == "" {
 		return nil, fmt.Errorf("freebuff: session missing instance id")
 	}
-	outBody := buildCodebuffBody(body, model, runID, instanceID, false)
+
+	userMsg := extractUserMessage(body)
+	a.sendAdsWithMessage(ctx, rt.transport, rt.baseURL, rt.credential, rt.adsSessionID, rt.device, userMsg)
+
+	parentRunID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model)
+	if err != nil {
+		return nil, err
+	}
+	rt.parentRunID = parentRunID
+
+	childRunID, err := a.createChildRun(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID)
+	if err != nil {
+		return nil, err
+	}
+	rt.childRunID = childRunID
+
+	childStart := time.Now()
+	if err := a.recordRunStep(ctx, rt.transport, rt.baseURL, rt.credential, childRunID, "", "completed", 1, childStart); err != nil {
+		return nil, err
+	}
+	if err := a.finishChildRun(ctx, rt.transport, rt.baseURL, rt.credential, childRunID); err != nil {
+		return nil, err
+	}
+
+	if err := a.recordParentStep1(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID, []string{childRunID}, childStart); err != nil {
+		return nil, err
+	}
+
+	a.setRuntimeWithRuns(lease.AccountID, lease.Key, rt)
+	a.setRunID(lease.AccountID, lease.Key, parentRunID)
+
+	outBody := buildCodebuffBody(body, model, parentRunID, instanceID, false)
 	addCodebuffStop(outBody)
 	payload, err := json.Marshal(outBody)
 	if err != nil {
@@ -376,17 +433,42 @@ func (a *Adapter) PrepareStreamOutbound(ctx context.Context, lease *channels.Lea
 		return nil, fmt.Errorf("freebuff: runtime not found for session")
 	}
 
-	runID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model)
-	if err != nil {
-		return nil, err
-	}
-	a.setRunID(lease.AccountID, lease.Key, runID)
-
 	instanceID := lease.State.String(stateInstanceID)
 	if instanceID == "" {
 		return nil, fmt.Errorf("freebuff: session missing instance id")
 	}
-	outBody := buildCodebuffBody(body, model, runID, instanceID, true)
+
+	userMsg := extractUserMessage(body)
+	a.sendAdsWithMessage(ctx, rt.transport, rt.baseURL, rt.credential, rt.adsSessionID, rt.device, userMsg)
+
+	parentRunID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model)
+	if err != nil {
+		return nil, err
+	}
+	rt.parentRunID = parentRunID
+
+	childRunID, err := a.createChildRun(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID)
+	if err != nil {
+		return nil, err
+	}
+	rt.childRunID = childRunID
+
+	childStart := time.Now()
+	if err := a.recordRunStep(ctx, rt.transport, rt.baseURL, rt.credential, childRunID, "", "completed", 1, childStart); err != nil {
+		return nil, err
+	}
+	if err := a.finishChildRun(ctx, rt.transport, rt.baseURL, rt.credential, childRunID); err != nil {
+		return nil, err
+	}
+
+	if err := a.recordParentStep1(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID, []string{childRunID}, childStart); err != nil {
+		return nil, err
+	}
+
+	a.setRuntimeWithRuns(lease.AccountID, lease.Key, rt)
+	a.setRunID(lease.AccountID, lease.Key, parentRunID)
+
+	outBody := buildCodebuffBody(body, model, parentRunID, instanceID, true)
 	addCodebuffStop(outBody)
 	payload, err := json.Marshal(outBody)
 	if err != nil {
@@ -448,11 +530,14 @@ func (a *Adapter) Finalize(ctx context.Context, lease *channels.Lease, outcome c
 	if !ok {
 		return fmt.Errorf("freebuff: runtime not found for finalizer")
 	}
+
+	a.sendHealthz(ctx, rt.transport, rt.baseURL)
+
 	status := "failed"
-	steps := 0
+	steps := 2
 	if outcome.Err == nil && outcome.Class == channels.ClassOk && outcome.Status >= 200 && outcome.Status < 300 {
 		status = "completed"
-		steps = 1
+		steps = 3
 		messageID := responseMessageID(outcome.Response)
 		if err := a.recordRunStep(ctx, rt.transport, rt.baseURL, rt.credential, runID, messageID, status, 2, time.Now()); err != nil {
 			return err
@@ -562,6 +647,50 @@ func (a *Adapter) popRunID(accountID, key string) string {
 
 func runtimeKey(accountID, key string) string { return accountID + "|" + key }
 
+func (a *Adapter) setRuntimeWithRuns(accountID, key string, rt runtime) {
+	a.mu.Lock()
+	a.runtimes[runtimeKey(accountID, key)] = rt
+	a.mu.Unlock()
+}
+
+func extractUserMessage(body map[string]any) string {
+	msgs, _ := body["messages"].([]any)
+	for _, raw := range msgs {
+		msg, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if stringValue(msg["role"]) != "user" {
+			continue
+		}
+		content := msg["content"]
+		switch v := content.(type) {
+		case string:
+			return "<user_message>" + v + "</user_message>"
+		case []any:
+			switch {
+			case len(v) == 0:
+				continue
+			case len(v) == 1:
+				if block, ok := v[0].(map[string]any); ok {
+					return "<user_message>" + stringValue(block["text"]) + "</user_message>"
+				}
+			default:
+				var parts []string
+				for _, b := range v {
+					if block, ok := b.(map[string]any); ok {
+						if t := stringValue(block["text"]); t != "" {
+							parts = append(parts, t)
+						}
+					}
+				}
+				return "<user_message>" + strings.Join(parts, "\n") + "</user_message>"
+			}
+		}
+	}
+	return ""
+}
+
 func modelFromKey(key string) (string, error) {
 	switch key {
 	case keyInvalidJSON:
@@ -610,9 +739,9 @@ func joinURL(base, path string) string {
 }
 
 func clientID() string {
-	var b [8]byte
+	var b [5]byte
 	if _, err := rand.Read(b[:]); err == nil {
-		return "any-reverse-" + hex.EncodeToString(b[:])
+		return "p" + hex.EncodeToString(b[:])
 	}
-	return fmt.Sprintf("any-reverse-%d", time.Now().UnixNano())
+	return fmt.Sprintf("p%x", time.Now().UnixNano()%100000000)
 }

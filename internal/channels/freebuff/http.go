@@ -298,6 +298,8 @@ func codebuffHeaders(credential string) http.Header {
 	h.Set("Content-Type", "application/json")
 	h.Set("Accept", "*/*")
 	h.Set("Accept-Encoding", "identity")
+	h.Set("Connection", "keep-alive")
+	h.Set("Host", "www.codebuff.com")
 	return h
 }
 
@@ -307,6 +309,20 @@ func sessionHeaders(credential string) http.Header {
 	h.Set("User-Agent", "Bun/1.3.11")
 	h.Set("Accept", "*/*")
 	h.Set("Accept-Encoding", "identity")
+	h.Set("Connection", "keep-alive")
+	h.Set("Host", "www.codebuff.com")
+	return h
+}
+
+func adsHeaders(credential string) http.Header {
+	h := http.Header{}
+	h.Set("Authorization", "Bearer "+credential)
+	h.Set("User-Agent", "Freebuff-CLI/0.0.91")
+	h.Set("Content-Type", "application/json")
+	h.Set("Accept", "*/*")
+	h.Set("Accept-Encoding", "identity")
+	h.Set("Connection", "keep-alive")
+	h.Set("Host", "www.codebuff.com")
 	return h
 }
 
@@ -316,6 +332,8 @@ func codebuffAPIHeaders(credential string) http.Header {
 	h.Set("User-Agent", "Bun/1.3.11")
 	h.Set("Accept", "*/*")
 	h.Set("Accept-Encoding", "identity")
+	h.Set("Connection", "keep-alive")
+	h.Set("Host", "www.codebuff.com")
 	return h
 }
 
@@ -330,6 +348,8 @@ func freebuffChatTransportProfile() channels.TransportProfile {
 			"content-type",
 			"accept",
 			"accept-encoding",
+			"connection",
+			"host",
 		},
 		PseudoHeaderOrder: []string{":method", ":authority", ":scheme", ":path"},
 	}
@@ -345,6 +365,8 @@ func freebuffAPITransportProfile() channels.TransportProfile {
 			"user-agent",
 			"accept",
 			"accept-encoding",
+			"connection",
+			"host",
 		},
 		PseudoHeaderOrder: []string{":method", ":authority", ":scheme", ":path"},
 	}
@@ -360,9 +382,197 @@ func freebuffSessionTransportProfile() channels.TransportProfile {
 			"user-agent",
 			"accept",
 			"accept-encoding",
+			"connection",
+			"host",
 			"x-freebuff-instance-id",
 			"x-freebuff-model",
 		},
 		PseudoHeaderOrder: []string{":method", ":authority", ":scheme", ":path"},
 	}
+}
+
+func (a *Adapter) fetchMe(ctx context.Context, tp channels.Transport, baseURL, credential string) (meInfo, error) {
+	resp, err := tp.Do(ctx, &channels.OutboundRequest{
+		Method:  http.MethodGet,
+		URL:     joinURL(baseURL, "/api/v1/me?fields=id%2Cemail"),
+		Headers: sessionHeaders(credential),
+		Timeout: 15 * time.Second,
+	})
+	if err != nil {
+		return meInfo{}, fmt.Errorf("freebuff: fetch me: %w", err)
+	}
+	if resp.Status < 200 || resp.Status >= 300 {
+		return meInfo{}, fmt.Errorf("freebuff: fetch me failed: status %d", resp.Status)
+	}
+	var info meInfo
+	if err := json.Unmarshal(resp.Body, &info); err != nil {
+		return meInfo{}, fmt.Errorf("freebuff: decode me: %w", err)
+	}
+	return info, nil
+}
+
+func buildAdsBody(provider, adsSessionID string, messages []map[string]any, surface string, dp deviceProfile) map[string]any {
+	body := map[string]any{
+		"provider":  provider,
+		"messages":  messages,
+		"sessionId": adsSessionID,
+		"device": map[string]any{
+			"os":       dp.OS,
+			"timezone": dp.Timezone,
+			"locale":   dp.Locale,
+		},
+		"userAgent": dp.BrowserUA,
+	}
+	if surface != "" {
+		body["surface"] = surface
+	}
+	return body
+}
+
+func (a *Adapter) doAdsRequest(ctx context.Context, tp channels.Transport, baseURL, credential string, adBody map[string]any) (*channels.OutboundResponse, error) {
+	payload, err := json.Marshal(adBody)
+	if err != nil {
+		return nil, fmt.Errorf("freebuff: marshal ads: %w", err)
+	}
+	return tp.Do(ctx, &channels.OutboundRequest{
+		Method:  http.MethodPost,
+		URL:     joinURL(baseURL, "/api/v1/ads"),
+		Headers: adsHeaders(credential),
+		Body:    payload,
+		Timeout: 15 * time.Second,
+	})
+}
+
+func (a *Adapter) postAdImpression(ctx context.Context, tp channels.Transport, baseURL, credential, impURL, mode string) error {
+	body := map[string]any{
+		"impUrl": impURL,
+		"mode":   mode,
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return fmt.Errorf("freebuff: marshal impression: %w", err)
+	}
+	resp, err := tp.Do(ctx, &channels.OutboundRequest{
+		Method:  http.MethodPost,
+		URL:     joinURL(baseURL, "/api/v1/ads/impression"),
+		Headers: adsHeaders(credential),
+		Body:    payload,
+		Timeout: 15 * time.Second,
+	})
+	if err != nil {
+		return fmt.Errorf("freebuff: post impression: %w", err)
+	}
+	if resp.Status < 200 || resp.Status >= 300 {
+		return fmt.Errorf("freebuff: post impression failed: status %d", resp.Status)
+	}
+	return nil
+}
+
+func extractImpressionURL(resp *channels.OutboundResponse) string {
+	if resp == nil || len(resp.Body) == 0 {
+		return ""
+	}
+	var decoded struct {
+		ImpURL string `json:"impUrl"`
+	}
+	if err := json.Unmarshal(resp.Body, &decoded); err != nil {
+		return ""
+	}
+	return decoded.ImpURL
+}
+
+func (a *Adapter) sendAdsBeforeSession(ctx context.Context, tp channels.Transport, baseURL, credential, adsSessionID string, dp deviceProfile) {
+	emptyMsg := []map[string]any{}
+	for _, provider := range []string{"gravity", "zeroclick"} {
+		resp, err := a.doAdsRequest(ctx, tp, baseURL, credential, buildAdsBody(provider, adsSessionID, emptyMsg, "waiting_room", dp))
+		if err != nil {
+			continue
+		}
+		if provider == "zeroclick" {
+			if impURL := extractImpressionURL(resp); impURL != "" {
+				_ = a.postAdImpression(ctx, tp, baseURL, credential, impURL, "LITE")
+			}
+		}
+	}
+}
+
+func (a *Adapter) sendAdsWithMessage(ctx context.Context, tp channels.Transport, baseURL, credential, adsSessionID string, dp deviceProfile, userMessage string) {
+	if userMessage == "" {
+		return
+	}
+	msg := []map[string]any{{"role": "user", "content": userMessage}}
+	for _, provider := range []string{"gravity", "zeroclick"} {
+		resp, err := a.doAdsRequest(ctx, tp, baseURL, credential, buildAdsBody(provider, adsSessionID, msg, "", dp))
+		if err != nil {
+			continue
+		}
+		if provider == "zeroclick" {
+			if impURL := extractImpressionURL(resp); impURL != "" {
+				_ = a.postAdImpression(ctx, tp, baseURL, credential, impURL, "LITE")
+			}
+		}
+	}
+}
+
+func (a *Adapter) sendHealthz(ctx context.Context, tp channels.Transport, baseURL string) {
+	h := http.Header{}
+	h.Set("User-Agent", "Bun/1.3.11")
+	h.Set("Accept", "*/*")
+	h.Set("Accept-Encoding", "identity")
+	h.Set("Connection", "keep-alive")
+	h.Set("Host", "www.codebuff.com")
+	_, _ = tp.Do(ctx, &channels.OutboundRequest{
+		Method:  http.MethodGet,
+		URL:     joinURL(baseURL, "/api/healthz"),
+		Headers: h,
+		Timeout: 10 * time.Second,
+	})
+}
+
+func (a *Adapter) createChildRun(ctx context.Context, tp channels.Transport, baseURL, credential, parentRunID string) (string, error) {
+	body := map[string]any{
+		"action":         "START",
+		"agentId":        "context-pruner",
+		"ancestorRunIds": []string{parentRunID},
+	}
+	resp, err := a.postJSON(ctx, tp, baseURL, credential, "/api/v1/agent-runs", body)
+	if err != nil {
+		return "", err
+	}
+	if resp.Status < 200 || resp.Status >= 300 {
+		return "", fmt.Errorf("freebuff: create child run failed: status %d: %s", resp.Status, string(resp.BodyPreview))
+	}
+	var decoded struct {
+		RunID string `json:"runId"`
+	}
+	if err := json.Unmarshal(resp.Body, &decoded); err != nil {
+		return "", fmt.Errorf("freebuff: decode child run: %w", err)
+	}
+	if decoded.RunID == "" {
+		return "", fmt.Errorf("freebuff: child run response missing runId")
+	}
+	return decoded.RunID, nil
+}
+
+func (a *Adapter) finishChildRun(ctx context.Context, tp channels.Transport, baseURL, credential, childRunID string) error {
+	return a.finishRun(ctx, tp, baseURL, credential, childRunID, "completed", 1)
+}
+
+func (a *Adapter) recordParentStep1(ctx context.Context, tp channels.Transport, baseURL, credential, parentRunID string, childRunIDs []string, start time.Time) error {
+	body := map[string]any{
+		"stepNumber":  1,
+		"credits":     0,
+		"childRunIds": childRunIDs,
+		"messageId":   nil,
+		"status":      "completed",
+		"startTime":   start.UTC().Format(time.RFC3339Nano),
+	}
+	resp, err := a.postJSON(ctx, tp, baseURL, credential, "/api/v1/agent-runs/"+parentRunID+"/steps", body)
+	if err != nil {
+		return err
+	}
+	if resp.Status < 200 || resp.Status >= 300 {
+		return fmt.Errorf("freebuff: record parent step 1 failed: status %d: %s", resp.Status, string(resp.BodyPreview))
+	}
+	return nil
 }

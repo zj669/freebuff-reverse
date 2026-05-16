@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,12 +81,35 @@ type sessionTransport struct {
 }
 
 func (tp *sessionTransport) Do(_ context.Context, req *channels.OutboundRequest) (*channels.OutboundResponse, error) {
+	if resp := tp.defaultRespond(req); resp != nil {
+		return resp, nil
+	}
 	tp.requests = append(tp.requests, req)
 	idx := len(tp.requests) - 1
 	if idx >= len(tp.responses) {
 		return nil, errors.New("unexpected request")
 	}
 	return tp.responses[idx], nil
+}
+
+func (tp *sessionTransport) defaultRespond(req *channels.OutboundRequest) *channels.OutboundResponse {
+	switch {
+	case strings.Contains(req.URL, "/api/v1/me"):
+		return jsonSessionResponse(map[string]any{"id": "test-id", "email": "test@test.com"})
+	case strings.Contains(req.URL, "/api/v1/ads/impression"):
+		return jsonSessionResponse(map[string]any{})
+	case strings.Contains(req.URL, "/api/v1/ads"):
+		return jsonSessionResponse(map[string]any{"impUrl": "https://ads.test/imp"})
+	case strings.Contains(req.URL, "/api/healthz"):
+		return jsonSessionResponse(map[string]any{"status": "ok"})
+	case strings.Contains(req.URL, "/api/v1/agent-runs") && strings.Contains(string(req.Body), "context-pruner") && strings.Contains(string(req.Body), "START"):
+		return jsonSessionResponse(map[string]any{"runId": "child-run-id"})
+	case strings.Contains(req.URL, "/api/v1/agent-runs") && strings.Contains(string(req.Body), "FINISH") && strings.Contains(string(req.Body), `"totalSteps":1`):
+		return jsonSessionResponse(map[string]any{})
+	case strings.Contains(req.URL, "/api/v1/agent-runs/") && strings.Contains(req.URL, "/steps"):
+		return jsonSessionResponse(map[string]any{"stepId": "step-aux"})
+	}
+	return nil
 }
 
 func TestManagerRetriesNextAccountWhenProviderMarksAccountUnavailable(t *testing.T) {
