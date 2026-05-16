@@ -42,50 +42,6 @@ Implemented backend streaming usage/quota/metrics boundaries, added webui metric
 - None - task complete
 
 
-## Session 10: FreeBuff transport simulation tuning
-
-**Date**: 2026-05-17
-**Task**: FreeBuff transport simulation tuning
-**Branch**: `main`
-
-### Summary
-
-Added opt-in request-scoped transport reuse for FreeBuff control-plane calls and a deterministic scheduler simulation harness for tuning premium account ratios before enabling more aggressive production defaults.
-
-### Main Changes
-
-- Added context-carried request transport scopes in `internal/transport.Client`; default behavior remains unchanged unless `TRANSPORT_REQUEST_REUSE=true`, `FREEBUFF_TRANSPORT_REUSE=true`, or `FREEBUFF_TRANSPORT_REUSE_SCOPE=request`.
-- Added provider-owned FreeBuff `ReuseKey` values scoped by credential hash for API/session control-plane profiles, avoiding cross-account TLS client reuse.
-- Added `cmd/freebuff-scheduler-sim`, `scripts/freebuff_scheduler_sim_sample.json`, and simulation tests that compare bounded premium ratios, queue waits, premium rejects, unlimited starvation, quota burn, and fresh-account preservation.
-- Updated backend provider integration spec with the new transport reuse and simulator contracts.
-
-### Git Commits
-
-| Hash | Message |
-|------|---------|
-| `65277a5` | feat: add FreeBuff transport reuse simulation |
-| `3abd0a8` | chore(task): archive 05-16-freebuff-transport-simulation-tuning |
-
-### Testing
-
-- [OK] `go test ./...`
-- [OK] `go vet ./...`
-- [OK] `git diff --check`
-- [OK] `git diff --cached --check`
-- [OK] `go run ./cmd/freebuff-scheduler-sim`
-- [OK] `go run ./cmd/freebuff-scheduler-sim -input scripts/freebuff_scheduler_sim_sample.json`
-- [OK] `go run ./cmd/freebuff-scheduler-sim -input cmd/freebuff-scheduler-sim/testdata/sample.json`
-- [OK] GitNexus detect changes reviewed; risk was `critical` because the change touched core runner/transport/FreeBuff processes.
-
-### Status
-
-[OK] **Completed**
-
-### Next Steps
-
-- Continue remaining child task: `05-16-freebuff-frontend-account-pools-dashboard`.
-
-
 ## Session 2: FreeBuff account onboarding
 
 **Date**: 2026-05-16
@@ -394,3 +350,47 @@ Added provider-owned FreeBuff premium/unlimited scheduler with bounded admission
 ### Next Steps
 
 - None - task complete
+
+
+## Session 10: FreeBuff transport simulation tuning
+
+**Date**: 2026-05-17
+**Task**: FreeBuff transport simulation tuning
+**Branch**: `main`
+
+### Summary
+
+Added opt-in request-scoped transport reuse for FreeBuff control-plane calls and a deterministic scheduler simulation harness for tuning premium account ratios before enabling more aggressive production defaults.
+
+### Main Changes
+
+- Added context-carried request transport scopes in `internal/transport.Client`; default behavior remains unchanged unless `TRANSPORT_REQUEST_REUSE=true`, `FREEBUFF_TRANSPORT_REUSE=true`, or `FREEBUFF_TRANSPORT_REUSE_SCOPE=request`.
+- Added provider-owned FreeBuff `ReuseKey` values scoped by credential hash for API/session control-plane profiles, avoiding cross-account TLS client reuse.
+- Added `cmd/freebuff-scheduler-sim`, `scripts/freebuff_scheduler_sim_sample.json`, and simulation tests that compare bounded premium ratios, queue waits, premium rejects, unlimited starvation, quota burn, and fresh-account preservation.
+- Updated backend provider integration spec with the new transport reuse and simulator contracts.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `65277a5` | feat: add FreeBuff transport reuse simulation |
+| `3abd0a8` | chore(task): archive 05-16-freebuff-transport-simulation-tuning |
+
+### Testing
+
+- [OK] `go test ./...`
+- [OK] `go vet ./...`
+- [OK] `git diff --check`
+- [OK] `git diff --cached --check`
+- [OK] `go run ./cmd/freebuff-scheduler-sim`
+- [OK] `go run ./cmd/freebuff-scheduler-sim -input scripts/freebuff_scheduler_sim_sample.json`
+- [OK] `go run ./cmd/freebuff-scheduler-sim -input cmd/freebuff-scheduler-sim/testdata/sample.json`
+- [OK] GitNexus detect changes reviewed; risk was `critical` because the change touched core runner/transport/FreeBuff processes.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Continue remaining child task: `05-16-freebuff-frontend-account-pools-dashboard`.
