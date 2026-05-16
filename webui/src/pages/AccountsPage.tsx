@@ -13,7 +13,7 @@ import {
   useNotificationsStore,
 } from '@/stores';
 import { POLL_SLOW_MS } from '@/utils/constants';
-import { fmtTime } from '@/utils/format';
+import { fmtTime, periodEndUnix } from '@/utils/format';
 import type { Account } from '@/types';
 import styles from './AccountsPage.module.scss';
 
@@ -100,6 +100,23 @@ export function AccountsPage() {
       key: 'priority',
       header: t('accounts.col.priority'),
       render: (row) => row.priority,
+    },
+    {
+      key: 'quota',
+      header: t('accounts.col.quota'),
+      render: (row) =>
+        row.quota_total > 0 ? (
+          <span className={styles.quotaCell}>
+            <span className="mono">{`${row.quota_used} / ${row.quota_total}`}</span>
+            <span className={styles.quotaMeta}>
+              {`${t('accounts.quota.until')} ${fmtTime(
+                periodEndUnix(row.quota_period_start, row.quota_period)
+              )}`}
+            </span>
+          </span>
+        ) : (
+          <span className="dim">{t('accounts.quota.empty')}</span>
+        ),
     },
     {
       key: 'status',

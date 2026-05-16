@@ -20,6 +20,7 @@
     "loading": "加载中...",
     "empty": "暂无数据",
     "all": "全部",
+    "none": "无",
     "search": "搜索",
     "create": "新建",
     "edit": "编辑",
@@ -30,16 +31,6 @@
     "error": {
       "generic": "操作失败"
     }
-  },
-  "overview": {
-    "title": "总览",
-    "stat": {
-      "channels": "渠道数",
-      "accounts": "账号数",
-      "sessions": "活跃会话",
-      "successRate": "成功率(近100条)"
-    },
-    "recentLogs": "最近请求"
   },
   "channels": {
     "title": "渠道",
@@ -66,11 +57,16 @@
       "name": "名称",
       "channel": "渠道",
       "priority": "优先级",
+      "quota": "额度",
       "status": "状态",
       "sessions": "会话",
       "cooldown": "冷却",
       "failures": "失败",
       "updated": "更新时间"
+    },
+    "quota": {
+      "empty": "—",
+      "until": "期满"
     },
     "status": {
       "active": "启用",
@@ -98,8 +94,15 @@
         "credential": "凭据",
         "priority": "优先级",
         "rpmLimit": "RPM 上限",
+        "quotaTotal": "配额上限",
+        "quotaPeriod": "配额周期",
         "isActive": "启用",
         "metadata": "元数据 (JSON)"
+      },
+      "period": {
+        "day": "日",
+        "week": "周",
+        "month": "月"
       },
       "placeholder": {
         "credential": "凭据 (write-only，不会回显)",
@@ -114,9 +117,40 @@
         "required": "此字段必填",
         "channelRequired": "请选择渠道",
         "nameRequired": "请输入名称",
-        "credentialRequired": "请输入凭据"
+        "credentialRequired": "请输入凭据",
+        "quotaPeriodRequired": "配置配额时必须选择周期"
       }
     }
+  },
+  "overview": {
+    "title": "总览",
+    "stat": {
+      "channels": "渠道数",
+      "accounts": "账号数",
+      "sessions": "活跃会话",
+      "successRate": "成功率(近100条)"
+    },
+    "metrics": {
+      "title": "实时吞吐",
+      "totalRpm": "RPM (1m)",
+      "totalTpm": "TPM (1m)",
+      "trendTitle": "近实时趋势",
+      "trendRequests": "请求数",
+      "trendTokens": "Token",
+      "trendEmpty": "暂无吞吐数据",
+      "maxRequests": "峰值请求",
+      "maxTokens": "峰值 Token",
+      "windowValue": "{{window}} 窗口",
+      "topAccounts": "RPM 前 5 名账号",
+      "emptyValue": "—",
+      "col": {
+        "channel": "渠道",
+        "account": "账号",
+        "rpm": "RPM",
+        "tpm": "TPM"
+      }
+    },
+    "recentLogs": "最近请求"
   },
   "sessions": {
     "title": "会话",
@@ -128,6 +162,7 @@
       "account": "账号",
       "key": "选择键",
       "health": "健康",
+      "details": "详情",
       "concurrency": "并发",
       "created": "创建时间",
       "expires": "过期时间"

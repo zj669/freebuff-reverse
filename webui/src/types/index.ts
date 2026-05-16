@@ -1,5 +1,12 @@
 export type { ApiError } from './api';
 export type { Channel } from './channel';
-export type { Account, AccountInput, AccountRuntime } from './account';
+export type {
+  Account,
+  AccountInput,
+  AccountRuntime,
+  ConfiguredQuotaPeriod,
+  QuotaPeriod,
+} from './account';
 export type { Session, SessionHealth } from './session';
 export type { LogEntry, LogQuery, ResponseClass } from './log';
+export type { MetricsRow, MetricsSeries, MetricsSeriesPoint, MetricsWindow } from './metrics';

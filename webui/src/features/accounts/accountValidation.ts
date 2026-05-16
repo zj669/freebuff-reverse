@@ -13,6 +13,7 @@ export function validateCreate(input: Partial<AccountInput>): ValidationErrors {
   if (!input.credential || input.credential.trim() === '') {
     errors.credential = 'credentialRequired';
   }
+  validateQuota(input, errors);
   return errors;
 }
 
@@ -21,5 +22,12 @@ export function validateUpdate(input: Partial<AccountInput>): ValidationErrors {
   if (input.name !== undefined && input.name.trim() === '') {
     errors.name = 'nameRequired';
   }
+  validateQuota(input, errors);
   return errors;
+}
+
+function validateQuota(input: Partial<AccountInput>, errors: ValidationErrors) {
+  if ((input.quota_total ?? 0) > 0 && !input.quota_period) {
+    errors.quota_period = 'quotaPeriodRequired';
+  }
 }

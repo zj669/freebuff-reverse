@@ -21,3 +21,15 @@ export function fmtLatency(ms: number | null | undefined): string {
   if (ms < 1000) return `${ms}ms`;
   return `${(ms / 1000).toFixed(2)}s`;
 }
+
+export function periodEndUnix(
+  startUnix: number | null | undefined,
+  period: '' | 'day' | 'week' | 'month'
+): number {
+  if (!startUnix || period === '') return 0;
+  if (period === 'day') return startUnix + 86400;
+  if (period === 'week') return startUnix + 7 * 86400;
+  const d = new Date(startUnix * 1000);
+  d.setUTCMonth(d.getUTCMonth() + 1);
+  return Math.floor(d.getTime() / 1000);
+}

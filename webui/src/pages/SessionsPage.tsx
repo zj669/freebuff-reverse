@@ -16,6 +16,16 @@ function healthVariant(h: SessionHealth): 'ok' | 'warn' | 'bad' {
   return 'warn';
 }
 
+function sessionDetails(row: Session): string {
+  if (!row.details) return '—';
+  const model = row.details.freebuff_model;
+  const instance = row.details.freebuff_instance_id;
+  const parts = [];
+  if (typeof model === 'string' && model) parts.push(model);
+  if (typeof instance === 'string' && instance) parts.push(fmtShortId(instance, 12));
+  return parts.length > 0 ? parts.join(' · ') : '—';
+}
+
 export function SessionsPage() {
   const { t } = useTranslation();
   const sessions = useSessionsStore((s) => s.list);
@@ -76,6 +86,15 @@ export function SessionsPage() {
         <Badge variant={healthVariant(row.health)}>
           {t(`sessions.health.${row.health}`)}
         </Badge>
+      ),
+    },
+    {
+      key: 'details',
+      header: t('sessions.col.details'),
+      render: (row) => (
+        <span className="mono dim" title={sessionDetails(row)}>
+          {sessionDetails(row)}
+        </span>
       ),
     },
     {

@@ -26,3 +26,14 @@
   display: inline-flex;
   gap: $spacing-xs;
 }
+
+.quotaCell {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.quotaMeta {
+  color: var(--muted);
+  font-size: 11px;
+}

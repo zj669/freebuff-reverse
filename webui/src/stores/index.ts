@@ -2,6 +2,7 @@ export { useChannelsStore } from './useChannelsStore';
 export { useAccountsStore } from './useAccountsStore';
 export { useSessionsStore } from './useSessionsStore';
 export { useLogsStore } from './useLogsStore';
+export { useMetricsStore } from './useMetricsStore';
 export {
   useNotificationsStore,
   type Notification,

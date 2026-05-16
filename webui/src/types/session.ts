@@ -11,4 +11,5 @@ export interface Session {
   in_flight: number;
   max_concurrency: number;
   health: SessionHealth;
+  details?: Record<string, unknown>;
 }

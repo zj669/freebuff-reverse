@@ -12,6 +12,145 @@
   gap: $spacing-md;
 }
 
+.metricsSection {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-md;
+}
+
+.sectionTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  margin: 0;
+}
+
+.metricGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: $spacing-md;
+}
+
+.windowBadge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 $spacing-sm;
+  border: 1px solid var(--border);
+  border-radius: $radius-sm;
+  color: var(--muted);
+  font-size: 12px;
+  font-family: $font-mono;
+  background: var(--panel-2);
+}
+
+.trendWrap {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-sm;
+}
+
+.trendStats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $spacing-sm $spacing-md;
+  color: var(--muted);
+  font-size: 12px;
+
+  strong {
+    color: var(--text);
+    font-family: $font-mono;
+    font-weight: 600;
+  }
+}
+
+.chartShell {
+  position: relative;
+  min-height: 260px;
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+  overflow: hidden;
+  background: var(--panel-2);
+}
+
+.trendChart {
+  display: block;
+  width: 100%;
+  height: 260px;
+}
+
+.gridLine {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.tokenArea {
+  fill: var(--info);
+  opacity: 0.12;
+}
+
+.requestLine,
+.tokenLine {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.4;
+}
+
+.requestLine {
+  stroke: var(--accent);
+}
+
+.tokenLine {
+  stroke: var(--info);
+}
+
+.axisLabel {
+  fill: var(--muted);
+  font-size: 11px;
+  font-family: $font-mono;
+}
+
+.chartOverlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 13px;
+  background: color-mix(in srgb, var(--panel-2) 72%, transparent);
+}
+
+.trendLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $spacing-md;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: $spacing-xs;
+}
+
+.legendDotRequest,
+.legendDotToken {
+  width: 8px;
+  height: 8px;
+  border-radius: $radius-full;
+}
+
+.legendDotRequest {
+  background: var(--accent);
+}
+
+.legendDotToken {
+  background: var(--info);
+}
+
 .statTile {
   display: flex;
   flex-direction: column;

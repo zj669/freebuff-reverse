@@ -7,12 +7,19 @@ export interface AccountRuntime {
   on_cooldown: boolean;
 }
 
+export type QuotaPeriod = '' | 'day' | 'week' | 'month';
+export type ConfiguredQuotaPeriod = Exclude<QuotaPeriod, ''>;
+
 export interface Account {
   id: string;
   channel_id: string;
   name: string;
   priority: number;
   rpm_limit: number;
+  quota_total: number;
+  quota_period: QuotaPeriod;
+  quota_used: number;
+  quota_period_start: number;
   is_active: boolean;
   metadata?: Record<string, unknown>;
   created_at: number;
@@ -26,6 +33,8 @@ export interface AccountInput {
   credential: string;
   priority?: number;
   rpm_limit?: number;
+  quota_total?: number;
+  quota_period?: ConfiguredQuotaPeriod | null;
   is_active?: boolean;
   metadata?: Record<string, unknown> | null;
 }

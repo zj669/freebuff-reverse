@@ -44,6 +44,14 @@ export function AccountFormDialog({
     }
     return list;
   })();
+  const quotaTotal = Number(values.quota_total);
+  const quotaEnabled = Number.isFinite(quotaTotal) && quotaTotal > 0;
+  const quotaPeriodOptions = [
+    { value: '', label: t('common.none') },
+    { value: 'day', label: t('accounts.form.period.day') },
+    { value: 'week', label: t('accounts.form.period.week') },
+    { value: 'month', label: t('accounts.form.period.month') },
+  ];
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -167,6 +175,34 @@ export function AccountFormDialog({
             checked={values.is_active}
             onChange={(next) => setField('is_active', next)}
             label={t('accounts.form.field.isActive')}
+          />
+        </div>
+
+        <div className={styles.gridTwo}>
+          <Input
+            type="number"
+            label={t('accounts.form.field.quotaTotal')}
+            value={values.quota_total}
+            min={0}
+            step={1}
+            onChange={(e) => setField('quota_total', e.target.value)}
+          />
+          <Select
+            label={t('accounts.form.field.quotaPeriod')}
+            value={values.quota_period}
+            options={quotaPeriodOptions}
+            disabled={!quotaEnabled}
+            error={
+              errors.quota_period
+                ? t(`accounts.form.error.${errors.quota_period}`)
+                : undefined
+            }
+            onChange={(e) =>
+              setField(
+                'quota_period',
+                e.target.value as '' | 'day' | 'week' | 'month'
+              )
+            }
           />
         </div>
 

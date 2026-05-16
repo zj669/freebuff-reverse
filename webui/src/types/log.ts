@@ -16,6 +16,8 @@ export interface LogEntry {
   status: number;
   response_class: ResponseClass;
   latency_ms: number;
+  tokens_in?: number;
+  tokens_out?: number;
   error?: string;
   created_at: number;
 }
