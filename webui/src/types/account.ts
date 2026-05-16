@@ -22,10 +22,21 @@ export interface Account {
   quota_period_start: number;
   is_active: boolean;
   metadata?: Record<string, unknown>;
+  proxy_binding?: AccountProxyBinding | null;
   session_config?: AccountSessionConfig;
   created_at: number;
   updated_at: number;
   runtime?: AccountRuntime;
+}
+
+export type AccountProxyBindingStatus = 'active' | 'disabled' | 'missing' | string;
+
+export interface AccountProxyBinding {
+  proxy_id: string;
+  name?: string;
+  url_redacted?: string;
+  is_active: boolean;
+  status: AccountProxyBindingStatus;
 }
 
 export interface AccountSessionConfig {
@@ -42,6 +53,8 @@ export interface AccountInput {
   quota_period?: ConfiguredQuotaPeriod | null;
   is_active?: boolean;
   metadata?: Record<string, unknown> | null;
+  proxy_id?: string;
+  clear_proxy?: boolean;
   session_max_concurrent_per_session?: number;
   clear_session_max_concurrent_per_session?: boolean;
 }

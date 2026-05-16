@@ -10,6 +10,8 @@ export type {
 } from './channel';
 export type {
   Account,
+  AccountProxyBinding,
+  AccountProxyBindingStatus,
   AccountSessionConfig,
   BatchAccountInput,
   BatchAccountPatch,
@@ -41,6 +43,10 @@ export type {
   FreeBuffGitHubAutoLoginInput,
   FreeBuffGitHubAutoLoginResult,
   FreeBuffModelInfo,
+  FreeBuffProxy,
+  FreeBuffProxyImportFailure,
+  FreeBuffProxyImportResult,
+  FreeBuffProxyInput,
   FreeBuffQuotaGroup,
   FreeBuffQuotaSnapshot,
   FreeBuffRefreshError,

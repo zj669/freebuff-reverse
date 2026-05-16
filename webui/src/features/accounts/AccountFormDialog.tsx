@@ -1,11 +1,20 @@
-import { useMemo, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type FormEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
-import { useAccountsStore, useNotificationsStore } from '@/stores';
+import { FREEBUFF_CHANNEL_ID } from '@/features/freebuffOperations';
+import { useAccountsStore, useNotificationsStore, useProxyPoolStore } from '@/stores';
 import type {
   Account,
   Channel,
@@ -349,6 +358,8 @@ export function AccountFormDialog({
   const [githubAutoResult, setGithubAutoResult] = useState<FreeBuffGitHubAutoLoginResult | null>(
     null
   );
+  const proxies = useProxyPoolStore((s) => s.proxies);
+  const fetchProxies = useProxyPoolStore((s) => s.fetch);
 
   const selectedChannel = useMemo(
     () => channels.find((c) => c.id === (values.channel_id || fixedChannelId)),
@@ -378,6 +389,13 @@ export function AccountFormDialog({
   const showCredential = !!editing || (!externalMode && !credentialImportMode && !githubAutoMode);
   const showName = !!editing || (!externalMode && !credentialImportMode && !githubAutoMode);
   const showMetadata = !!editing;
+  const isFreeBuffAccount = (values.channel_id || fixedChannelId) === FREEBUFF_CHANNEL_ID;
+  const showProxySelector = isFreeBuffAccount && !externalMode;
+
+  useEffect(() => {
+    if (!open || !isFreeBuffAccount) return;
+    void fetchProxies();
+  }, [fetchProxies, isFreeBuffAccount, open]);
 
   const showChannelField = !fixedChannelId;
   const channelOptions = (() => {
@@ -394,6 +412,19 @@ export function AccountFormDialog({
     { value: 'day', label: t('accounts.form.period.day') },
     { value: 'week', label: t('accounts.form.period.week') },
     { value: 'month', label: t('accounts.form.period.month') },
+  ];
+  const selectedProxyID = values.proxy_id.trim();
+  const activeProxyOptions = proxies.filter(
+    (proxy) => proxy.is_active || proxy.id === selectedProxyID
+  );
+  const proxyOptions = [
+    { value: '', label: t('accounts.form.proxy.direct') },
+    ...activeProxyOptions.map((proxy) => ({
+      value: proxy.id,
+      label: `${proxy.name} · ${proxy.url_redacted}${
+        proxy.is_active ? '' : ` · ${t('accounts.form.proxy.disabled')}`
+      }`,
+    })),
   ];
 
   const buildLoginInput = (): AccountLoginStartInput | null => {
@@ -473,7 +504,10 @@ export function AccountFormDialog({
     try {
       const result = await useAccountsStore
         .getState()
-        .githubAutoLogin({ credentials: values.credential });
+        .githubAutoLogin({
+          credentials: values.credential,
+          proxy_id: values.proxy_id.trim() || undefined,
+        });
       setGithubAutoResult(result);
       notify({
         kind: result.failures.length > 0 ? 'warn' : 'success',
@@ -566,6 +600,17 @@ export function AccountFormDialog({
             value={values.name}
             error={errors.name ? t(`accounts.form.error.${errors.name}`) : undefined}
             onChange={(e) => setField('name', e.target.value)}
+          />
+        )}
+
+        {showProxySelector && (
+          <Select
+            label={t('accounts.form.field.proxy')}
+            value={values.proxy_id}
+            options={proxyOptions}
+            hint={t('accounts.form.proxy.hint')}
+            disabled={submitting}
+            onChange={(e) => setField('proxy_id', e.target.value)}
           />
         )}
 

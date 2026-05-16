@@ -126,6 +126,61 @@
       "generic": "操作失败"
     }
   },
+  "proxyPool": {
+    "direct": "直连",
+    "createTitle": "新增代理",
+    "editTitle": "编辑代理",
+    "importTitle": "批量导入代理",
+    "listTitle": "代理池",
+    "empty": "尚未导入代理",
+    "importSubmit": "导入代理",
+    "importFailure": "第 {{line}} 行失败：{{error}}",
+    "deleteConfirm": "确认删除这个代理？已绑定该代理的账号会显示为缺失，且不会继续使用该代理。",
+    "field": {
+      "name": "名称",
+      "url": "代理 URL",
+      "notes": "备注",
+      "active": "启用"
+    },
+    "placeholder": {
+      "name": "例如 HK-01",
+      "url": "http://user:pass@host:7890",
+      "urlEdit": "留空则不修改代理 URL",
+      "notes": "运营备注，可为空",
+      "import": "每行一个代理 URL，也支持 名称----代理URL\nHK-01----http://user:pass@1.2.3.4:7890\nsocks5://127.0.0.1:1080"
+    },
+    "col": {
+      "name": "名称",
+      "url": "代理",
+      "status": "状态",
+      "notes": "备注",
+      "updated": "更新时间"
+    },
+    "status": {
+      "active": "启用",
+      "disabled": "停用"
+    },
+    "action": {
+      "enable": "启用",
+      "disable": "停用"
+    },
+    "binding": {
+      "active": "启用",
+      "disabled": "代理已停用",
+      "missing": "代理已删除或不存在"
+    },
+    "notify": {
+      "created": "代理已创建",
+      "updated": "代理已更新",
+      "deleted": "代理已删除",
+      "enabled": "代理已启用",
+      "disabled": "代理已停用",
+      "imported": "代理导入完成：创建 {{created}} 个，失败 {{failed}} 个",
+      "saveError": "保存代理失败",
+      "deleteError": "删除代理失败",
+      "importError": "导入代理失败"
+    }
+  },
   "freebuffOps": {
     "unknown": "未知",
     "unavailable": "不可用",
@@ -365,6 +420,7 @@
       "config": "配置",
       "accountQuota": "账号配额",
       "decision": "最近决策",
+      "proxy": "代理",
       "lastDecision": "最近决策"
     },
     "tableTitle": "账号池"
@@ -546,7 +602,8 @@
         "quotaTotal": "配额上限",
         "quotaPeriod": "配额周期",
         "isActive": "启用",
-        "metadata": "元数据 (JSON)"
+        "metadata": "元数据 (JSON)",
+        "proxy": "代理"
       },
       "period": {
         "day": "日",
@@ -589,6 +646,11 @@
           "fileType": "仅支持 .txt 文件",
           "fileRead": "文件读取失败"
         }
+      },
+      "proxy": {
+        "direct": "直连",
+        "disabled": "已停用",
+        "hint": "导入时选择的代理会绑定到本批账号；编辑账号时可单独修改。"
       },
       "error": {
         "metadataJson": "元数据必须是合法 JSON 对象",

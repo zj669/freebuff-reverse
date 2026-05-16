@@ -6,9 +6,14 @@ import { Card } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
 import { Table, type TableColumn } from '@/components/ui/Table';
 import { schedulerSnapshot } from '@/features/freebuffOperations';
-import { useAuthKeysStore, useFreeBuffStore, useNotificationsStore } from '@/stores';
+import {
+  useAuthKeysStore,
+  useFreeBuffStore,
+  useNotificationsStore,
+  useProxyPoolStore,
+} from '@/stores';
 import { fmtTime } from '@/utils/format';
-import type { AuthKey } from '@/types';
+import type { AuthKey, FreeBuffProxy, FreeBuffProxyInput } from '@/types';
 import styles from './OperationsConsole.module.scss';
 
 export function ApiKeysPage() {
@@ -24,7 +29,24 @@ export function ApiKeysPage() {
   const clearCreatedKey = useAuthKeysStore((s) => s.clearCreatedKey);
   const schedulerRaw = useFreeBuffStore((s) => s.scheduler);
   const fetchFreeBuff = useFreeBuffStore((s) => s.fetch);
+  const proxies = useProxyPoolStore((s) => s.proxies);
+  const proxiesLoading = useProxyPoolStore((s) => s.loading);
+  const proxySaving = useProxyPoolStore((s) => s.saving);
+  const proxyImportResult = useProxyPoolStore((s) => s.importResult);
+  const fetchProxies = useProxyPoolStore((s) => s.fetch);
+  const createProxy = useProxyPoolStore((s) => s.create);
+  const updateProxy = useProxyPoolStore((s) => s.update);
+  const removeProxy = useProxyPoolStore((s) => s.remove);
+  const importProxies = useProxyPoolStore((s) => s.importText);
   const [name, setName] = useState('');
+  const [proxyForm, setProxyForm] = useState({
+    id: '',
+    name: '',
+    proxy_url: '',
+    notes: '',
+    is_active: true,
+  });
+  const [proxyImportText, setProxyImportText] = useState('');
 
   const scheduler = schedulerSnapshot(schedulerRaw);
   const warningRows = useMemo(
@@ -33,7 +55,7 @@ export function ApiKeysPage() {
   );
 
   useEffect(() => {
-    Promise.allSettled([fetchKeys(), fetchFreeBuff()]).then((results) => {
+    Promise.allSettled([fetchKeys(), fetchFreeBuff(), fetchProxies()]).then((results) => {
       const failed = results.find(
         (item): item is PromiseRejectedResult => item.status === 'rejected'
       );
@@ -43,7 +65,7 @@ export function ApiKeysPage() {
         useNotificationsStore.getState().notify({ kind: 'error', message });
       }
     });
-  }, [fetchFreeBuff, fetchKeys, t]);
+  }, [fetchFreeBuff, fetchKeys, fetchProxies, t]);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -87,6 +109,108 @@ export function ApiKeysPage() {
       kind: 'success',
       message: t('apiKeys.notify.copied'),
     });
+  };
+
+  const resetProxyForm = () =>
+    setProxyForm({ id: '', name: '', proxy_url: '', notes: '', is_active: true });
+
+  const submitProxy = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const input: FreeBuffProxyInput = {
+      name: proxyForm.name.trim(),
+      notes: proxyForm.notes.trim(),
+      is_active: proxyForm.is_active,
+    };
+    const proxyURL = proxyForm.proxy_url.trim();
+    if (!proxyForm.id || proxyURL) {
+      input.proxy_url = proxyURL;
+    }
+    try {
+      if (proxyForm.id) {
+        await updateProxy(proxyForm.id, input);
+        useNotificationsStore.getState().notify({
+          kind: 'success',
+          message: t('proxyPool.notify.updated'),
+        });
+      } else {
+        await createProxy(input);
+        useNotificationsStore.getState().notify({
+          kind: 'success',
+          message: t('proxyPool.notify.created'),
+        });
+      }
+      resetProxyForm();
+    } catch (err) {
+      useNotificationsStore.getState().notify({
+        kind: 'error',
+        message: err instanceof Error ? err.message : t('proxyPool.notify.saveError'),
+      });
+    }
+  };
+
+  const submitProxyImport = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!proxyImportText.trim()) return;
+    try {
+      const result = await importProxies(proxyImportText);
+      if (result.failures.length === 0) {
+        setProxyImportText('');
+      }
+      useNotificationsStore.getState().notify({
+        kind: result.failures.length > 0 ? 'warn' : 'success',
+        message: t('proxyPool.notify.imported', {
+          created: result.created,
+          failed: result.failures.length,
+        }),
+        timeoutMs: result.failures.length > 0 ? 8000 : 5000,
+      });
+    } catch (err) {
+      useNotificationsStore.getState().notify({
+        kind: 'error',
+        message: err instanceof Error ? err.message : t('proxyPool.notify.importError'),
+      });
+    }
+  };
+
+  const editProxy = (proxy: FreeBuffProxy) => {
+    setProxyForm({
+      id: proxy.id,
+      name: proxy.name,
+      proxy_url: '',
+      notes: proxy.notes ?? '',
+      is_active: proxy.is_active,
+    });
+  };
+
+  const toggleProxy = async (proxy: FreeBuffProxy) => {
+    try {
+      await updateProxy(proxy.id, { is_active: !proxy.is_active });
+      useNotificationsStore.getState().notify({
+        kind: 'success',
+        message: proxy.is_active ? t('proxyPool.notify.disabled') : t('proxyPool.notify.enabled'),
+      });
+    } catch (err) {
+      useNotificationsStore.getState().notify({
+        kind: 'error',
+        message: err instanceof Error ? err.message : t('proxyPool.notify.saveError'),
+      });
+    }
+  };
+
+  const deleteProxy = async (proxy: FreeBuffProxy) => {
+    if (!window.confirm(t('proxyPool.deleteConfirm'))) return;
+    try {
+      await removeProxy(proxy.id);
+      useNotificationsStore.getState().notify({
+        kind: 'success',
+        message: t('proxyPool.notify.deleted'),
+      });
+    } catch (err) {
+      useNotificationsStore.getState().notify({
+        kind: 'error',
+        message: err instanceof Error ? err.message : t('proxyPool.notify.deleteError'),
+      });
+    }
   };
 
   const columns: TableColumn<AuthKey>[] = [
@@ -140,6 +264,60 @@ export function ApiKeysPage() {
     },
   ];
 
+  const proxyColumns: TableColumn<FreeBuffProxy>[] = [
+    {
+      key: 'name',
+      header: t('proxyPool.col.name'),
+      render: (row) => (
+        <span className={styles.identity}>
+          <strong>{row.name}</strong>
+          <span className="mono dim">{row.id}</span>
+        </span>
+      ),
+    },
+    {
+      key: 'url',
+      header: t('proxyPool.col.url'),
+      render: (row) => <span className="mono dim">{row.url_redacted}</span>,
+    },
+    {
+      key: 'status',
+      header: t('proxyPool.col.status'),
+      render: (row) => (
+        <Badge variant={row.is_active ? 'ok' : 'warn'}>
+          {row.is_active ? t('proxyPool.status.active') : t('proxyPool.status.disabled')}
+        </Badge>
+      ),
+    },
+    {
+      key: 'notes',
+      header: t('proxyPool.col.notes'),
+      render: (row) => <span className="dim">{row.notes || '-'}</span>,
+    },
+    {
+      key: 'updated_at',
+      header: t('proxyPool.col.updated'),
+      render: (row) => <span className="dim">{fmtTime(row.updated_at)}</span>,
+    },
+    {
+      key: 'actions',
+      header: t('common.actions'),
+      render: (row) => (
+        <span className={styles.actionsCell}>
+          <Button size="sm" onClick={() => editProxy(row)}>
+            {t('common.edit')}
+          </Button>
+          <Button size="sm" onClick={() => void toggleProxy(row)} loading={proxySaving}>
+            {row.is_active ? t('proxyPool.action.disable') : t('proxyPool.action.enable')}
+          </Button>
+          <Button size="sm" variant="danger" onClick={() => void deleteProxy(row)}>
+            {t('common.delete')}
+          </Button>
+        </span>
+      ),
+    },
+  ];
+
   return (
     <div className={styles.page}>
       <section className={styles.header}>
@@ -150,9 +328,9 @@ export function ApiKeysPage() {
         <div className={styles.headerActions}>
           <Button
             size="sm"
-            loading={loading}
+            loading={loading || proxiesLoading}
             onClick={() => {
-              Promise.allSettled([fetchKeys(), fetchFreeBuff()]).then((results) => {
+              Promise.allSettled([fetchKeys(), fetchFreeBuff(), fetchProxies()]).then((results) => {
                 const failed = results.find(
                   (item): item is PromiseRejectedResult => item.status === 'rejected'
                 );
@@ -244,6 +422,107 @@ export function ApiKeysPage() {
           <span>{warningRows.join(' · ')}</span>
         </section>
       )}
+
+      <section className={styles.gridTwo}>
+        <Card title={proxyForm.id ? t('proxyPool.editTitle') : t('proxyPool.createTitle')}>
+          <form className={styles.proxyForm} onSubmit={(event) => void submitProxy(event)}>
+            <Input
+              label={t('proxyPool.field.name')}
+              value={proxyForm.name}
+              placeholder={t('proxyPool.placeholder.name')}
+              onChange={(event) =>
+                setProxyForm((prev) => ({ ...prev, name: event.target.value }))
+              }
+            />
+            <Input
+              label={t('proxyPool.field.url')}
+              value={proxyForm.proxy_url}
+              placeholder={
+                proxyForm.id ? t('proxyPool.placeholder.urlEdit') : t('proxyPool.placeholder.url')
+              }
+              onChange={(event) =>
+                setProxyForm((prev) => ({ ...prev, proxy_url: event.target.value }))
+              }
+            />
+            <Input
+              label={t('proxyPool.field.notes')}
+              value={proxyForm.notes}
+              placeholder={t('proxyPool.placeholder.notes')}
+              onChange={(event) =>
+                setProxyForm((prev) => ({ ...prev, notes: event.target.value }))
+              }
+            />
+            <label className={styles.checkboxRow}>
+              <input
+                type="checkbox"
+                checked={proxyForm.is_active}
+                onChange={(event) =>
+                  setProxyForm((prev) => ({ ...prev, is_active: event.target.checked }))
+                }
+              />
+              <span>{t('proxyPool.field.active')}</span>
+            </label>
+            <div className={styles.actionsCell}>
+              <Button
+                type="submit"
+                variant="primary"
+                loading={proxySaving}
+                disabled={!proxyForm.id && !proxyForm.proxy_url.trim()}
+              >
+                {proxyForm.id ? t('common.save') : t('common.create')}
+              </Button>
+              {proxyForm.id && (
+                <Button type="button" variant="ghost" onClick={resetProxyForm}>
+                  {t('common.cancel')}
+                </Button>
+              )}
+            </div>
+          </form>
+        </Card>
+
+        <Card title={t('proxyPool.importTitle')}>
+          <form className={styles.proxyImport} onSubmit={(event) => void submitProxyImport(event)}>
+            <textarea
+              className={styles.textarea}
+              value={proxyImportText}
+              placeholder={t('proxyPool.placeholder.import')}
+              spellCheck={false}
+              onChange={(event) => setProxyImportText(event.target.value)}
+            />
+            <div className={styles.actionsCell}>
+              <Button
+                type="submit"
+                variant="primary"
+                loading={proxySaving}
+                disabled={!proxyImportText.trim()}
+              >
+                {t('proxyPool.importSubmit')}
+              </Button>
+            </div>
+          </form>
+          {proxyImportResult && proxyImportResult.failures.length > 0 && (
+            <ul className={styles.warningList}>
+              {proxyImportResult.failures.map((failure) => (
+                <li key={`${failure.line}-${failure.input}`} className={styles.warningItem}>
+                  {t('proxyPool.importFailure', {
+                    line: failure.line,
+                    error: failure.error,
+                  })}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </section>
+
+      <Card title={t('proxyPool.listTitle')}>
+        <Table
+          columns={proxyColumns}
+          rows={proxies}
+          getRowKey={(row) => row.id}
+          empty={<div className="empty">{t('proxyPool.empty')}</div>}
+        />
+      </Card>
 
       <Card title={t('apiKeys.create.title')}>
         <form className={styles.createForm} onSubmit={(event) => void submit(event)}>

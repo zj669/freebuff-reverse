@@ -15,6 +15,7 @@ export interface FormValues {
   rpm_limit: string;
   session_concurrency_mode: 'inherit' | 'custom';
   session_max_concurrent_per_session: string;
+  proxy_id: string;
   quota_total: string;
   quota_period: QuotaPeriod;
   is_active: boolean;
@@ -35,6 +36,7 @@ function makeInitial(editing?: Account, defaultChannelId = ''): FormValues {
       rpm_limit: '0',
       session_concurrency_mode: 'inherit',
       session_max_concurrent_per_session: '2',
+      proxy_id: '',
       quota_total: '0',
       quota_period: '',
       is_active: true,
@@ -42,6 +44,9 @@ function makeInitial(editing?: Account, defaultChannelId = ''): FormValues {
     };
   }
   const sessionMax = editing.session_config?.max_concurrent_per_session;
+  const proxyID =
+    editing.proxy_binding?.proxy_id ||
+    (typeof editing.metadata?.proxy_id === 'string' ? editing.metadata.proxy_id : '');
   return {
     channel_id: editing.channel_id,
     name: editing.name,
@@ -52,14 +57,25 @@ function makeInitial(editing?: Account, defaultChannelId = ''): FormValues {
       typeof sessionMax === 'number' && sessionMax > 0 ? 'custom' : 'inherit',
     session_max_concurrent_per_session:
       typeof sessionMax === 'number' && sessionMax > 0 ? String(sessionMax) : '2',
+    proxy_id: proxyID,
     quota_total: String(editing.quota_total ?? 0),
     quota_period: editing.quota_period ?? '',
     is_active: editing.is_active,
     metadata:
-      editing.metadata && Object.keys(editing.metadata).length > 0
-        ? JSON.stringify(editing.metadata, null, 2)
-        : '',
+      editableMetadata(editing.metadata),
   };
+}
+
+function editableMetadata(metadata?: Record<string, unknown>): string {
+  if (!metadata || Object.keys(metadata).length === 0) {
+    return '';
+  }
+  const copied = { ...metadata };
+  delete copied.proxy_id;
+  if (Object.keys(copied).length === 0) {
+    return '';
+  }
+  return JSON.stringify(copied, null, 2);
 }
 
 function quotaInput(values: FormValues): Pick<AccountInput, 'quota_total' | 'quota_period'> {
@@ -123,8 +139,11 @@ export function useAccountForm(editing?: Account, defaultChannelId = ''): UseAcc
     if (name !== '') {
       input.name = name;
     }
+    if (values.proxy_id.trim() !== '') {
+      input.proxy_id = values.proxy_id.trim();
+    }
     return input;
-  }, [values.channel_id, values.credential, values.name]);
+  }, [values.channel_id, values.credential, values.name, values.proxy_id]);
 
   const toLoginStartInput = useCallback(
     (methodId: string): AccountLoginStartInput => ({ method_id: methodId }),
@@ -149,6 +168,11 @@ export function useAccountForm(editing?: Account, defaultChannelId = ''): UseAcc
         : 0;
     } else {
       out.clear_session_max_concurrent_per_session = true;
+    }
+    if (values.proxy_id.trim() !== '') {
+      out.proxy_id = values.proxy_id.trim();
+    } else {
+      out.clear_proxy = true;
     }
     if (values.credential.trim() !== '') {
       out.credential = values.credential;

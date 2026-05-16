@@ -450,6 +450,48 @@
   align-items: end;
 }
 
+.proxyForm,
+.proxyImport {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-md;
+}
+
+.textarea {
+  width: 100%;
+  min-height: 148px;
+  padding: 10px 12px;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+  font-family: $font-mono;
+  font-size: 12px;
+  line-height: 1.6;
+  resize: vertical;
+
+  &:focus {
+    outline: 3px solid var(--focus);
+    outline-offset: 1px;
+    border-color: var(--accent);
+  }
+}
+
+.checkboxRow {
+  display: inline-flex;
+  align-items: center;
+  gap: $spacing-xs;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+
+  input {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--accent);
+  }
+}
+
 @media (max-width: $breakpoint-desktop) {
   .kpiGrid,
   .gridThree,

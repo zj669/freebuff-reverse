@@ -150,6 +150,7 @@ export interface FreeBuffBatchRefreshResult {
 
 export interface FreeBuffGitHubAutoLoginInput {
   credentials: string;
+  proxy_id?: string;
 }
 
 export interface FreeBuffGitHubAutoLoginImported {
@@ -171,4 +172,37 @@ export interface FreeBuffGitHubAutoLoginResult {
   imported: FreeBuffGitHubAutoLoginImported[];
   failures: FreeBuffGitHubAutoLoginFailure[];
   accounts: FreeBuffAccount[];
+}
+
+export interface FreeBuffProxy {
+  id: string;
+  name: string;
+  url_redacted: string;
+  scheme: string;
+  host: string;
+  port: number;
+  username?: string;
+  is_active: boolean;
+  notes?: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface FreeBuffProxyInput {
+  name?: string;
+  proxy_url?: string;
+  is_active?: boolean;
+  notes?: string;
+}
+
+export interface FreeBuffProxyImportFailure {
+  line: number;
+  input: string;
+  error: string;
+}
+
+export interface FreeBuffProxyImportResult {
+  created: number;
+  proxies: FreeBuffProxy[];
+  failures: FreeBuffProxyImportFailure[];
 }

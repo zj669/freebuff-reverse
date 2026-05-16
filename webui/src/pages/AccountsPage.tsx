@@ -61,6 +61,8 @@ function searchText(account: FreeBuffAccount, schedulerState = ''): string {
   return [
     account.id,
     account.name,
+    account.proxy_binding?.name ?? account.proxy_binding?.status ?? '',
+    account.proxy_binding?.url_redacted ?? '',
     account.is_active ? 'active' : 'inactive',
     account.runtime?.on_cooldown ? 'cooldown' : '',
     schedulerState,
@@ -414,6 +416,31 @@ export function AccountsPage() {
                 ? t('accounts.status.active')
                 : t('accounts.status.inactive')}
           </Badge>
+        );
+      },
+    },
+    {
+      key: 'proxy',
+      header: t('accountPools.col.proxy'),
+      render: (row) => {
+        const binding = row.proxy_binding;
+        if (!binding) {
+          return <span className="dim">{t('proxyPool.direct')}</span>;
+        }
+        const variant =
+          binding.status === 'active'
+            ? 'ok'
+            : binding.status === 'disabled'
+              ? 'warn'
+              : 'bad';
+        return (
+          <span className={styles.metricStack}>
+            <Badge variant={variant}>{binding.name || binding.proxy_id}</Badge>
+            <span className="mono dim">
+              {binding.url_redacted ||
+                t(`proxyPool.binding.${binding.status}`, { defaultValue: binding.status })}
+            </span>
+          </span>
         );
       },
     },

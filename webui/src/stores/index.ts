@@ -7,6 +7,7 @@ export { useLogsStore } from './useLogsStore';
 export { useMetricsStore } from './useMetricsStore';
 export { useUsageStore } from './useUsageStore';
 export { useFreeBuffStore } from './useFreeBuffStore';
+export { useProxyPoolStore } from './useProxyPoolStore';
 export { useThemeStore, type ThemeMode } from './useThemeStore';
 export {
   useNotificationsStore,
