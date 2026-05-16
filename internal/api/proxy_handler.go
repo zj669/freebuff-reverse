@@ -71,11 +71,7 @@ func (h *ProxyHandler) handleChannel(w http.ResponseWriter, r *http.Request, cha
 
 	outcome, err := h.runner.Execute(r.Context(), in)
 	if err != nil {
-		if errors.Is(err, accounts.ErrQuotaExceeded) {
-			writeJSONError(w, http.StatusServiceUnavailable, "quota exceeded")
-			return
-		}
-		writeJSONError(w, http.StatusBadGateway, err.Error())
+		writeProxyExecutionError(w, err)
 		return
 	}
 
@@ -101,11 +97,7 @@ func (h *ProxyHandler) handleStream(w http.ResponseWriter, r *http.Request, in *
 	}
 	execution, err := h.runner.ExecuteStream(r.Context(), in)
 	if err != nil {
-		if errors.Is(err, accounts.ErrQuotaExceeded) {
-			writeJSONError(w, http.StatusServiceUnavailable, "quota exceeded")
-			return
-		}
-		writeJSONError(w, http.StatusBadGateway, err.Error())
+		writeProxyExecutionError(w, err)
 		return
 	}
 	for k, vs := range execution.Headers {
@@ -163,4 +155,15 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": msg})
+}
+
+func writeProxyExecutionError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, channels.ErrCapacityLimited):
+		writeJSONError(w, http.StatusTooManyRequests, "capacity limited")
+	case errors.Is(err, accounts.ErrQuotaExceeded):
+		writeJSONError(w, http.StatusServiceUnavailable, "quota exceeded")
+	default:
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+	}
 }

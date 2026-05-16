@@ -100,12 +100,33 @@ func (m *Manager) Acquire(ctx context.Context, channelID string, in *channels.In
 			return nil, err
 		}
 
+		decision, err := m.scheduleSession(ctx, adapter, policy, channelID, key, in)
+		if err != nil {
+			return nil, err
+		}
+		switch scheduleAction(decision.Action) {
+		case channels.SessionScheduleWait:
+			lease, err := m.waitForScheduledSlot(ctx, fallback, decision)
+			if decision.Finish != nil {
+				decision.Finish()
+			}
+			return lease, err
+		case channels.SessionScheduleReject:
+			if decision.Finish != nil {
+				decision.Finish()
+			}
+			return nil, channels.CapacityLimitedf(capacityReason(decision.Reason))
+		}
+
 		v, err, _ := m.sf.Do(sfKey, func() (any, error) {
 			if err := m.expireReclaimableIdleSessions(ctx, adapter, in); err != nil {
 				return nil, err
 			}
-			return m.createAndRegister(ctx, adapter, policy, channelID, key)
+			return m.createAndRegister(ctx, adapter, policy, channelID, key, decision.PreferredAccountIDs)
 		})
+		if decision.Finish != nil {
+			decision.Finish()
+		}
 		if err != nil {
 			if fallback != nil && errors.Is(err, accounts.ErrNoEligibleAccount) {
 				if fallback.waitOnFullEnabled() {
@@ -211,6 +232,7 @@ func (m *Manager) createAndRegister(
 	adapter channels.ChannelAdapter,
 	policy channels.SessionPolicy,
 	channelID, key string,
+	preferredAccountIDs []string,
 ) (*Session, error) {
 	if m.pool == nil {
 		return nil, ErrAccountPool
@@ -218,7 +240,7 @@ func (m *Manager) createAndRegister(
 	excluded := map[string]struct{}{}
 	var lastUnavailable error
 	for {
-		acc, releaseSlot, err := m.pool.ReserveSlotExcluding(channelID, policy.MaxSessionsPerAccount(), excluded)
+		acc, releaseSlot, err := m.pool.ReserveSlotExcludingPreferred(channelID, policy.MaxSessionsPerAccount(), excluded, preferredAccountIDs)
 		if err != nil {
 			if lastUnavailable != nil && errors.Is(err, accounts.ErrNoEligibleAccount) {
 				return nil, fmt.Errorf("%w: %w", accounts.ErrNoEligibleAccount, lastUnavailable)
@@ -266,6 +288,91 @@ func (m *Manager) createAndRegister(
 		m.mu.Unlock()
 		return s, nil
 	}
+}
+
+func (m *Manager) scheduleSession(
+	ctx context.Context,
+	adapter channels.ChannelAdapter,
+	policy channels.SessionPolicy,
+	channelID, key string,
+	in *channels.InboundRequest,
+) (channels.SessionScheduleDecision, error) {
+	scheduler, ok := adapter.(channels.SessionScheduler)
+	if !ok {
+		return channels.SessionScheduleDecision{Action: channels.SessionScheduleCreate}, nil
+	}
+	if m.pool == nil {
+		return channels.SessionScheduleDecision{}, ErrAccountPool
+	}
+	accounts, err := m.pool.SlotCandidates(channelID, policy.MaxSessionsPerAccount(), nil)
+	if err != nil {
+		return channels.SessionScheduleDecision{}, err
+	}
+	decision, err := scheduler.ScheduleSession(ctx, channels.SessionScheduleRequest{
+		ChannelID:    channelID,
+		SelectionKey: key,
+		Inbound:      in,
+		Accounts:     accounts,
+		Sessions:     m.SchedulingCandidates(channelID),
+		Now:          time.Now(),
+	})
+	if err != nil {
+		return channels.SessionScheduleDecision{}, err
+	}
+	if decision.Action == "" {
+		decision.Action = channels.SessionScheduleCreate
+	}
+	return decision, nil
+}
+
+func scheduleAction(action channels.SessionScheduleAction) channels.SessionScheduleAction {
+	if action == "" {
+		return channels.SessionScheduleCreate
+	}
+	return action
+}
+
+func (m *Manager) waitForScheduledSlot(ctx context.Context, s *Session, decision channels.SessionScheduleDecision) (*channels.Lease, error) {
+	waitCtx := ctx
+	cancel := func() {}
+	if decision.WaitTimeout > 0 {
+		waitCtx, cancel = context.WithTimeout(ctx, decision.WaitTimeout)
+	}
+	defer cancel()
+
+	if s != nil {
+		if err := m.ensureQuotaAvailable(s); err != nil {
+			return nil, err
+		}
+		if err := s.acquireCtx(waitCtx); err == nil {
+			return m.makeLease(s), nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, channels.CapacityLimitedf(capacityReason(decision.Reason))
+	}
+
+	if decision.WaitTimeout > 0 {
+		timer := time.NewTimer(decision.WaitTimeout)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, channels.CapacityLimitedf(capacityReason(decision.Reason))
+}
+
+func capacityReason(reason string) string {
+	if reason == "" {
+		return "capacity_limited"
+	}
+	return reason
 }
 
 func (m *Manager) expireReclaimableIdleSessions(ctx context.Context, adapter channels.ChannelAdapter, in *channels.InboundRequest) error {
@@ -392,6 +499,34 @@ func (m *Manager) Snapshot() []Snapshot {
 	out := make([]Snapshot, 0, len(m.byID))
 	for _, s := range m.byID {
 		out = append(out, s.snapshot())
+	}
+	return out
+}
+
+func (m *Manager) SchedulingCandidates(channelID string) []channels.SessionCandidate {
+	if m == nil {
+		return nil
+	}
+	sessions := m.sessionsBy(func(s *Session) bool {
+		return channelID == "" || s.ChannelID == channelID
+	})
+	out := make([]channels.SessionCandidate, 0, len(sessions))
+	for _, s := range sessions {
+		inFlight, maxConcurrency := s.limitSnapshot()
+		out = append(out, channels.SessionCandidate{
+			ID:             s.ID,
+			ChannelID:      s.ChannelID,
+			AccountID:      s.AccountID,
+			Key:            s.Key,
+			State:          s.State,
+			CreatedAtUnix:  s.CreatedAt.Unix(),
+			ExpiresAtUnix:  s.ExpiresAt.Unix(),
+			LastUsedAtUnix: s.lastUsedAtNS.Load() / int64(time.Second),
+			InFlight:       inFlight,
+			MaxConcurrency: maxConcurrency,
+			Healthy:        s.isHealthy() && time.Now().Before(s.ExpiresAt),
+			WaitOnFull:     s.waitOnFullEnabled(),
+		})
 	}
 	return out
 }

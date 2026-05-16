@@ -28,6 +28,8 @@ type fakeCredentialImportAdapter struct {
 	refreshErr         error
 	refreshCalls       int
 	lastRefreshAccount channels.Account
+	schedulerAccounts  int
+	schedulerSessions  int
 }
 
 func (a *fakeCredentialImportAdapter) ID() string { return a.id }
@@ -64,6 +66,17 @@ func (a *fakeCredentialImportAdapter) ModelCatalog() []channels.ModelInfo {
 	return []channels.ModelInfo{
 		{ID: "demo/model", Aliases: []string{"demo"}, AgentID: "demo-agent", QuotaGroup: "unlimited", Enabled: true},
 	}
+}
+
+func (a *fakeCredentialImportAdapter) SchedulerSnapshot(_ context.Context, req channels.SchedulerSnapshotRequest) (any, error) {
+	a.schedulerAccounts = len(req.Accounts)
+	a.schedulerSessions = len(req.Sessions)
+	return map[string]any{
+		"status":         "ok",
+		"accounts_seen":  a.schedulerAccounts,
+		"sessions_seen":  a.schedulerSessions,
+		"queue_pressure": 0,
+	}, nil
 }
 
 func (a *fakeCredentialImportAdapter) ImportAccountCredential(raw string) (*channels.AccountCredentialImport, error) {
@@ -110,6 +123,46 @@ func TestListFreeBuffModelsReturnsCatalog(t *testing.T) {
 	}
 	if len(body) != 1 || body[0].ID != "demo/model" || body[0].QuotaGroup != "unlimited" {
 		t.Fatalf("catalog = %+v", body)
+	}
+}
+
+func TestListFreeBuffSchedulerReturnsProviderSnapshot(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "freebuff-scheduler-api.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	accountRepo := accounts.NewRepo(db)
+	account := &accounts.Record{
+		ChannelID:  freebuffstate.ChannelID,
+		Name:       "Ada",
+		Credential: "secret-token",
+		IsActive:   true,
+	}
+	if err := accountRepo.Create(account); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	adapter := &fakeCredentialImportAdapter{id: freebuffstate.ChannelID}
+	registry := channels.NewRegistry()
+	if err := registry.Register(adapter); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	handler := NewAdminHandler(registry, accounts.NewPool(accountRepo), nil, nil, nil, nil)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/admin/freebuff/scheduler", nil)
+	rec := httptest.NewRecorder()
+	handler.ListFreeBuffScheduler(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if body["status"] != "ok" || body["accounts_seen"].(float64) != 1 {
+		t.Fatalf("scheduler body = %+v", body)
 	}
 }
 

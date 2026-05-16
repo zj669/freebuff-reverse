@@ -51,19 +51,25 @@ Out of scope:
 
 ## Acceptance Criteria
 
-- [ ] Premium session creation below core happens immediately when no matching session has capacity.
-- [ ] Between core and max, premium requests queue/reuse first and create burst sessions only after queue pressure threshold.
-- [ ] At max, premium requests wait only within configured limit and then return `429`.
-- [ ] Premium account selection burns down current-window touched accounts before fresh accounts.
-- [ ] Unlimited selection uses low-tier pool first and borrows fresh premium-capable accounts before touched premium accounts.
-- [ ] Borrowed unlimited sessions can be reclaimed by admitted premium requests.
-- [ ] Active premium sessions are never reclaimed for unlimited requests.
-- [ ] Quota exhaustion demotes accounts and quota reset can promote them back.
-- [ ] One-account and two-account pools follow the default reserve/warning behavior.
-- [ ] Session remaining lifetime is visible in scheduler state but is not an admission gate.
-- [ ] Scheduler state/reason codes explain reuse, creation, queueing, burst, borrow, reclaim, and reject decisions.
-- [ ] Tests cover core, burst, max rejection, low-tier reserve, current-window history, reset, small-pool defaults, and failure classification.
+- [x] Premium session creation below core happens immediately when no matching session has capacity.
+- [x] Between core and max, premium requests queue/reuse first and create burst sessions only after queue pressure threshold.
+- [x] At max, premium requests wait only within configured limit and then return `429`.
+- [x] Premium account selection burns down current-window touched accounts before fresh accounts.
+- [x] Unlimited selection uses low-tier pool first and borrows fresh premium-capable accounts before touched premium accounts.
+- [x] Borrowed unlimited sessions can be reclaimed by admitted premium requests.
+- [x] Active premium sessions are never reclaimed for unlimited requests.
+- [x] Quota exhaustion demotes accounts and quota reset can promote them back.
+- [x] One-account and two-account pools follow the default reserve/warning behavior.
+- [x] Session remaining lifetime is visible in scheduler state but is not an admission gate.
+- [x] Scheduler state/reason codes explain reuse, creation, queueing, burst, borrow, reclaim, and reject decisions.
+- [x] Tests cover core, burst, max rejection, low-tier reserve, current-window history, reset, small-pool defaults, and failure classification.
 
 ## Notes
 
 - This phase is the largest behavior change and should start after phase timing and the smaller full-session acquisition fix are in place.
+- Implemented a provider-owned FreeBuff scheduler behind a generic `channels.SessionScheduler` interface. Generic session/account layers only pass candidate accounts/sessions and preferred account IDs; FreeBuff owns premium/unlimited policy.
+- Added configurable scheduler defaults through `SchedulerConfig` and env keys: `FREEBUFF_PREMIUM_CORE_RATIO`, `FREEBUFF_PREMIUM_MAX_RATIO`, `FREEBUFF_UNLIMITED_RESERVE_RATIO`, `FREEBUFF_UNLIMITED_MIN_RESERVE_ACCOUNTS`, `FREEBUFF_PREMIUM_BURST_QUEUE_THRESHOLD`, `FREEBUFF_PREMIUM_QUEUE_TIMEOUT_MS`.
+- Added `/api/admin/freebuff/scheduler` for account pool/state, core/max/reserve limits, queue pressure, warnings, reason codes, and session remaining lifetime.
+- Added local capacity sentinel `channels.ErrCapacityLimited`; proxy handlers translate it to HTTP `429`.
+- Verified targeted packages with `go test ./internal/channels/freebuff ./internal/session ./internal/accounts ./internal/api -count=1`.
+- Verified repository checks with `go test ./...`, `go vet ./...`, and `git diff --check`.

@@ -39,6 +39,10 @@ func (p *Pool) ReserveSlot(channelID string, maxPerAccount int) (channels.Accoun
 }
 
 func (p *Pool) ReserveSlotExcluding(channelID string, maxPerAccount int, excluded map[string]struct{}) (channels.Account, func(), error) {
+	return p.ReserveSlotExcludingPreferred(channelID, maxPerAccount, excluded, nil)
+}
+
+func (p *Pool) ReserveSlotExcludingPreferred(channelID string, maxPerAccount int, excluded map[string]struct{}, preferredAccountIDs []string) (channels.Account, func(), error) {
 	records, err := p.repo.ListByChannel(channelID)
 	if err != nil {
 		return channels.Account{}, nil, err
@@ -51,35 +55,24 @@ func (p *Pool) ReserveSlotExcluding(channelID string, maxPerAccount int, exclude
 	defer p.mu.Unlock()
 
 	now := time.Now()
-	eligible := make([]*Record, 0, len(records))
+	eligible := make([]slotCandidate, 0, len(records))
 	quotaBlocked := 0
 	otherBlocked := 0
 	for _, r := range records {
-		if _, skip := excluded[r.ID]; skip {
-			otherBlocked++
-			continue
-		}
-		if !r.IsActive {
-			otherBlocked++
-			continue
-		}
-		rt := p.touch(r.ID)
-		if rt.sessionCount >= maxPerAccount {
-			otherBlocked++
-			continue
-		}
-		if now.Before(rt.cooldownUntil) {
-			otherBlocked++
-			continue
-		}
-		if err := p.ensureQuotaAvailableLocked(r, now); err != nil {
-			if errors.Is(err, ErrQuotaExceeded) {
-				quotaBlocked++
-				continue
-			}
+		candidate, blockedReason, err := p.slotCandidateLocked(r, maxPerAccount, excluded, now)
+		if err != nil {
 			return channels.Account{}, nil, err
 		}
-		eligible = append(eligible, r)
+		if candidate.view.Eligible {
+			eligible = append(eligible, candidate)
+			continue
+		}
+		switch blockedReason {
+		case "quota_exceeded":
+			quotaBlocked++
+		default:
+			otherBlocked++
+		}
 	}
 	if len(eligible) == 0 {
 		if quotaBlocked > 0 && otherBlocked == 0 {
@@ -88,16 +81,9 @@ func (p *Pool) ReserveSlotExcluding(channelID string, maxPerAccount int, exclude
 		return channels.Account{}, nil, ErrNoEligibleAccount
 	}
 
-	sort.SliceStable(eligible, func(i, j int) bool {
-		a, b := eligible[i], eligible[j]
-		if a.Priority != b.Priority {
-			return a.Priority > b.Priority
-		}
-		ai, bi := p.runtimes[a.ID].lastUsedAt, p.runtimes[b.ID].lastUsedAt
-		return ai.Before(bi)
-	})
+	sortSlotCandidates(eligible, preferredAccountIDs)
 
-	chosen := eligible[0]
+	chosen := eligible[0].record
 	rt := p.runtimes[chosen.ID]
 	rt.sessionCount++
 	rt.lastUsedAt = now
@@ -115,6 +101,25 @@ func (p *Pool) ReserveSlotExcluding(channelID string, maxPerAccount int, exclude
 		}
 	}
 	return chosen.ToChannel(), release, nil
+}
+
+func (p *Pool) SlotCandidates(channelID string, maxPerAccount int, excluded map[string]struct{}) ([]channels.AccountCandidate, error) {
+	records, err := p.repo.ListByChannel(channelID)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	out := make([]channels.AccountCandidate, 0, len(records))
+	for _, r := range records {
+		candidate, _, err := p.slotCandidateLocked(r, maxPerAccount, excluded, now)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, candidate.view)
+	}
+	return out, nil
 }
 
 func (p *Pool) EnsureQuotaAvailable(accountID string) error {
@@ -214,6 +219,77 @@ func (p *Pool) ensureQuotaAvailableLocked(rec *Record, now time.Time) error {
 		return ErrQuotaExceeded
 	}
 	return nil
+}
+
+type slotCandidate struct {
+	record *Record
+	view   channels.AccountCandidate
+}
+
+func (p *Pool) slotCandidateLocked(rec *Record, maxPerAccount int, excluded map[string]struct{}, now time.Time) (slotCandidate, string, error) {
+	if maxPerAccount < 1 {
+		maxPerAccount = 1
+	}
+	rt := p.touch(rec.ID)
+	view := channels.AccountCandidate{
+		Account:        rec.ToChannel(),
+		Priority:       rec.Priority,
+		Active:         rec.IsActive,
+		SessionCount:   rt.sessionCount,
+		MaxSessions:    maxPerAccount,
+		LastUsedAtUnix: unixOrZero(rt.lastUsedAt),
+	}
+	if _, skip := excluded[rec.ID]; skip {
+		view.BlockedReason = "excluded"
+		return slotCandidate{record: rec, view: view}, view.BlockedReason, nil
+	}
+	if !rec.IsActive {
+		view.BlockedReason = "inactive"
+		return slotCandidate{record: rec, view: view}, view.BlockedReason, nil
+	}
+	if rt.sessionCount >= maxPerAccount {
+		view.BlockedReason = "session_limit"
+		return slotCandidate{record: rec, view: view}, view.BlockedReason, nil
+	}
+	if now.Before(rt.cooldownUntil) {
+		view.OnCooldown = true
+		view.BlockedReason = "cooldown"
+		return slotCandidate{record: rec, view: view}, view.BlockedReason, nil
+	}
+	if err := p.ensureQuotaAvailableLocked(rec, now); err != nil {
+		if errors.Is(err, ErrQuotaExceeded) {
+			view.BlockedReason = "quota_exceeded"
+			return slotCandidate{record: rec, view: view}, view.BlockedReason, nil
+		}
+		return slotCandidate{}, "", err
+	}
+	view.Eligible = true
+	view.QuotaAvailable = true
+	return slotCandidate{record: rec, view: view}, "", nil
+}
+
+func sortSlotCandidates(candidates []slotCandidate, preferredAccountIDs []string) {
+	preference := map[string]int{}
+	for i, id := range preferredAccountIDs {
+		if _, exists := preference[id]; !exists {
+			preference[id] = i
+		}
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		a, b := candidates[i].record, candidates[j].record
+		ai, aPreferred := preference[a.ID]
+		bi, bPreferred := preference[b.ID]
+		if aPreferred != bPreferred {
+			return aPreferred
+		}
+		if aPreferred && ai != bi {
+			return ai < bi
+		}
+		if a.Priority != b.Priority {
+			return a.Priority > b.Priority
+		}
+		return candidates[i].view.LastUsedAtUnix < candidates[j].view.LastUsedAtUnix
+	})
 }
 
 func IsQuotaPeriod(period string) bool {

@@ -322,6 +322,60 @@ func (h *AdminHandler) ListFreeBuffAccounts(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (h *AdminHandler) ListFreeBuffScheduler(w http.ResponseWriter, r *http.Request) {
+	if h.registry == nil {
+		writeJSONError(w, http.StatusNotFound, "channel not found")
+		return
+	}
+	adapter, ok := h.registry.Get(freebuffstate.ChannelID)
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "channel not found")
+		return
+	}
+	provider, ok := adapter.(channels.SchedulerSnapshotProvider)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status": "unavailable",
+			"reason": "scheduler_snapshot_unsupported",
+		})
+		return
+	}
+	accounts, err := h.freeBuffSchedulerAccounts(adapter)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	sessions := []channels.SessionCandidate{}
+	if h.sessions != nil {
+		sessions = h.sessions.SchedulingCandidates(freebuffstate.ChannelID)
+	}
+	snapshot, err := provider.SchedulerSnapshot(r.Context(), channels.SchedulerSnapshotRequest{
+		Accounts: accounts,
+		Sessions: sessions,
+		Now:      time.Now(),
+	})
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, snapshot)
+}
+
+func (h *AdminHandler) freeBuffSchedulerAccounts(adapter channels.ChannelAdapter) ([]channels.AccountCandidate, error) {
+	if h.accounts == nil || h.accounts.Repo() == nil {
+		return []channels.AccountCandidate{}, nil
+	}
+	maxSessions := 1
+	if policy := adapter.SessionPolicy(); policy != nil {
+		maxSessions = policy.MaxSessionsPerAccount()
+	}
+	candidates, err := h.accounts.SlotCandidates(freebuffstate.ChannelID, maxSessions, nil)
+	if err != nil {
+		return nil, err
+	}
+	return candidates, nil
+}
+
 func (h *AdminHandler) RefreshFreeBuffAccount(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {

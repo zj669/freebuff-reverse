@@ -534,6 +534,121 @@ job := finalizeJob{
 _ = worker.enqueueFinalize(job)
 ```
 
+### Scenario: Provider-owned session scheduling
+
+#### 1. Scope / Trigger
+
+- Trigger: a provider needs model-group-aware account ordering, local admission limits, queue/burst behavior, or provider-specific capacity rejection.
+- Applies to FreeBuff premium/unlimited scheduling, current quota-window history, borrowed unlimited sessions, admin scheduler snapshots, and HTTP capacity translation.
+- Non-goal: teaching `accounts.Pool`, `session.Manager`, or `internal/api` FreeBuff quota semantics.
+
+#### 2. Signatures
+
+Generic optional channel capability:
+
+```go
+type SessionScheduler interface {
+    ScheduleSession(ctx context.Context, req SessionScheduleRequest) (SessionScheduleDecision, error)
+}
+
+type SessionScheduleRequest struct {
+    ChannelID    string
+    SelectionKey string
+    Inbound      *InboundRequest
+    Accounts     []AccountCandidate
+    Sessions     []SessionCandidate
+    Now          time.Time
+}
+
+type SessionScheduleDecision struct {
+    PreferredAccountIDs []string
+    Reason              string
+}
+
+var ErrCapacityLimited = errors.New("channels: capacity limited")
+```
+
+Admin visibility capability:
+
+```go
+type SchedulerSnapshotProvider interface {
+    SchedulerSnapshot(ctx context.Context, req SchedulerSnapshotRequest) (any, error)
+}
+```
+
+`accounts.Pool` may expose generic slot candidates and reserve by preferred account IDs, but it must not inspect provider quota JSON.
+
+#### 3. Contracts
+
+- Provider-specific scheduling logic lives in the provider adapter package or an equivalent provider-owned package.
+- `session.Manager` may call `SessionScheduler` before creating a new session and then pass `PreferredAccountIDs` to `accounts.Pool`.
+- `accounts.Pool` remains generic: it only evaluates active state, cooldown, local quota, current session count, priority, and last-used ordering.
+- FreeBuff premium admission:
+  - below core premium accounts: create immediately when no compatible session has capacity;
+  - between core and max: queue/reuse first, then allow burst creation after queue pressure or timeout;
+  - at max: wait only within the configured timeout, then return `channels.ErrCapacityLimited`.
+- FreeBuff unlimited ordering:
+  - low-tier/depleted/borrowed accounts first;
+  - then premium-capable accounts with no current-window premium history;
+  - then accounts with no all-time premium history as a tie-breaker;
+  - then accounts with larger remaining premium quota;
+  - partially spent current-window premium accounts last.
+- Local capacity rejection must be translated by the HTTP boundary to `429`, not `502`.
+- Scheduler state and decision reason codes must be sanitized. They may include account IDs, model IDs, pool/state labels, queue depth, limits, and session remaining lifetime; they must not include credentials, bearer tokens, prompts, request bodies, or raw provider payloads.
+- Session remaining lifetime is diagnostic data only. It must not block or deprioritize reuse of an active matching premium session.
+
+#### 4. Validation & Error Matrix
+
+| Condition | Required behavior |
+|---|---|
+| Active compatible session has capacity | reuse happens before scheduler creates a new session |
+| Premium active accounts below core | scheduler returns preferred premium accounts with reason `premium_core_create` |
+| Premium active accounts between core and max and queue pressure exceeds threshold | allow burst with reason `premium_burst_queue_threshold` |
+| Premium active accounts between core and max and queue pressure is low | wait up to queue timeout before burst |
+| Premium active accounts at max | return `channels.ErrCapacityLimited` after bounded wait |
+| HTTP proxy receives wrapped `ErrCapacityLimited` | return `429 {"error":"capacity limited"}` |
+| Premium quota window reset has passed | depleted/touched state is cleared and the account can become premium-ready again |
+| Unlimited needs overflow capacity | prefer low-tier/fresh accounts before touched premium accounts |
+| Active premium session exists for a different model | do not reclaim it for unlimited traffic |
+| Borrowed unlimited session is idle and admitted premium request arrives | provider reclaim policy may expire/release the unlimited session before premium creation |
+
+#### 5. Good / Base / Bad Cases
+
+- Good: FreeBuff adapter records `freebuff_selection_reason`, `freebuff_scheduler_pool`, current-window premium touch state, remaining premium quota, and borrowed-unlimited state in session details.
+- Good: `/api/admin/freebuff/scheduler` returns account pool/state, active premium counts, core/max/reserve limits, queue depth, warnings such as `no_unlimited_reserve`, and session remaining life.
+- Base: a two-account pool defaults to one premium-active account and one unlimited reserve.
+- Bad: `accounts.Pool` parses `freebuff_rate_limits_by_model` or decides premium quota windows.
+- Bad: `internal/api` checks `channelID == "freebuff"` to decide scheduling behavior; it may only translate generic `channels.ErrCapacityLimited`.
+
+#### 6. Tests Required
+
+- Provider scheduler tests for core create, burst threshold, max rejection, current-window touched preference, unlimited overflow preference, quota reset promotion, and small-pool warnings.
+- Pool tests proving preferred account order overrides default priority while generic eligibility checks still apply.
+- Manager tests proving scheduler capacity errors propagate without leaking pool slots.
+- Proxy/API tests proving `ErrCapacityLimited` maps to HTTP `429`.
+- Admin handler tests proving scheduler snapshots are exposed without credential-bearing fields.
+
+#### 7. Wrong vs Correct
+
+Wrong:
+
+```go
+// Generic pool now owns FreeBuff premium quota semantics.
+if strings.Contains(rec.Metadata["freebuff_rate_limits"], "premium") {
+    return reservePremiumAccount(rec)
+}
+```
+
+Correct:
+
+```go
+decision, err := scheduler.ScheduleSession(ctx, channels.SessionScheduleRequest{
+    Accounts: genericAccountCandidates,
+    Sessions: genericSessionCandidates,
+})
+acc, release, err := pool.ReserveSlotExcludingPreferred(channelID, max, excluded, decision.PreferredAccountIDs)
+```
+
 ### Scenario: Anthropic thinking over OpenAI-style upstream streams
 
 #### 1. Scope / Trigger

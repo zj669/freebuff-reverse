@@ -1,0 +1,715 @@
+package freebuff
+
+import (
+	"context"
+	"math"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"any-reverse/internal/channels"
+)
+
+const (
+	stateSchedulerPool      = "freebuff_scheduler_pool"
+	stateSchedulerReason    = "freebuff_selection_reason"
+	statePremiumTouched     = "freebuff_premium_window_touched"
+	statePremiumRemaining   = "freebuff_premium_quota_remaining"
+	statePremiumResetAtUnix = "freebuff_premium_quota_reset_at_unix"
+	stateBorrowedUnlimited  = "freebuff_borrowed_unlimited"
+)
+
+type SchedulerConfig struct {
+	PremiumCoreRatio            float64
+	PremiumMaxRatio             float64
+	UnlimitedReserveRatio       float64
+	UnlimitedMinReserveAccounts int
+	PremiumBurstQueueThreshold  int
+	PremiumQueueTimeout         time.Duration
+}
+
+type premiumScheduler struct {
+	mu         sync.Mutex
+	cfg        SchedulerConfig
+	history    map[string]premiumAccountHistory
+	queueDepth int
+}
+
+type premiumAccountHistory struct {
+	CurrentWindowTouched bool
+	EverPremiumTouched   bool
+	WindowResetUnix      int64
+	Remaining            int
+	RemainingKnown       bool
+	Depleted             bool
+	BorrowedUnlimited    bool
+	LastReason           string
+	LastPool             string
+	LastUpdatedUnix      int64
+}
+
+type schedulerLimits struct {
+	TotalActiveAccounts   int      `json:"total_active_accounts"`
+	CorePremiumAccounts   int      `json:"core_premium_accounts"`
+	MaxPremiumAccounts    int      `json:"max_premium_accounts"`
+	UnlimitedReserve      int      `json:"unlimited_reserve_accounts"`
+	Warnings              []string `json:"warnings"`
+	PremiumActiveAccounts int      `json:"premium_active_accounts"`
+}
+
+type schedulerConfigView struct {
+	PremiumCoreRatio            float64 `json:"premium_core_ratio"`
+	PremiumMaxRatio             float64 `json:"premium_max_ratio"`
+	UnlimitedReserveRatio       float64 `json:"unlimited_reserve_ratio"`
+	UnlimitedMinReserveAccounts int     `json:"unlimited_min_reserve_accounts"`
+	PremiumBurstQueueThreshold  int     `json:"premium_burst_queue_threshold"`
+	PremiumQueueTimeoutMS       int64   `json:"premium_queue_timeout_ms"`
+}
+
+type schedulerQueueView struct {
+	PremiumDepth int   `json:"premium_depth"`
+	TimeoutMS    int64 `json:"timeout_ms"`
+}
+
+type schedulerAccountView struct {
+	AccountID            string   `json:"account_id"`
+	Name                 string   `json:"name,omitempty"`
+	Pool                 string   `json:"pool"`
+	State                string   `json:"state"`
+	Eligible             bool     `json:"eligible"`
+	BlockedReason        string   `json:"blocked_reason,omitempty"`
+	SessionCount         int      `json:"session_count"`
+	LastDecisionReason   string   `json:"last_decision_reason,omitempty"`
+	PremiumWindowTouched bool     `json:"premium_window_touched"`
+	EverPremiumTouched   bool     `json:"ever_premium_touched"`
+	PremiumDepleted      bool     `json:"premium_depleted"`
+	PremiumRemaining     *int     `json:"premium_remaining,omitempty"`
+	PremiumResetAtUnix   int64    `json:"premium_reset_at_unix,omitempty"`
+	BorrowedUnlimited    bool     `json:"borrowed_unlimited"`
+	ScoreReasons         []string `json:"score_reasons"`
+}
+
+type schedulerSessionView struct {
+	ID              string `json:"id"`
+	AccountID       string `json:"account_id"`
+	SelectionKey    string `json:"selection_key"`
+	Model           string `json:"model,omitempty"`
+	QuotaGroup      string `json:"quota_group,omitempty"`
+	State           string `json:"state"`
+	InFlight        int    `json:"in_flight"`
+	MaxConcurrency  int    `json:"max_concurrency"`
+	RemainingLifeMS int64  `json:"remaining_life_ms"`
+}
+
+type schedulerSnapshot struct {
+	Config   schedulerConfigView    `json:"config"`
+	Limits   schedulerLimits        `json:"limits"`
+	Queue    schedulerQueueView     `json:"queue"`
+	Warnings []string               `json:"warnings"`
+	Accounts []schedulerAccountView `json:"accounts"`
+	Sessions []schedulerSessionView `json:"sessions"`
+}
+
+func defaultSchedulerConfig() SchedulerConfig {
+	cfg := SchedulerConfig{
+		PremiumCoreRatio:            0.35,
+		PremiumMaxRatio:             0.70,
+		UnlimitedReserveRatio:       0.25,
+		UnlimitedMinReserveAccounts: 1,
+		PremiumBurstQueueThreshold:  2,
+		PremiumQueueTimeout:         1500 * time.Millisecond,
+	}
+	cfg.PremiumCoreRatio = envFloat("FREEBUFF_PREMIUM_CORE_RATIO", cfg.PremiumCoreRatio)
+	cfg.PremiumMaxRatio = envFloat("FREEBUFF_PREMIUM_MAX_RATIO", cfg.PremiumMaxRatio)
+	cfg.UnlimitedReserveRatio = envFloat("FREEBUFF_UNLIMITED_RESERVE_RATIO", cfg.UnlimitedReserveRatio)
+	cfg.UnlimitedMinReserveAccounts = envInt("FREEBUFF_UNLIMITED_MIN_RESERVE_ACCOUNTS", cfg.UnlimitedMinReserveAccounts)
+	cfg.PremiumBurstQueueThreshold = envInt("FREEBUFF_PREMIUM_BURST_QUEUE_THRESHOLD", cfg.PremiumBurstQueueThreshold)
+	if timeoutMS := envInt("FREEBUFF_PREMIUM_QUEUE_TIMEOUT_MS", 0); timeoutMS > 0 {
+		cfg.PremiumQueueTimeout = time.Duration(timeoutMS) * time.Millisecond
+	}
+	return normalizeSchedulerConfig(cfg)
+}
+
+func newPremiumScheduler(cfg SchedulerConfig) *premiumScheduler {
+	return &premiumScheduler{
+		cfg:     normalizeSchedulerConfig(cfg),
+		history: make(map[string]premiumAccountHistory),
+	}
+}
+
+func normalizeSchedulerConfig(cfg SchedulerConfig) SchedulerConfig {
+	cfg.PremiumCoreRatio = clampRatio(cfg.PremiumCoreRatio, 0.35)
+	cfg.PremiumMaxRatio = clampRatio(cfg.PremiumMaxRatio, 0.70)
+	cfg.UnlimitedReserveRatio = clampRatio(cfg.UnlimitedReserveRatio, 0.25)
+	if cfg.PremiumMaxRatio < cfg.PremiumCoreRatio {
+		cfg.PremiumMaxRatio = cfg.PremiumCoreRatio
+	}
+	if cfg.UnlimitedMinReserveAccounts < 0 {
+		cfg.UnlimitedMinReserveAccounts = 0
+	}
+	if cfg.PremiumBurstQueueThreshold < 1 {
+		cfg.PremiumBurstQueueThreshold = 1
+	}
+	if cfg.PremiumQueueTimeout < 0 {
+		cfg.PremiumQueueTimeout = 0
+	}
+	return cfg
+}
+
+func clampRatio(v, fallback float64) float64 {
+	if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return fallback
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func envFloat(key string, fallback float64) float64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return fallback
+	}
+	return v
+}
+
+func envInt(key string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	return v
+}
+
+func (a *Adapter) ScheduleSession(ctx context.Context, req channels.SessionScheduleRequest) (channels.SessionScheduleDecision, error) {
+	if a == nil || a.scheduler == nil {
+		return channels.SessionScheduleDecision{}, nil
+	}
+	return a.scheduler.Schedule(ctx, req)
+}
+
+func (a *Adapter) SchedulerSnapshot(ctx context.Context, req channels.SchedulerSnapshotRequest) (any, error) {
+	if a == nil || a.scheduler == nil {
+		return schedulerSnapshot{}, nil
+	}
+	return a.scheduler.Snapshot(ctx, req), nil
+}
+
+func (s *premiumScheduler) Schedule(ctx context.Context, req channels.SessionScheduleRequest) (channels.SessionScheduleDecision, error) {
+	model, err := modelFromKey(req.SelectionKey)
+	if err != nil {
+		return channels.SessionScheduleDecision{}, nil
+	}
+	group, ok := quotaGroupForModel(model)
+	if !ok {
+		return channels.SessionScheduleDecision{}, nil
+	}
+	now := req.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if group == QuotaGroupPremiumShared {
+		return s.schedulePremium(ctx, req, model, now)
+	}
+	return s.scheduleUnlimited(req, model, now), nil
+}
+
+func (s *premiumScheduler) schedulePremium(_ context.Context, req channels.SessionScheduleRequest, model string, now time.Time) (channels.SessionScheduleDecision, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.resetExpiredLocked(now)
+	limits := s.limitsLocked(req.Accounts, req.Sessions, now)
+	reason := "premium_core_create"
+	switch {
+	case limits.TotalActiveAccounts == 0:
+		return channels.SessionScheduleDecision{Action: channels.SessionScheduleCreate}, nil
+	case limits.PremiumActiveAccounts < limits.CorePremiumAccounts:
+		preferred := s.preferredPremiumAccountsLocked(req.Accounts, now, reason)
+		return channels.SessionScheduleDecision{Action: channels.SessionScheduleCreate, PreferredAccountIDs: preferred, Reason: reason}, nil
+	case limits.PremiumActiveAccounts < limits.MaxPremiumAccounts:
+		depth := s.queueDepth + 1
+		if depth >= s.cfg.PremiumBurstQueueThreshold {
+			reason = "premium_burst_queue_threshold"
+			preferred := s.preferredPremiumAccountsLocked(req.Accounts, now, reason)
+			return channels.SessionScheduleDecision{Action: channels.SessionScheduleCreate, PreferredAccountIDs: preferred, Reason: reason}, nil
+		}
+		reason = "premium_queue_reuse"
+		s.queueDepth++
+		return channels.SessionScheduleDecision{
+			Action:      channels.SessionScheduleWait,
+			WaitTimeout: s.cfg.PremiumQueueTimeout,
+			Reason:      reason,
+			Finish:      s.finishQueueWait,
+		}, nil
+	default:
+		reason = "premium_capacity_limited"
+		s.queueDepth++
+		return channels.SessionScheduleDecision{
+			Action:      channels.SessionScheduleWait,
+			WaitTimeout: s.cfg.PremiumQueueTimeout,
+			Reason:      reason + ": model=" + model,
+			Finish:      s.finishQueueWait,
+		}, nil
+	}
+}
+
+func (s *premiumScheduler) finishQueueWait() {
+	s.mu.Lock()
+	if s.queueDepth > 0 {
+		s.queueDepth--
+	}
+	s.mu.Unlock()
+}
+
+func (s *premiumScheduler) scheduleUnlimited(req channels.SessionScheduleRequest, model string, now time.Time) channels.SessionScheduleDecision {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resetExpiredLocked(now)
+	reason := "unlimited_low_tier_first"
+	preferred := s.preferredUnlimitedAccountsLocked(req.Accounts, now, reason)
+	for _, id := range preferred {
+		if _, ok := s.history[id]; !ok {
+			continue
+		}
+		h := s.history[id]
+		if strings.HasPrefix(h.LastPool, "premium_") {
+			h.BorrowedUnlimited = true
+			h.LastUpdatedUnix = now.Unix()
+			s.history[id] = h
+		}
+		break
+	}
+	_ = model
+	return channels.SessionScheduleDecision{Action: channels.SessionScheduleCreate, PreferredAccountIDs: preferred, Reason: reason}
+}
+
+func (s *premiumScheduler) observeSession(accountID, model string, session upstreamSession, state channels.State) {
+	if accountID == "" {
+		return
+	}
+	group, ok := quotaGroupForModel(model)
+	if !ok {
+		return
+	}
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resetExpiredLocked(now)
+	h := s.history[accountID]
+	h.LastUpdatedUnix = now.Unix()
+	if group == QuotaGroupPremiumShared {
+		h.CurrentWindowTouched = true
+		h.EverPremiumTouched = true
+		h.BorrowedUnlimited = false
+		if limit, ok := session.rateLimitFor(model); ok {
+			h.WindowResetUnix = parseExpiresAtUnix(limit.ResetAt)
+			h.Remaining, h.RemainingKnown = premiumRemaining(limit)
+			h.Depleted = h.RemainingKnown && h.Remaining <= 0 && resetStillCurrent(h.WindowResetUnix, now)
+		}
+	} else if h.LastPool == "premium_fresh_borrowed" || h.LastPool == "premium_capable_borrowed" {
+		h.BorrowedUnlimited = true
+	}
+	s.history[accountID] = h
+	s.decorateStateLocked(accountID, state)
+}
+
+func (s *premiumScheduler) markPremiumDepleted(accountID, model string, session upstreamSession) {
+	if accountID == "" {
+		return
+	}
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resetExpiredLocked(now)
+	h := s.history[accountID]
+	h.CurrentWindowTouched = true
+	h.EverPremiumTouched = true
+	h.Depleted = true
+	h.RemainingKnown = true
+	h.Remaining = 0
+	h.LastUpdatedUnix = now.Unix()
+	if limit, ok := session.rateLimitFor(model); ok {
+		h.WindowResetUnix = parseExpiresAtUnix(limit.ResetAt)
+	}
+	s.history[accountID] = h
+}
+
+func premiumRemaining(limit upstreamRateLimit) (int, bool) {
+	if limit.Limit <= 0 {
+		return 0, false
+	}
+	remaining := limit.Limit - int(math.Ceil(limit.RecentCount))
+	if remaining < 0 {
+		remaining = 0
+	}
+	return remaining, true
+}
+
+func resetStillCurrent(resetUnix int64, now time.Time) bool {
+	return resetUnix <= 0 || now.Unix() < resetUnix
+}
+
+func (s *premiumScheduler) decorateSessionState(accountID string, state channels.State) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.decorateStateLocked(accountID, state)
+}
+
+func (s *premiumScheduler) decorateStateLocked(accountID string, state channels.State) {
+	if state == nil {
+		return
+	}
+	h := s.history[accountID]
+	if h.LastPool != "" {
+		state[stateSchedulerPool] = h.LastPool
+	}
+	if h.LastReason != "" {
+		state[stateSchedulerReason] = h.LastReason
+	}
+	state[statePremiumTouched] = h.CurrentWindowTouched
+	state[stateBorrowedUnlimited] = h.BorrowedUnlimited
+	if h.RemainingKnown {
+		state[statePremiumRemaining] = h.Remaining
+	}
+	if h.WindowResetUnix > 0 {
+		state[statePremiumResetAtUnix] = h.WindowResetUnix
+	}
+}
+
+func (s *premiumScheduler) preferredPremiumAccountsLocked(accounts []channels.AccountCandidate, now time.Time, reason string) []string {
+	type ranked struct {
+		id        string
+		tier      int
+		remaining int
+		priority  int
+		lastUsed  int64
+	}
+	rankedAccounts := make([]ranked, 0, len(accounts))
+	for _, candidate := range accounts {
+		if !candidate.Eligible {
+			continue
+		}
+		h := s.historyForLocked(candidate.Account.ID, now)
+		tier := 3
+		remaining := math.MaxInt
+		switch {
+		case h.Depleted:
+			tier = 4
+		case h.CurrentWindowTouched && h.RemainingKnown:
+			tier = 0
+			remaining = h.Remaining
+		case h.CurrentWindowTouched:
+			tier = 1
+		default:
+			tier = 2
+		}
+		rankedAccounts = append(rankedAccounts, ranked{
+			id:        candidate.Account.ID,
+			tier:      tier,
+			remaining: remaining,
+			priority:  candidate.Priority,
+			lastUsed:  candidate.LastUsedAtUnix,
+		})
+	}
+	sort.SliceStable(rankedAccounts, func(i, j int) bool {
+		a, b := rankedAccounts[i], rankedAccounts[j]
+		if a.tier != b.tier {
+			return a.tier < b.tier
+		}
+		if a.remaining != b.remaining {
+			return a.remaining < b.remaining
+		}
+		if a.priority != b.priority {
+			return a.priority > b.priority
+		}
+		return a.lastUsed < b.lastUsed
+	})
+	out := make([]string, 0, len(rankedAccounts))
+	for _, item := range rankedAccounts {
+		h := s.historyForLocked(item.id, now)
+		h.LastReason = reason
+		h.LastPool = "premium_capable"
+		h.LastUpdatedUnix = now.Unix()
+		s.history[item.id] = h
+		out = append(out, item.id)
+	}
+	return out
+}
+
+func (s *premiumScheduler) preferredUnlimitedAccountsLocked(accounts []channels.AccountCandidate, now time.Time, reason string) []string {
+	type ranked struct {
+		id        string
+		tier      int
+		remaining int
+		priority  int
+		lastUsed  int64
+		pool      string
+	}
+	rankedAccounts := make([]ranked, 0, len(accounts))
+	for _, candidate := range accounts {
+		if !candidate.Eligible {
+			continue
+		}
+		h := s.historyForLocked(candidate.Account.ID, now)
+		tier := 0
+		pool := "low_tier"
+		remaining := math.MaxInt
+		switch {
+		case h.Depleted || h.BorrowedUnlimited:
+			tier = 0
+			pool = "low_tier"
+		case !h.CurrentWindowTouched && !h.EverPremiumTouched:
+			tier = 1
+			pool = "premium_never_touched_borrowed"
+		case !h.CurrentWindowTouched:
+			tier = 2
+			pool = "premium_outside_window_borrowed"
+		case h.RemainingKnown:
+			tier = 3
+			remaining = -h.Remaining
+			pool = "premium_capable_borrowed"
+		default:
+			tier = 4
+			pool = "premium_touched_last_resort"
+		}
+		rankedAccounts = append(rankedAccounts, ranked{
+			id:        candidate.Account.ID,
+			tier:      tier,
+			remaining: remaining,
+			priority:  candidate.Priority,
+			lastUsed:  candidate.LastUsedAtUnix,
+			pool:      pool,
+		})
+	}
+	sort.SliceStable(rankedAccounts, func(i, j int) bool {
+		a, b := rankedAccounts[i], rankedAccounts[j]
+		if a.tier != b.tier {
+			return a.tier < b.tier
+		}
+		if a.remaining != b.remaining {
+			return a.remaining < b.remaining
+		}
+		if a.priority != b.priority {
+			return a.priority > b.priority
+		}
+		return a.lastUsed < b.lastUsed
+	})
+	out := make([]string, 0, len(rankedAccounts))
+	for _, item := range rankedAccounts {
+		h := s.historyForLocked(item.id, now)
+		h.LastReason = reason
+		h.LastPool = item.pool
+		h.LastUpdatedUnix = now.Unix()
+		s.history[item.id] = h
+		out = append(out, item.id)
+	}
+	return out
+}
+
+func (s *premiumScheduler) limitsLocked(accounts []channels.AccountCandidate, sessions []channels.SessionCandidate, now time.Time) schedulerLimits {
+	activeAccounts := 0
+	for _, candidate := range accounts {
+		if candidate.Active {
+			activeAccounts++
+		}
+	}
+	limits := s.accountLimits(activeAccounts)
+	limits.PremiumActiveAccounts = activePremiumAccountCount(sessions, now)
+	return limits
+}
+
+func (s *premiumScheduler) accountLimits(activeAccounts int) schedulerLimits {
+	limits := schedulerLimits{TotalActiveAccounts: activeAccounts}
+	switch {
+	case activeAccounts <= 0:
+		return limits
+	case activeAccounts == 1:
+		limits.CorePremiumAccounts = 1
+		limits.MaxPremiumAccounts = 1
+		limits.UnlimitedReserve = 0
+		limits.Warnings = append(limits.Warnings, "no_unlimited_reserve")
+		return limits
+	case activeAccounts == 2:
+		limits.CorePremiumAccounts = 1
+		limits.MaxPremiumAccounts = 1
+		limits.UnlimitedReserve = 1
+		return limits
+	}
+	reserve := int(math.Ceil(float64(activeAccounts) * s.cfg.UnlimitedReserveRatio))
+	if reserve < s.cfg.UnlimitedMinReserveAccounts {
+		reserve = s.cfg.UnlimitedMinReserveAccounts
+	}
+	if reserve >= activeAccounts {
+		reserve = activeAccounts - 1
+	}
+	maxPremium := int(math.Floor(float64(activeAccounts) * s.cfg.PremiumMaxRatio))
+	if maxPremium < 1 {
+		maxPremium = 1
+	}
+	if maxPremium > activeAccounts-reserve {
+		maxPremium = activeAccounts - reserve
+	}
+	core := int(math.Ceil(float64(activeAccounts) * s.cfg.PremiumCoreRatio))
+	if core < 1 {
+		core = 1
+	}
+	if core > maxPremium {
+		core = maxPremium
+	}
+	limits.CorePremiumAccounts = core
+	limits.MaxPremiumAccounts = maxPremium
+	limits.UnlimitedReserve = reserve
+	return limits
+}
+
+func activePremiumAccountCount(sessions []channels.SessionCandidate, now time.Time) int {
+	seen := map[string]struct{}{}
+	for _, session := range sessions {
+		if !session.Healthy || session.AccountID == "" {
+			continue
+		}
+		if session.ExpiresAtUnix > 0 && now.Unix() >= session.ExpiresAtUnix {
+			continue
+		}
+		model := session.State.String(stateModel)
+		if group, ok := quotaGroupForModel(model); ok && group == QuotaGroupPremiumShared {
+			seen[session.AccountID] = struct{}{}
+		}
+	}
+	return len(seen)
+}
+
+func (s *premiumScheduler) historyForLocked(accountID string, now time.Time) premiumAccountHistory {
+	h := s.history[accountID]
+	if h.WindowResetUnix > 0 && now.Unix() >= h.WindowResetUnix {
+		h.CurrentWindowTouched = false
+		h.Depleted = false
+		h.Remaining = 0
+		h.RemainingKnown = false
+		h.BorrowedUnlimited = false
+		h.WindowResetUnix = 0
+		s.history[accountID] = h
+	}
+	return h
+}
+
+func (s *premiumScheduler) resetExpiredLocked(now time.Time) {
+	for accountID := range s.history {
+		_ = s.historyForLocked(accountID, now)
+	}
+}
+
+func (s *premiumScheduler) Snapshot(_ context.Context, req channels.SchedulerSnapshotRequest) schedulerSnapshot {
+	now := req.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resetExpiredLocked(now)
+	limits := s.limitsLocked(req.Accounts, req.Sessions, now)
+	warnings := append([]string(nil), limits.Warnings...)
+	accounts := make([]schedulerAccountView, 0, len(req.Accounts))
+	for _, candidate := range req.Accounts {
+		h := s.historyForLocked(candidate.Account.ID, now)
+		remaining := (*int)(nil)
+		if h.RemainingKnown {
+			value := h.Remaining
+			remaining = &value
+		}
+		pool, state, reasons := s.accountPoolStateLocked(candidate, h)
+		accounts = append(accounts, schedulerAccountView{
+			AccountID:            candidate.Account.ID,
+			Name:                 candidate.Account.Name,
+			Pool:                 pool,
+			State:                state,
+			Eligible:             candidate.Eligible,
+			BlockedReason:        candidate.BlockedReason,
+			SessionCount:         candidate.SessionCount,
+			LastDecisionReason:   h.LastReason,
+			PremiumWindowTouched: h.CurrentWindowTouched,
+			EverPremiumTouched:   h.EverPremiumTouched,
+			PremiumDepleted:      h.Depleted,
+			PremiumRemaining:     remaining,
+			PremiumResetAtUnix:   h.WindowResetUnix,
+			BorrowedUnlimited:    h.BorrowedUnlimited,
+			ScoreReasons:         reasons,
+		})
+	}
+	sort.Slice(accounts, func(i, j int) bool { return accounts[i].AccountID < accounts[j].AccountID })
+	sessions := make([]schedulerSessionView, 0, len(req.Sessions))
+	for _, session := range req.Sessions {
+		model := session.State.String(stateModel)
+		group, _ := quotaGroupForModel(model)
+		remaining := int64(0)
+		if session.ExpiresAtUnix > 0 {
+			remaining = time.Until(time.Unix(session.ExpiresAtUnix, 0)).Milliseconds()
+			if remaining < 0 {
+				remaining = 0
+			}
+		}
+		state := "expired"
+		if session.Healthy {
+			state = "active"
+		}
+		sessions = append(sessions, schedulerSessionView{
+			ID:              session.ID,
+			AccountID:       session.AccountID,
+			SelectionKey:    session.Key,
+			Model:           model,
+			QuotaGroup:      group,
+			State:           state,
+			InFlight:        session.InFlight,
+			MaxConcurrency:  session.MaxConcurrency,
+			RemainingLifeMS: remaining,
+		})
+	}
+	sort.Slice(sessions, func(i, j int) bool { return sessions[i].ID < sessions[j].ID })
+	return schedulerSnapshot{
+		Config: schedulerConfigView{
+			PremiumCoreRatio:            s.cfg.PremiumCoreRatio,
+			PremiumMaxRatio:             s.cfg.PremiumMaxRatio,
+			UnlimitedReserveRatio:       s.cfg.UnlimitedReserveRatio,
+			UnlimitedMinReserveAccounts: s.cfg.UnlimitedMinReserveAccounts,
+			PremiumBurstQueueThreshold:  s.cfg.PremiumBurstQueueThreshold,
+			PremiumQueueTimeoutMS:       s.cfg.PremiumQueueTimeout.Milliseconds(),
+		},
+		Limits:   limits,
+		Queue:    schedulerQueueView{PremiumDepth: s.queueDepth, TimeoutMS: s.cfg.PremiumQueueTimeout.Milliseconds()},
+		Warnings: warnings,
+		Accounts: accounts,
+		Sessions: sessions,
+	}
+}
+
+func (s *premiumScheduler) accountPoolStateLocked(candidate channels.AccountCandidate, h premiumAccountHistory) (string, string, []string) {
+	if !candidate.Active {
+		return "inactive", "inactive", []string{"account_inactive"}
+	}
+	if candidate.BlockedReason != "" {
+		return "blocked", candidate.BlockedReason, []string{candidate.BlockedReason}
+	}
+	switch {
+	case h.BorrowedUnlimited:
+		return "low_tier", "borrowed_unlimited", []string{"borrowed_unlimited_reclaimable"}
+	case h.Depleted:
+		return "low_tier", "premium_depleted", []string{"premium_quota_depleted"}
+	case h.CurrentWindowTouched:
+		return "premium_capable", "premium_ready", []string{"premium_window_touched"}
+	default:
+		return "premium_capable", "premium_fresh", []string{"fresh_premium_capacity"}
+	}
+}

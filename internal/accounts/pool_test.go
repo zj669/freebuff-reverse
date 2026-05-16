@@ -56,6 +56,46 @@ func TestReserveSlotExcludingSkipsAccount(t *testing.T) {
 	}
 }
 
+func TestReserveSlotPreferredOrderOverridesPriority(t *testing.T) {
+	repo, closeDB := newTestRepo(t)
+	defer closeDB()
+	first := createPoolRecord(t, repo, "first", 100)
+	second := createPoolRecord(t, repo, "second", 50)
+
+	pool := NewPool(repo)
+	acc, release, err := pool.ReserveSlotExcludingPreferred("demo", 1, nil, []string{second.ID, first.ID})
+	if err != nil {
+		t.Fatalf("reserve preferred: %v", err)
+	}
+	defer release()
+	if acc.ID != second.ID {
+		t.Fatalf("reserved account = %s, want preferred second %s", acc.ID, second.ID)
+	}
+}
+
+func TestSlotCandidatesExposeBlockedReasons(t *testing.T) {
+	repo, closeDB := newTestRepo(t)
+	defer closeDB()
+	blocked := createQuotaRecord(t, repo, 1, 1, QuotaBucketStart(time.Now(), "day"))
+	active := createPoolRecord(t, repo, "active", 50)
+
+	pool := NewPool(repo)
+	candidates, err := pool.SlotCandidates("demo", 1, nil)
+	if err != nil {
+		t.Fatalf("slot candidates: %v", err)
+	}
+	byID := map[string]string{}
+	for _, candidate := range candidates {
+		byID[candidate.Account.ID] = candidate.BlockedReason
+	}
+	if byID[blocked.ID] != "quota_exceeded" {
+		t.Fatalf("blocked reason for quota account = %q", byID[blocked.ID])
+	}
+	if byID[active.ID] != "" {
+		t.Fatalf("active account blocked reason = %q", byID[active.ID])
+	}
+}
+
 func TestReserveSlotQuotaBlock(t *testing.T) {
 	repo, closeDB := newTestRepo(t)
 	defer closeDB()

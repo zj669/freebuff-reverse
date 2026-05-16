@@ -8,17 +8,17 @@
 
 ## Ordered Work
 
-1. Add scheduler config shape and defaults.
-2. Add state derivation from accounts, runtime sessions, quota snapshots, and upstream session records.
-3. Implement current-window premium history detection.
-4. Implement premium admission core/max/queue/burst/reject behavior.
-5. Implement premium burn-down account selection.
-6. Implement low-tier pool and unlimited overflow borrowing.
-7. Implement borrowed unlimited reclaim for admitted premium.
-8. Add quota reset refresh and small-account-pool defaults.
-9. Add reason-code logging/state exposure.
-10. Add tests for all admission, pool transition, selection, and failure-classification paths.
-11. Verify with targeted tests and `go test ./...`.
+1. [x] Add scheduler config shape and defaults.
+2. [x] Add state derivation from accounts, runtime sessions, quota snapshots, and upstream session records.
+3. [x] Implement current-window premium history detection.
+4. [x] Implement premium admission core/max/queue/burst/reject behavior.
+5. [x] Implement premium burn-down account selection.
+6. [x] Implement low-tier pool and unlimited overflow borrowing.
+7. [x] Implement borrowed unlimited reclaim for admitted premium.
+8. [x] Add quota reset refresh and small-account-pool defaults.
+9. [x] Add reason-code logging/state exposure.
+10. [x] Add tests for all admission, pool transition, selection, and failure-classification paths.
+11. [x] Verify with targeted tests and `go test ./...`.
 
 ## Validation Targets
 

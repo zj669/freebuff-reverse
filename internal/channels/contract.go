@@ -38,6 +38,73 @@ type AccountStateRefresher interface {
 	RefreshAccountState(ctx context.Context, acc Account, tp Transport) (State, error)
 }
 
+type AccountCandidate struct {
+	Account        Account
+	Priority       int
+	Active         bool
+	Eligible       bool
+	BlockedReason  string
+	SessionCount   int
+	MaxSessions    int
+	OnCooldown     bool
+	QuotaAvailable bool
+	LastUsedAtUnix int64
+}
+
+type SessionCandidate struct {
+	ID             string
+	ChannelID      string
+	AccountID      string
+	Key            string
+	State          State
+	CreatedAtUnix  int64
+	ExpiresAtUnix  int64
+	LastUsedAtUnix int64
+	InFlight       int
+	MaxConcurrency int
+	Healthy        bool
+	WaitOnFull     bool
+}
+
+type SessionScheduleRequest struct {
+	ChannelID    string
+	SelectionKey string
+	Inbound      *InboundRequest
+	Accounts     []AccountCandidate
+	Sessions     []SessionCandidate
+	Now          time.Time
+}
+
+type SessionScheduleAction string
+
+const (
+	SessionScheduleCreate SessionScheduleAction = "create"
+	SessionScheduleWait   SessionScheduleAction = "wait"
+	SessionScheduleReject SessionScheduleAction = "reject"
+)
+
+type SessionScheduleDecision struct {
+	Action              SessionScheduleAction
+	PreferredAccountIDs []string
+	WaitTimeout         time.Duration
+	Reason              string
+	Finish              func()
+}
+
+type SessionScheduler interface {
+	ScheduleSession(ctx context.Context, req SessionScheduleRequest) (SessionScheduleDecision, error)
+}
+
+type SchedulerSnapshotRequest struct {
+	Accounts []AccountCandidate
+	Sessions []SessionCandidate
+	Now      time.Time
+}
+
+type SchedulerSnapshotProvider interface {
+	SchedulerSnapshot(ctx context.Context, req SchedulerSnapshotRequest) (any, error)
+}
+
 type SessionReclaimPolicy interface {
 	CanReclaimSessionForRequest(state State, in *InboundRequest) bool
 	ReclaimedSessionState(state State) (State, bool)

@@ -69,6 +69,7 @@ type Adapter struct {
 	runtimes      map[string]runtime
 	loginSessions map[string]accountLoginSession
 	async         *asyncSideEffects
+	scheduler     *premiumScheduler
 }
 
 type runtime struct {
@@ -96,6 +97,7 @@ func New(opts ...Option) *Adapter {
 		runtimes:      make(map[string]runtime),
 		loginSessions: make(map[string]accountLoginSession),
 		async:         newAsyncSideEffects(defaultADSQueueSize, defaultFinalizeQueueSize),
+		scheduler:     newPremiumScheduler(defaultSchedulerConfig()),
 	}
 	for _, opt := range opts {
 		opt(a)
@@ -130,6 +132,12 @@ func WithSessionTTL(ttl time.Duration) Option {
 func WithAsyncSideEffectLimits(adsQueueSize, finalizeQueueSize int) Option {
 	return func(a *Adapter) {
 		a.async = newAsyncSideEffects(adsQueueSize, finalizeQueueSize)
+	}
+}
+
+func WithSchedulerConfig(cfg SchedulerConfig) Option {
+	return func(a *Adapter) {
+		a.scheduler = newPremiumScheduler(cfg)
 	}
 }
 
@@ -230,6 +238,9 @@ func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key s
 	if session.Status == "active" && session.InstanceID != "" {
 		if session.Model == model {
 			state := mergeRuntimeState(sessionState(baseURL, session), rt)
+			if a.scheduler != nil {
+				a.scheduler.observeSession(acc.ID, model, session, state)
+			}
 			a.setRuntime(acc.ID, key, rt)
 			return state, nil
 		}
@@ -252,6 +263,9 @@ func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key s
 		session.mergeQuotaFallback(afterRelease)
 	}
 	if premiumQuotaExhausted(model, session, time.Now()) {
+		if a.scheduler != nil {
+			a.scheduler.markPremiumDepleted(acc.ID, model, session)
+		}
 		return nil, channels.AccountUnavailablef("freebuff: premium session quota exhausted for model %q", model)
 	}
 
@@ -274,6 +288,9 @@ func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key s
 	created.mergeQuotaFallback(session)
 
 	state := mergeRuntimeState(sessionState(baseURL, created), rt)
+	if a.scheduler != nil {
+		a.scheduler.observeSession(acc.ID, model, created, state)
+	}
 	a.setRuntime(acc.ID, key, rt)
 	a.sendHealthz(ctx, tp, baseURL)
 	return state, nil

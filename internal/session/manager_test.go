@@ -18,8 +18,9 @@ import (
 )
 
 type testAdapter struct {
-	id     string
-	policy channels.SessionPolicy
+	id        string
+	policy    channels.SessionPolicy
+	scheduler channels.SessionScheduler
 }
 
 func (a *testAdapter) ID() string { return a.id }
@@ -28,6 +29,12 @@ func (a *testAdapter) InboundPathPrefix() string {
 }
 func (a *testAdapter) SessionPolicy() channels.SessionPolicy { return a.policy }
 func (a *testAdapter) AuthFlow() channels.AuthFlow           { return nil }
+func (a *testAdapter) ScheduleSession(ctx context.Context, req channels.SessionScheduleRequest) (channels.SessionScheduleDecision, error) {
+	if a.scheduler == nil {
+		return channels.SessionScheduleDecision{}, nil
+	}
+	return a.scheduler.ScheduleSession(ctx, req)
+}
 func (a *testAdapter) PrepareOutbound(context.Context, *channels.Lease, *channels.InboundRequest) (*channels.OutboundRequest, error) {
 	return nil, nil
 }
@@ -38,6 +45,33 @@ func (a *testAdapter) ClassifyResponse(int, http.Header, []byte) channels.Respon
 type testResolver struct {
 	max  int
 	wait bool
+}
+
+type capacityLimitedScheduler struct{}
+
+func (s capacityLimitedScheduler) ScheduleSession(context.Context, channels.SessionScheduleRequest) (channels.SessionScheduleDecision, error) {
+	return channels.SessionScheduleDecision{}, channels.CapacityLimitedf("premium_capacity_limited")
+}
+
+type scriptedScheduler struct {
+	mu        sync.Mutex
+	decisions []channels.SessionScheduleDecision
+	requests  []channels.SessionScheduleRequest
+}
+
+func (s *scriptedScheduler) ScheduleSession(_ context.Context, req channels.SessionScheduleRequest) (channels.SessionScheduleDecision, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests = append(s.requests, req)
+	if len(s.decisions) == 0 {
+		return channels.SessionScheduleDecision{Action: channels.SessionScheduleCreate}, nil
+	}
+	decision := s.decisions[0]
+	s.decisions = s.decisions[1:]
+	if decision.Action == "" {
+		decision.Action = channels.SessionScheduleCreate
+	}
+	return decision, nil
 }
 
 func (r *testResolver) ResolveSessionPolicy(string, string, RuntimePolicy) RuntimePolicy {
@@ -334,6 +368,138 @@ func TestManagerFullSessionWithoutWaitReturnsNoCapacityWithoutBlocking(t *testin
 	}
 	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
 		t.Fatalf("acquire took %s, want immediate no-capacity failure", elapsed)
+	}
+}
+
+func TestManagerPropagatesSchedulerCapacityLimited(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-scheduler-capacity.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	account := &accounts.Record{ChannelID: "demo", Name: "first", Credential: "token-1", Priority: 100, IsActive: true}
+	if err := repo.Create(account); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	registry := channels.NewRegistry()
+	if err := registry.Register(&testAdapter{
+		id: "demo",
+		policy: channels.NoopSessionPolicy{
+			TTL:            time.Hour,
+			MaxPerAccount:  1,
+			MaxConcurrency: 1,
+		},
+		scheduler: capacityLimitedScheduler{},
+	}); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	manager := NewManager(registry, accounts.NewPool(repo), nil, Config{})
+
+	_, err = manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+	if !errors.Is(err, channels.ErrCapacityLimited) {
+		t.Fatalf("acquire err = %v, want capacity limited", err)
+	}
+}
+
+func TestManagerUsesSchedulerPreferredAccountOrder(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-scheduler-preferred.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	first := &accounts.Record{ChannelID: "demo", Name: "first", Credential: "token-1", Priority: 100, IsActive: true}
+	second := &accounts.Record{ChannelID: "demo", Name: "second", Credential: "token-2", Priority: 10, IsActive: true}
+	if err := repo.Create(first); err != nil {
+		t.Fatalf("create first account: %v", err)
+	}
+	if err := repo.Create(second); err != nil {
+		t.Fatalf("create second account: %v", err)
+	}
+	scheduler := &scriptedScheduler{decisions: []channels.SessionScheduleDecision{{
+		Action:              channels.SessionScheduleCreate,
+		PreferredAccountIDs: []string{second.ID, first.ID},
+		Reason:              "test_preferred_order",
+	}}}
+	registry := channels.NewRegistry()
+	if err := registry.Register(&testAdapter{
+		id: "demo",
+		policy: channels.NoopSessionPolicy{
+			TTL:            time.Hour,
+			MaxPerAccount:  1,
+			MaxConcurrency: 1,
+		},
+		scheduler: scheduler,
+	}); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	manager := NewManager(registry, accounts.NewPool(repo), nil, Config{})
+
+	lease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	defer lease.Release(channels.VerdictHealthy)
+	if lease.AccountID != second.ID {
+		t.Fatalf("lease account = %s, want scheduler preferred %s", lease.AccountID, second.ID)
+	}
+	if len(scheduler.requests) != 1 || len(scheduler.requests[0].Accounts) != 2 {
+		t.Fatalf("scheduler requests = %+v, want account candidates", scheduler.requests)
+	}
+}
+
+func TestManagerSchedulerWaitTimesOutAsCapacityLimited(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-scheduler-wait.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	account := &accounts.Record{ChannelID: "demo", Name: "first", Credential: "token-1", Priority: 100, IsActive: true}
+	if err := repo.Create(account); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	finished := make(chan struct{})
+	scheduler := &scriptedScheduler{decisions: []channels.SessionScheduleDecision{
+		{Action: channels.SessionScheduleCreate, Reason: "test_create"},
+		{Action: channels.SessionScheduleWait, WaitTimeout: 20 * time.Millisecond, Reason: "premium_queue_reuse", Finish: func() { close(finished) }},
+	}}
+	registry := channels.NewRegistry()
+	if err := registry.Register(&testAdapter{
+		id: "demo",
+		policy: channels.NoopSessionPolicy{
+			TTL:            time.Hour,
+			MaxPerAccount:  1,
+			MaxConcurrency: 1,
+		},
+		scheduler: scheduler,
+	}); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	manager := NewManager(registry, accounts.NewPool(repo), nil, Config{})
+
+	firstLease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+	if err != nil {
+		t.Fatalf("acquire first: %v", err)
+	}
+	defer firstLease.Release(channels.VerdictHealthy)
+
+	start := time.Now()
+	_, err = manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+	if !errors.Is(err, channels.ErrCapacityLimited) {
+		t.Fatalf("acquire err = %v, want scheduler capacity limited", err)
+	}
+	if elapsed := time.Since(start); elapsed < 15*time.Millisecond || elapsed > 200*time.Millisecond {
+		t.Fatalf("acquire elapsed = %s, want bounded scheduler wait", elapsed)
+	}
+	select {
+	case <-finished:
+	default:
+		t.Fatal("scheduler wait finish callback was not called")
 	}
 }
 
