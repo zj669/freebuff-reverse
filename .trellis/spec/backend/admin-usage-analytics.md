@@ -173,3 +173,114 @@ if pathHasExtension(requestPath) && !assetExists(web, requestPath) {
 }
 serveIndexHTML(web, w, r)
 ```
+
+---
+
+## Scenario: Request Phase Timing Metadata
+
+### 1. Scope / Trigger
+
+- Trigger: adding or changing per-request latency phase metadata for proxy execution.
+- Applies to: `internal/orchestration`, provider stream/prepare code, `internal/usage`,
+  `internal/logs`, `internal/storage`, and `/api/admin/usage/events`.
+- Non-goal: replacing `latency_ms` or changing the meaning of `first_response_ms`.
+
+### 2. Signatures
+
+DB column:
+
+```sql
+request_logs(
+  phase_timings_json TEXT
+)
+```
+
+Log entry and usage event fields:
+
+```go
+type logs.Entry struct {
+    PhaseTimings map[string]any `json:"phase_timings,omitempty"`
+}
+
+type usage.Event struct {
+    PhaseTimings map[string]any
+}
+```
+
+Admin event response field:
+
+```json
+{
+  "phase_timings": {
+    "session_acquire_ms": 12,
+    "prepare_total_ms": 822,
+    "transport_ttfb_ms": 3412,
+    "first_content_ms": 3920,
+    "stream_pump_ms": 18422,
+    "stream_rewrite_ms": 71,
+    "finalize_ms": 2,
+    "total_ms": 22910
+  }
+}
+```
+
+### 3. Contracts
+
+- `latency_ms` remains the total request latency used by existing rollups.
+- `first_response_ms` remains time from inbound execution start until upstream response headers.
+- `first_content_ms` means first semantic assistant content, not synthetic stream framing.
+- Phase timing keys use stable snake_case names and millisecond integer values.
+- Boolean flags are allowed only for execution mode markers such as `freebuff_ads_async`.
+- Empty phase maps are stored as `NULL` and omitted from event JSON.
+- Provider-specific keys may be written by provider-owned packages, but generic analytics must
+  treat the JSON object as opaque metadata.
+- Timing metadata must never include credentials, bearer tokens, encrypted credentials, raw
+  prompts, request bodies, or raw upstream payloads.
+
+### 4. Validation & Error Matrix
+
+| Condition | Behavior |
+|-----------|----------|
+| Old DB without `phase_timings_json` | `storage.Open` adds the column through additive migration |
+| Old log row with NULL timing JSON | repo returns `nil`/empty timing metadata; API omits the field |
+| New log row with timing metadata | repo persists JSON and returns it from `List` / `UsageEvents` |
+| Malformed timing JSON in storage | best-effort analytics behavior; do not fail the whole event list |
+| Provider cannot identify first content safely | omit `first_content_ms` instead of guessing from framing |
+
+### 5. Good / Base / Bad Cases
+
+- Good: Anthropic `/v1/messages` stream emits synthetic `message_start`, then records
+  `first_content_ms` only when a text/thinking/tool-input delta is emitted.
+- Good: buffered requests record `session_acquire_ms`, `prepare_total_ms`,
+  `transport_ttfb_ms`, `finalize_ms`, and `total_ms` where those phases exist.
+- Base: a non-streaming or failed request may omit phases that never happened.
+- Bad: storing prompt text or Authorization headers inside `phase_timings_json`.
+- Bad: changing summary rollups to depend on provider-specific phase keys.
+
+### 6. Tests Required
+
+- Storage migration test asserts old DBs receive `phase_timings_json`.
+- Log repo round-trip test asserts numeric and boolean timing metadata survive append/list.
+- Usage event API test asserts `phase_timings` is returned for new rows.
+- Orchestration test asserts generic phase keys are recorded for buffered requests.
+- Provider stream test asserts synthetic stream-start events do not set `first_content_ms`.
+- Provider stream test asserts real text/thinking/tool-input deltas set `first_content_ms`.
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```go
+// Counts provider framing as model content.
+trace.MarkFirst("first_content_ms") // immediately after writing message_start
+```
+
+#### Correct
+
+```go
+// Count only semantic assistant output.
+if content := stringValue(delta["content"]); content != "" {
+    state.markFirstContent()
+    return writeSSEEvent(downstream, "content_block_delta", ...)
+}
+```

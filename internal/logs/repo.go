@@ -2,6 +2,7 @@ package logs
 
 import (
 	"database/sql"
+	"encoding/json"
 	"sync"
 	"time"
 
@@ -9,24 +10,25 @@ import (
 )
 
 type Entry struct {
-	ID              string `json:"id"`
-	ChannelID       string `json:"channel_id"`
-	AccountID       string `json:"account_id,omitempty"`
-	SessionID       string `json:"session_id,omitempty"`
-	Method          string `json:"method"`
-	Path            string `json:"path"`
-	Stream          bool   `json:"stream"`
-	SelectionKey    string `json:"selection_key,omitempty"`
-	Model           string `json:"model,omitempty"`
-	Status          int    `json:"status"`
-	ResponseClass   string `json:"response_class"`
-	LatencyMS       int64  `json:"latency_ms"`
-	FirstResponseMS int64  `json:"first_response_ms"`
-	TokensIn        int    `json:"tokens_in,omitempty"`
-	TokensOut       int    `json:"tokens_out,omitempty"`
-	Error           string `json:"error,omitempty"`
-	CreatedAt       int64  `json:"created_at"`
-	TokensKnown     bool   `json:"-"`
+	ID              string         `json:"id"`
+	ChannelID       string         `json:"channel_id"`
+	AccountID       string         `json:"account_id,omitempty"`
+	SessionID       string         `json:"session_id,omitempty"`
+	Method          string         `json:"method"`
+	Path            string         `json:"path"`
+	Stream          bool           `json:"stream"`
+	SelectionKey    string         `json:"selection_key,omitempty"`
+	Model           string         `json:"model,omitempty"`
+	Status          int            `json:"status"`
+	ResponseClass   string         `json:"response_class"`
+	LatencyMS       int64          `json:"latency_ms"`
+	FirstResponseMS int64          `json:"first_response_ms"`
+	TokensIn        int            `json:"tokens_in,omitempty"`
+	TokensOut       int            `json:"tokens_out,omitempty"`
+	PhaseTimings    map[string]any `json:"phase_timings,omitempty"`
+	Error           string         `json:"error,omitempty"`
+	CreatedAt       int64          `json:"created_at"`
+	TokensKnown     bool           `json:"-"`
 }
 
 type Repo struct {
@@ -92,19 +94,26 @@ func (r *Repo) flushOnce() {
 		return
 	}
 	stmt, err := tx.Prepare(`INSERT INTO request_logs
-		(id, channel_id, account_id, session_id, method, path, stream, selection_key, model, status, response_class, latency_ms, first_response_ms, tokens_in, tokens_out, error, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		(id, channel_id, account_id, session_id, method, path, stream, selection_key, model, status, response_class, latency_ms, first_response_ms, tokens_in, tokens_out, phase_timings_json, error, created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		_ = tx.Rollback()
 		return
 	}
 	for _, e := range batch {
-		_, err := stmt.Exec(
+		phaseTimings, err := marshalPhaseTimings(e.PhaseTimings)
+		if err != nil {
+			_ = stmt.Close()
+			_ = tx.Rollback()
+			return
+		}
+		_, err = stmt.Exec(
 			e.ID, e.ChannelID, nullString(e.AccountID), nullString(e.SessionID),
 			e.Method, e.Path, boolInt(e.Stream), nullString(e.SelectionKey), nullString(e.Model),
 			e.Status, e.ResponseClass, e.LatencyMS,
 			nullableInt64(e.FirstResponseMS),
 			nullToken(e.TokensIn, e.TokensKnown), nullToken(e.TokensOut, e.TokensKnown),
+			phaseTimings,
 			nullString(e.Error), e.CreatedAt,
 		)
 		if err != nil {
@@ -169,6 +178,17 @@ func nullableInt64(n int64) any {
 		return nil
 	}
 	return n
+}
+
+func marshalPhaseTimings(v map[string]any) (sql.NullString, error) {
+	if len(v) == 0 {
+		return sql.NullString{}, nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return sql.NullString{}, err
+	}
+	return sql.NullString{String: string(b), Valid: true}, nil
 }
 
 func boolInt(v bool) int {

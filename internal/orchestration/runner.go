@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"any-reverse/internal/channels"
+	"any-reverse/internal/phasetiming"
 	"any-reverse/internal/session"
 	"any-reverse/internal/usage"
 )
@@ -71,6 +72,8 @@ type StreamOutcome struct {
 
 func (r *Runner) Execute(ctx context.Context, in *channels.InboundRequest) (*Outcome, error) {
 	started := time.Now()
+	trace := phasetiming.New(started)
+	ctx = phasetiming.ContextWithTrace(ctx, trace)
 
 	adapter, ok := r.registry.Get(in.ChannelID)
 	if !ok {
@@ -78,21 +81,25 @@ func (r *Runner) Execute(ctx context.Context, in *channels.InboundRequest) (*Out
 			ClassLabel: "not_found",
 			LatencyMS:  time.Since(started).Milliseconds(),
 			Err:        fmt.Errorf("channel %q not registered", in.ChannelID),
-		})
+		}, trace, started)
 		return nil, fmt.Errorf("orchestration: channel %q not registered", in.ChannelID)
 	}
 
+	acquireStarted := time.Now()
 	lease, err := r.sessions.Acquire(ctx, in.ChannelID, in)
+	trace.Duration("session_acquire_ms", time.Since(acquireStarted))
 	if err != nil {
 		r.recordUsage(in, usage.Event{
 			ClassLabel: "lease_failed",
 			LatencyMS:  time.Since(started).Milliseconds(),
 			Err:        err,
-		})
+		}, trace, started)
 		return nil, fmt.Errorf("orchestration: acquire lease: %w", err)
 	}
 
+	prepareStarted := time.Now()
 	outbound, err := adapter.PrepareOutbound(ctx, lease, in)
+	trace.Duration("prepare_total_ms", time.Since(prepareStarted))
 	if err != nil {
 		lease.Release(channels.VerdictHealthy)
 		r.recordUsage(in, usage.Event{
@@ -103,7 +110,7 @@ func (r *Runner) Execute(ctx context.Context, in *channels.InboundRequest) (*Out
 			ClassLabel:   "prepare_failed",
 			LatencyMS:    time.Since(started).Milliseconds(),
 			Err:          err,
-		})
+		}, trace, started)
 		return nil, fmt.Errorf("orchestration: prepare outbound: %w", err)
 	}
 
@@ -111,6 +118,7 @@ func (r *Runner) Execute(ctx context.Context, in *channels.InboundRequest) (*Out
 	resp, err := r.transport.Do(ctx, outbound)
 	responseReceived := time.Now()
 	if err != nil {
+		trace.Duration("transport_ttfb_ms", responseReceived.Sub(transportStarted))
 		finalizeErr := r.finalize(ctx, adapter, lease, channels.FinalizeOutcome{
 			Request: outbound,
 			Status:  0,
@@ -128,12 +136,13 @@ func (r *Runner) Execute(ctx context.Context, in *channels.InboundRequest) (*Out
 			ClassLabel:   "transport_error",
 			LatencyMS:    time.Since(started).Milliseconds(),
 			Err:          joinedErr(err, finalizeErr),
-		})
+		}, trace, started)
 		return nil, fmt.Errorf("orchestration: transport: %w", err)
 	}
 
 	tokens := tokenUsageFromCounter(adapter, outbound, resp)
 	firstResponseMS := firstResponseLatency(started, transportStarted, responseReceived, resp.FirstResponseMS)
+	recordTransportTTFB(trace, resp.FirstResponseMS, responseReceived.Sub(transportStarted))
 	class := adapter.ClassifyResponse(resp.Status, resp.Headers, resp.BodyPreview)
 	finalizeErr := r.finalize(ctx, adapter, lease, channels.FinalizeOutcome{
 		Request:  outbound,
@@ -155,13 +164,15 @@ func (r *Runner) Execute(ctx context.Context, in *channels.InboundRequest) (*Out
 		FirstResponseMS: firstResponseMS,
 		Tokens:          tokens,
 		Err:             finalizeErr,
-	})
+	}, trace, started)
 
 	return &Outcome{Response: resp, Class: class, Lease: lease}, nil
 }
 
 func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest) (*StreamExecution, error) {
 	started := time.Now()
+	trace := phasetiming.New(started)
+	ctx = phasetiming.ContextWithTrace(ctx, trace)
 
 	adapter, ok := r.registry.Get(in.ChannelID)
 	if !ok {
@@ -171,7 +182,7 @@ func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest)
 			ClassLabel: "not_found",
 			LatencyMS:  time.Since(started).Milliseconds(),
 			Err:        err,
-		})
+		}, trace, started)
 		return nil, err
 	}
 	streamAdapter, ok := adapter.(channels.StreamAdapter)
@@ -182,7 +193,7 @@ func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest)
 			ClassLabel: "stream_unsupported",
 			LatencyMS:  time.Since(started).Milliseconds(),
 			Err:        err,
-		})
+		}, trace, started)
 		return nil, err
 	}
 	streamTransport, ok := r.transport.(channels.StreamTransport)
@@ -193,22 +204,26 @@ func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest)
 			ClassLabel: "stream_transport_unsupported",
 			LatencyMS:  time.Since(started).Milliseconds(),
 			Err:        err,
-		})
+		}, trace, started)
 		return nil, err
 	}
 
+	acquireStarted := time.Now()
 	lease, err := r.sessions.Acquire(ctx, in.ChannelID, in)
+	trace.Duration("session_acquire_ms", time.Since(acquireStarted))
 	if err != nil {
 		r.recordUsage(in, usage.Event{
 			Stream:     true,
 			ClassLabel: "lease_failed",
 			LatencyMS:  time.Since(started).Milliseconds(),
 			Err:        err,
-		})
+		}, trace, started)
 		return nil, fmt.Errorf("orchestration: acquire lease: %w", err)
 	}
 
+	prepareStarted := time.Now()
 	outbound, err := streamAdapter.PrepareStreamOutbound(ctx, lease, in)
+	trace.Duration("prepare_total_ms", time.Since(prepareStarted))
 	if err != nil {
 		lease.Release(channels.VerdictHealthy)
 		r.recordUsage(in, usage.Event{
@@ -220,7 +235,7 @@ func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest)
 			ClassLabel:   "prepare_stream_failed",
 			LatencyMS:    time.Since(started).Milliseconds(),
 			Err:          err,
-		})
+		}, trace, started)
 		return nil, fmt.Errorf("orchestration: prepare stream outbound: %w", err)
 	}
 
@@ -228,6 +243,7 @@ func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest)
 	resp, err := streamTransport.DoStream(ctx, outbound)
 	responseReceived := time.Now()
 	if err != nil {
+		trace.Duration("transport_ttfb_ms", responseReceived.Sub(transportStarted))
 		finalizeErr := r.finalize(ctx, adapter, lease, channels.FinalizeOutcome{
 			Request: outbound,
 			Status:  0,
@@ -246,23 +262,26 @@ func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest)
 			ClassLabel:   "stream_transport_error",
 			LatencyMS:    time.Since(started).Milliseconds(),
 			Err:          joinedErr(err, finalizeErr),
-		})
+		}, trace, started)
 		return nil, fmt.Errorf("orchestration: stream transport: %w", err)
 	}
 	class := streamAdapter.ClassifyStreamResponse(resp.Status, resp.Headers, resp.BodyPreview)
 	firstResponseMS := firstResponseLatency(started, transportStarted, responseReceived, resp.FirstResponseMS)
+	recordTransportTTFB(trace, resp.FirstResponseMS, responseReceived.Sub(transportStarted))
 	execution := &StreamExecution{
 		Status:  resp.Status,
 		Headers: cloneHeader(resp.Headers),
 		Class:   class,
 	}
 	execution.pump = func(sink channels.StreamWriter) (*StreamOutcome, error) {
+		pumpStarted := time.Now()
 		tokens, pumpErr := pumpStreamBody(ctx, adapter, lease, in, class, resp.Body, sink)
 		if resp.Body != nil {
 			if closeErr := resp.Body.Close(); closeErr != nil {
 				pumpErr = errors.Join(pumpErr, closeErr)
 			}
 		}
+		trace.Duration("stream_pump_ms", time.Since(pumpStarted))
 		if isClientDisconnect(pumpErr) {
 			pumpErr = nil
 		}
@@ -293,7 +312,7 @@ func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest)
 			FirstResponseMS: firstResponseMS,
 			Tokens:          tokens,
 			Err:             outcomeErr,
-		})
+		}, trace, started)
 		outcome := &StreamOutcome{
 			Status: resp.Status,
 			Class:  resultClass,
@@ -310,6 +329,12 @@ func (r *Runner) finalize(ctx context.Context, adapter channels.ChannelAdapter, 
 	if !ok {
 		return nil
 	}
+	started := time.Now()
+	defer func() {
+		if trace := phasetiming.FromContext(ctx); trace != nil {
+			trace.Duration("finalize_ms", time.Since(started))
+		}
+	}()
 	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if err := finalizer.Finalize(finalizeCtx, lease, outcome); err != nil {
@@ -318,13 +343,14 @@ func (r *Runner) finalize(ctx context.Context, adapter channels.ChannelAdapter, 
 	return nil
 }
 
-func (r *Runner) recordUsage(in *channels.InboundRequest, event usage.Event) {
+func (r *Runner) recordUsage(in *channels.InboundRequest, event usage.Event, trace *phasetiming.Trace, started time.Time) {
 	if r.usage == nil {
 		return
 	}
 	event.ChannelID = in.ChannelID
 	event.Method = in.Method
 	event.Path = in.Path
+	event.PhaseTimings = phaseTimings(trace, started)
 	r.usage.Record(event)
 }
 
@@ -378,6 +404,22 @@ func firstResponseLatency(started, transportStarted, responseReceived time.Time,
 	return responseReceived.Sub(started).Milliseconds()
 }
 
+func recordTransportTTFB(trace *phasetiming.Trace, upstreamMS int64, fallback time.Duration) {
+	if upstreamMS > 0 {
+		trace.Duration("transport_ttfb_ms", time.Duration(upstreamMS)*time.Millisecond)
+		return
+	}
+	trace.Duration("transport_ttfb_ms", fallback)
+}
+
+func phaseTimings(trace *phasetiming.Trace, started time.Time) map[string]any {
+	if trace == nil {
+		return nil
+	}
+	trace.Since("total_ms", started)
+	return trace.Snapshot()
+}
+
 func joinedErr(primary, secondary error) error {
 	return errors.Join(primary, secondary)
 }
@@ -413,11 +455,20 @@ func pumpStreamBody(ctx context.Context, adapter channels.ChannelAdapter, lease 
 	}
 	if class == channels.ClassOk {
 		if rewriter, ok := adapter.(channels.StreamUsageRewriter); ok {
+			rewriteStarted := time.Now()
 			tokens, err := rewriter.RewriteStreamWithUsage(ctx, lease, in, body, sink)
+			if trace := phasetiming.FromContext(ctx); trace != nil {
+				trace.Duration("stream_rewrite_ms", time.Since(rewriteStarted))
+			}
 			return usageTokensFromChannel(tokens), err
 		}
 		if rewriter, ok := adapter.(channels.StreamRewriter); ok {
-			return usage.Tokens{}, rewriter.RewriteStream(ctx, lease, in, body, sink)
+			rewriteStarted := time.Now()
+			err := rewriter.RewriteStream(ctx, lease, in, body, sink)
+			if trace := phasetiming.FromContext(ctx); trace != nil {
+				trace.Duration("stream_rewrite_ms", time.Since(rewriteStarted))
+			}
+			return usage.Tokens{}, err
 		}
 	}
 	buf := make([]byte, 32*1024)

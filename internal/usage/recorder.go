@@ -43,6 +43,7 @@ type Event struct {
 	ClassLabel      string
 	LatencyMS       int64
 	FirstResponseMS int64
+	PhaseTimings    map[string]any
 	Tokens          Tokens
 	Err             error
 }
@@ -102,6 +103,7 @@ func logEntry(event Event) logs.Entry {
 		ResponseClass:   responseClassLabel(event),
 		LatencyMS:       event.LatencyMS,
 		FirstResponseMS: event.FirstResponseMS,
+		PhaseTimings:    clonePhaseTimings(event.PhaseTimings),
 		TokensIn:        event.Tokens.In,
 		TokensOut:       event.Tokens.Out,
 		TokensKnown:     event.Tokens.Known,
@@ -110,6 +112,17 @@ func logEntry(event Event) logs.Entry {
 		entry.Error = event.Err.Error()
 	}
 	return entry
+}
+
+func clonePhaseTimings(in map[string]any) map[string]any {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for key, value := range in {
+		out[key] = value
+	}
+	return out
 }
 
 func responseClassLabel(event Event) string {

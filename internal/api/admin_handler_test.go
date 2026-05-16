@@ -933,7 +933,11 @@ func TestListUsageEventsIncludesFirstResponseAndTokens(t *testing.T) {
 		TokensIn:        7,
 		TokensOut:       9,
 		TokensKnown:     true,
-		CreatedAt:       time.Now().Unix(),
+		PhaseTimings: map[string]any{
+			"session_acquire_ms": int64(3),
+			"first_content_ms":   int64(14),
+		},
+		CreatedAt: time.Now().Unix(),
 	})
 	logRepo.Run(doneNow{})
 
@@ -956,6 +960,9 @@ func TestListUsageEventsIncludesFirstResponseAndTokens(t *testing.T) {
 	got := body[0]
 	if got.AccountName != "Ada" || got.FirstResponseMS != 11 || got.TokensIn != 7 || got.TokensOut != 9 || got.TokensTotal != 16 {
 		t.Fatalf("unexpected usage event body: %+v", got)
+	}
+	if got.PhaseTimings == nil || int(got.PhaseTimings["first_content_ms"].(float64)) != 14 {
+		t.Fatalf("unexpected phase timings: %+v", got.PhaseTimings)
 	}
 }
 

@@ -61,6 +61,7 @@ func TestRecorderFansOutSuccessfulTokenUsage(t *testing.T) {
 		ClassKnown:      true,
 		LatencyMS:       12,
 		FirstResponseMS: 5,
+		PhaseTimings:    map[string]any{"total_ms": int64(12)},
 		Tokens:          Tokens{In: 4, Out: 6, Known: true},
 	})
 
@@ -76,6 +77,9 @@ func TestRecorderFansOutSuccessfulTokenUsage(t *testing.T) {
 	entry := logSink.entries[0]
 	if entry.ResponseClass != "ok" || entry.FirstResponseMS != 5 || entry.TokensIn != 4 || entry.TokensOut != 6 || !entry.TokensKnown {
 		t.Fatalf("unexpected log entry: %+v", entry)
+	}
+	if entry.PhaseTimings["total_ms"] != int64(12) {
+		t.Fatalf("unexpected phase timings: %+v", entry.PhaseTimings)
 	}
 }
 

@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"any-reverse/internal/channels"
+	"any-reverse/internal/phasetiming"
 )
 
 type testStreamSink struct {
@@ -283,6 +285,65 @@ func TestOpenAIStreamCopyReturnsUsage(t *testing.T) {
 	got := sink.String()
 	if !strings.Contains(got, `"prompt_tokens":11`) || !strings.Contains(got, "data: [DONE]") {
 		t.Fatalf("stream output not copied:\n%s", got)
+	}
+}
+
+func TestOpenAIStreamCopyMarksFirstContent(t *testing.T) {
+	trace := phasetiming.New(time.Now())
+	ctx := phasetiming.ContextWithTrace(context.Background(), trace)
+	upstream := strings.NewReader(strings.Join([]string{
+		`data: {"choices":[{"delta":{},"finish_reason":null}],"usage":null}`,
+		``,
+		`data: {"choices":[{"delta":{"content":"answer"},"finish_reason":null}],"usage":null}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n"))
+
+	if _, err := copyOpenAIStreamWithUsage(ctx, upstream, &testStreamSink{}); err != nil {
+		t.Fatalf("copy stream: %v", err)
+	}
+	if _, ok := trace.Snapshot()["first_content_ms"]; !ok {
+		t.Fatalf("first content timing was not recorded: %+v", trace.Snapshot())
+	}
+}
+
+func TestAnthropicStreamFirstContentIgnoresSyntheticMessageStart(t *testing.T) {
+	trace := phasetiming.New(time.Now())
+	ctx := phasetiming.ContextWithTrace(context.Background(), trace)
+	requestBody := []byte(`{"model":"deepseek/deepseek-v4-flash","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	upstream := strings.NewReader(strings.Join([]string{
+		`data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":0}}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n"))
+	sink := &testStreamSink{}
+
+	if _, err := translateOpenAIStreamToAnthropic(ctx, requestBody, upstream, sink); err != nil {
+		t.Fatalf("translate stream: %v", err)
+	}
+	if strings.Contains(sink.String(), "event: message_start") && trace.Snapshot()["first_content_ms"] != nil {
+		t.Fatalf("synthetic message_start recorded first content: %+v", trace.Snapshot())
+	}
+}
+
+func TestAnthropicStreamMarksFirstContentOnTextDelta(t *testing.T) {
+	trace := phasetiming.New(time.Now())
+	ctx := phasetiming.ContextWithTrace(context.Background(), trace)
+	requestBody := []byte(`{"model":"deepseek/deepseek-v4-flash","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	upstream := strings.NewReader(strings.Join([]string{
+		`data: {"choices":[{"delta":{"content":"answer"},"finish_reason":null}],"usage":null}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n"))
+
+	if _, err := translateOpenAIStreamToAnthropic(ctx, requestBody, upstream, &testStreamSink{}); err != nil {
+		t.Fatalf("translate stream: %v", err)
+	}
+	if _, ok := trace.Snapshot()["first_content_ms"]; !ok {
+		t.Fatalf("first content timing was not recorded: %+v", trace.Snapshot())
 	}
 }
 

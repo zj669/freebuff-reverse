@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"any-reverse/internal/channels"
+	"any-reverse/internal/phasetiming"
 )
 
 const (
@@ -38,13 +39,13 @@ const (
 	stateStatus            = "freebuff_status"
 	stateMessage           = "freebuff_message"
 	stateBaseURL           = "freebuff_base_url"
-	stateAdsSessionID     = "freebuff_ads_session_id"
-	stateDeviceOS         = "freebuff_device_os"
-	stateDeviceTZ         = "freebuff_device_tz"
-	stateDeviceLocale     = "freebuff_device_locale"
-	stateDeviceBrowserUA  = "freebuff_device_browser_ua"
-	stateMeID             = "freebuff_me_id"
-	stateMeEmail          = "freebuff_me_email"
+	stateAdsSessionID      = "freebuff_ads_session_id"
+	stateDeviceOS          = "freebuff_device_os"
+	stateDeviceTZ          = "freebuff_device_tz"
+	stateDeviceLocale      = "freebuff_device_locale"
+	stateDeviceBrowserUA   = "freebuff_device_browser_ua"
+	stateMeID              = "freebuff_me_id"
+	stateMeEmail           = "freebuff_me_email"
 
 	keyPrefix      = ID + "|"
 	keyInvalidJSON = ID + "|__invalid_json__"
@@ -349,31 +350,40 @@ func (a *Adapter) PrepareOutbound(ctx context.Context, lease *channels.Lease, in
 	}
 
 	userMsg := extractUserMessage(body)
+	adsStarted := time.Now()
 	a.sendAdsWithMessage(ctx, rt.transport, rt.baseURL, rt.credential, rt.adsSessionID, rt.device, userMsg)
+	recordFreeBuffPhase(ctx, "freebuff_ads_ms", adsStarted)
 
+	runSetupStarted := time.Now()
 	parentRunID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model)
 	if err != nil {
+		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
 	rt.parentRunID = parentRunID
 
 	childRunID, err := a.createChildRun(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID)
 	if err != nil {
+		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
 	rt.childRunID = childRunID
 
 	childStart := time.Now()
 	if err := a.recordRunStep(ctx, rt.transport, rt.baseURL, rt.credential, childRunID, "", "completed", 1, childStart); err != nil {
+		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
 	if err := a.finishChildRun(ctx, rt.transport, rt.baseURL, rt.credential, childRunID); err != nil {
+		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
 
 	if err := a.recordParentStep1(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID, []string{childRunID}, childStart); err != nil {
+		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
+	recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 
 	a.setRuntimeWithRuns(lease.AccountID, lease.Key, rt)
 	a.setRunID(lease.AccountID, lease.Key, parentRunID)
@@ -439,31 +449,40 @@ func (a *Adapter) PrepareStreamOutbound(ctx context.Context, lease *channels.Lea
 	}
 
 	userMsg := extractUserMessage(body)
+	adsStarted := time.Now()
 	a.sendAdsWithMessage(ctx, rt.transport, rt.baseURL, rt.credential, rt.adsSessionID, rt.device, userMsg)
+	recordFreeBuffPhase(ctx, "freebuff_ads_ms", adsStarted)
 
+	runSetupStarted := time.Now()
 	parentRunID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model)
 	if err != nil {
+		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
 	rt.parentRunID = parentRunID
 
 	childRunID, err := a.createChildRun(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID)
 	if err != nil {
+		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
 	rt.childRunID = childRunID
 
 	childStart := time.Now()
 	if err := a.recordRunStep(ctx, rt.transport, rt.baseURL, rt.credential, childRunID, "", "completed", 1, childStart); err != nil {
+		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
 	if err := a.finishChildRun(ctx, rt.transport, rt.baseURL, rt.credential, childRunID); err != nil {
+		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
 
 	if err := a.recordParentStep1(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID, []string{childRunID}, childStart); err != nil {
+		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
+	recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 
 	a.setRuntimeWithRuns(lease.AccountID, lease.Key, rt)
 	a.setRunID(lease.AccountID, lease.Key, parentRunID)
@@ -488,6 +507,12 @@ func (a *Adapter) PrepareStreamOutbound(ctx context.Context, lease *channels.Lea
 
 func (a *Adapter) ClassifyStreamResponse(status int, headers http.Header, bodyPreview []byte) channels.ResponseClass {
 	return a.ClassifyResponse(status, headers, bodyPreview)
+}
+
+func recordFreeBuffPhase(ctx context.Context, name string, started time.Time) {
+	if trace := phasetiming.FromContext(ctx); trace != nil {
+		trace.Duration(name, time.Since(started))
+	}
 }
 
 func (a *Adapter) ClassifyResponse(status int, _ http.Header, bodyPreview []byte) channels.ResponseClass {

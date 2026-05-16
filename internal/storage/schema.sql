@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS request_logs (
     first_response_ms INTEGER,
     tokens_in       INTEGER,
     tokens_out      INTEGER,
+    phase_timings_json TEXT,
     error           TEXT,
     created_at      INTEGER NOT NULL
 );

@@ -1,6 +1,7 @@
 package logs
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"testing"
 
@@ -31,6 +32,10 @@ func TestAppendListWithTokens(t *testing.T) {
 		TokensIn:        3,
 		TokensOut:       9,
 		TokensKnown:     true,
+		PhaseTimings: map[string]any{
+			"session_acquire_ms": 2,
+			"freebuff_ads_async": true,
+		},
 	})
 	repo.flushOnce()
 
@@ -49,6 +54,12 @@ func TestAppendListWithTokens(t *testing.T) {
 	}
 	if rows[0].FirstResponseMS != 5 {
 		t.Fatalf("first response latency did not round-trip: %+v", rows[0])
+	}
+	if got, ok := phaseInt64(rows[0].PhaseTimings["session_acquire_ms"]); !ok || got != 2 {
+		t.Fatalf("phase timings did not round-trip: %+v", rows[0].PhaseTimings)
+	}
+	if rows[0].PhaseTimings["freebuff_ads_async"] != true {
+		t.Fatalf("phase boolean did not round-trip: %+v", rows[0].PhaseTimings)
 	}
 }
 
@@ -105,6 +116,7 @@ func TestUsageAnalytics(t *testing.T) {
 			TokensIn:        5,
 			TokensOut:       10,
 			TokensKnown:     true,
+			PhaseTimings:    map[string]any{"first_content_ms": 16},
 			CreatedAt:       220,
 		},
 		{
@@ -163,5 +175,24 @@ func TestUsageAnalytics(t *testing.T) {
 	}
 	if events[0].FirstResponseMS != 15 {
 		t.Fatalf("unexpected first response latency: %+v", events[0])
+	}
+	if got, ok := phaseInt64(events[0].PhaseTimings["first_content_ms"]); !ok || got != 16 {
+		t.Fatalf("unexpected phase timings: %+v", events[0].PhaseTimings)
+	}
+}
+
+func phaseInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case float64:
+		return int64(n), true
+	case json.Number:
+		i, err := n.Int64()
+		return i, err == nil
+	default:
+		return 0, false
 	}
 }

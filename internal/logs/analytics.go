@@ -2,6 +2,7 @@ package logs
 
 import (
 	"database/sql"
+	"encoding/json"
 	"strings"
 )
 
@@ -55,7 +56,7 @@ type ChannelUsage struct {
 	LastRequestAt int64  `json:"last_request_at"`
 }
 
-const usageEntryColumns = `id, channel_id, account_id, session_id, method, path, stream, selection_key, model, status, response_class, latency_ms, first_response_ms, tokens_in, tokens_out, error, created_at`
+const usageEntryColumns = `id, channel_id, account_id, session_id, method, path, stream, selection_key, model, status, response_class, latency_ms, first_response_ms, tokens_in, tokens_out, phase_timings_json, error, created_at`
 
 func (r *Repo) UsageSummary(q UsageQuery) (UsageSummary, error) {
 	where, args := usageWhere(q)
@@ -250,14 +251,14 @@ func scanEntries(rows *sql.Rows) ([]Entry, error) {
 	out := []Entry{}
 	for rows.Next() {
 		var e Entry
-		var accID, sessID, selectionKey, model, errStr sql.NullString
+		var accID, sessID, selectionKey, model, phaseTimings, errStr sql.NullString
 		var stream int
 		var firstResponseMS sql.NullInt64
 		var tokensIn, tokensOut sql.NullInt64
 		if err := rows.Scan(
 			&e.ID, &e.ChannelID, &accID, &sessID, &e.Method, &e.Path,
 			&stream, &selectionKey, &model, &e.Status, &e.ResponseClass, &e.LatencyMS,
-			&firstResponseMS, &tokensIn, &tokensOut, &errStr, &e.CreatedAt,
+			&firstResponseMS, &tokensIn, &tokensOut, &phaseTimings, &errStr, &e.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -274,6 +275,9 @@ func scanEntries(rows *sql.Rows) ([]Entry, error) {
 			e.TokensKnown = true
 			e.TokensIn = int(tokensIn.Int64)
 			e.TokensOut = int(tokensOut.Int64)
+		}
+		if phaseTimings.Valid && phaseTimings.String != "" {
+			_ = json.Unmarshal([]byte(phaseTimings.String), &e.PhaseTimings)
 		}
 		out = append(out, e)
 	}

@@ -1,0 +1,32 @@
+{
+  "id": "freebuff-call-latency-phase-timing",
+  "name": "freebuff-call-latency-phase-timing",
+  "title": "Optimize FreeBuff call latency and phase timing",
+  "description": "",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "zj669",
+  "assignee": "zj669",
+  "createdAt": "2026-05-16",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "05-16-freebuff-phase-timing-observability",
+    "05-16-freebuff-async-side-effects",
+    "05-16-freebuff-session-saturation-acquisition",
+    "05-16-freebuff-premium-account-scheduler",
+    "05-16-freebuff-transport-simulation-tuning"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

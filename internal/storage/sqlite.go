@@ -65,6 +65,7 @@ func applyAdditiveMigrations(db *sql.DB) error {
 		{table: "request_logs", column: "selection_key", typ: "TEXT"},
 		{table: "request_logs", column: "model", typ: "TEXT"},
 		{table: "request_logs", column: "first_response_ms", typ: "INTEGER"},
+		{table: "request_logs", column: "phase_timings_json", typ: "TEXT"},
 		{table: "accounts", column: "quota_total", typ: "INTEGER"},
 		{table: "accounts", column: "quota_period", typ: "TEXT"},
 		{table: "accounts", column: "quota_used", typ: "INTEGER NOT NULL DEFAULT 0"},

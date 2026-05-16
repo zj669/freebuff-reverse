@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"any-reverse/internal/channels"
+	"any-reverse/internal/phasetiming"
 )
 
 type recordedRequest struct {
@@ -857,7 +858,9 @@ func TestPrepareStreamOutboundCreatesRunAndPreservesStream(t *testing.T) {
 		t.Fatalf("create session: %v", err)
 	}
 	lease := channels.NewLease("sess-1", "acc-1", ID, "freebuff|minimax/minimax-m2.7", state, func(channels.Verdict) {})
-	out, err := a.PrepareStreamOutbound(context.Background(), lease, &channels.InboundRequest{
+	trace := phasetiming.New(time.Now())
+	ctx := phasetiming.ContextWithTrace(context.Background(), trace)
+	out, err := a.PrepareStreamOutbound(ctx, lease, &channels.InboundRequest{
 		ChannelID: ID,
 		Method:    http.MethodPost,
 		Path:      "/v1/chat/completions",
@@ -883,6 +886,11 @@ func TestPrepareStreamOutboundCreatesRunAndPreservesStream(t *testing.T) {
 	meta := body["codebuff_metadata"].(map[string]any)
 	if meta["freebuff_instance_id"] != "inst-1" || meta["run_id"] != "run-stream" || meta["cost_mode"] != "free" {
 		t.Fatalf("unexpected metadata: %+v", meta)
+	}
+	for _, key := range []string{"freebuff_ads_ms", "freebuff_run_setup_ms"} {
+		if _, ok := trace.Snapshot()[key]; !ok {
+			t.Fatalf("phase %q missing from %+v", key, trace.Snapshot())
+		}
 	}
 	if err := a.Finalize(context.Background(), lease, channels.FinalizeOutcome{Status: 200, Class: channels.ClassOk}); err != nil {
 		t.Fatalf("finalize: %v", err)

@@ -367,6 +367,30 @@ func TestRunnerRecordsFirstResponseLatency(t *testing.T) {
 	}
 }
 
+func TestRunnerRecordsPhaseTimings(t *testing.T) {
+	adapter := &fakeFinalizerAdapter{fakeAdapter: fakeAdapter{id: "demo"}}
+	runner, logRepo, _, closeDB := newTestRunnerWithTransport(t, adapter, 100, fakeTransport{firstResponseMS: 23})
+	defer closeDB()
+
+	if _, err := runner.Execute(context.Background(), inbound("demo")); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+
+	logRepo.Run(testDone{})
+	entries, err := logRepo.List(logs.Query{Limit: 10})
+	if err != nil {
+		t.Fatalf("list logs: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("entries = %+v, want one", entries)
+	}
+	for _, key := range []string{"session_acquire_ms", "prepare_total_ms", "transport_ttfb_ms", "finalize_ms", "total_ms"} {
+		if _, ok := entries[0].PhaseTimings[key]; !ok {
+			t.Fatalf("phase %q missing from %+v", key, entries[0].PhaseTimings)
+		}
+	}
+}
+
 func newTestRunner(t *testing.T, adapter channels.ChannelAdapter, quotaTotal int64) (*Runner, *logs.Repo, *metrics.Aggregator, func()) {
 	return newTestRunnerWithTransport(t, adapter, quotaTotal, fakeTransport{})
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"any-reverse/internal/channels"
+	"any-reverse/internal/phasetiming"
 )
 
 func decodeAnthropicBody(raw []byte) (map[string]any, string, bool, error) {
@@ -456,6 +457,7 @@ type anthropicStreamState struct {
 	tokenUsage      channels.TokenUsage
 	upstreamDone    bool
 	finishSeen      bool
+	trace           *phasetiming.Trace
 }
 
 type toolCallState struct {
@@ -471,6 +473,7 @@ func translateOpenAIStreamToAnthropic(ctx context.Context, rawRequest []byte, up
 	state := &anthropicStreamState{
 		toolCalls:       make(map[int]*toolCallState),
 		finalStopReason: "end_turn",
+		trace:           phasetiming.FromContext(ctx),
 	}
 	messageID := fmt.Sprintf("msg_%d", time.Now().UnixMilli())
 	if err := writeSSEEvent(downstream, "message_start", map[string]any{
@@ -567,6 +570,7 @@ func handleOpenAISSELine(downstream channels.StreamWriter, line string, state *a
 		if err := state.ensureThinking(downstream); err != nil {
 			return err
 		}
+		state.markFirstContent()
 		if err := writeSSEEvent(downstream, "content_block_delta", map[string]any{
 			"type":  "content_block_delta",
 			"index": state.thinkingIndex,
@@ -582,6 +586,7 @@ func handleOpenAISSELine(downstream channels.StreamWriter, line string, state *a
 		if err := state.ensureText(downstream); err != nil {
 			return err
 		}
+		state.markFirstContent()
 		return writeSSEEvent(downstream, "content_block_delta", map[string]any{
 			"type":  "content_block_delta",
 			"index": state.textIndex,
@@ -619,6 +624,7 @@ func handleOpenAISSELine(downstream channels.StreamWriter, line string, state *a
 				if err := tc.ensureStarted(downstream); err != nil {
 					return err
 				}
+				state.markFirstContent()
 				if err := writeSSEEvent(downstream, "content_block_delta", map[string]any{
 					"type":  "content_block_delta",
 					"index": tc.index,
@@ -772,6 +778,13 @@ func (s *anthropicStreamState) messageDeltaUsage() map[string]any {
 	return s.usage
 }
 
+func (s *anthropicStreamState) markFirstContent() {
+	if s == nil || s.trace == nil {
+		return
+	}
+	s.trace.MarkFirst("first_content_ms")
+}
+
 func (tc *toolCallState) ensureStarted(downstream channels.StreamWriter) error {
 	if tc.nameStarted {
 		return nil
@@ -818,6 +831,7 @@ func writeSSEEvent(w channels.StreamWriter, event string, data any) error {
 func copyOpenAIStreamWithUsage(ctx context.Context, r io.Reader, w channels.StreamWriter) (channels.TokenUsage, error) {
 	reader := bufio.NewReaderSize(r, 32*1024)
 	var tokens channels.TokenUsage
+	trace := phasetiming.FromContext(ctx)
 	for {
 		if ctx.Err() != nil {
 			return tokens, ctx.Err()
@@ -828,6 +842,9 @@ func copyOpenAIStreamWithUsage(ctx context.Context, r io.Reader, w channels.Stre
 				return tokens, writeErr
 			}
 			w.Flush()
+			if trace != nil && openAISSELineHasMeaningfulDelta(line) {
+				trace.MarkFirst("first_content_ms")
+			}
 			if parsed := openAITokenUsageFromSSELine(line); parsed.Known {
 				tokens = parsed
 			}
@@ -839,6 +856,47 @@ func copyOpenAIStreamWithUsage(ctx context.Context, r io.Reader, w channels.Stre
 			return tokens, err
 		}
 	}
+}
+
+func openAISSELineHasMeaningfulDelta(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "data:") {
+		return false
+	}
+	data := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+	if data == "" || data == "[DONE]" {
+		return false
+	}
+	var parsed map[string]any
+	dec := json.NewDecoder(strings.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&parsed); err != nil {
+		return false
+	}
+	choice := firstChoice(parsed)
+	delta, _ := choice["delta"].(map[string]any)
+	if len(delta) == 0 {
+		return false
+	}
+	if firstString(delta, "reasoning_content", "reasoning", "reasoning_text", "thinking") != "" {
+		return true
+	}
+	if stringValue(delta["content"]) != "" {
+		return true
+	}
+	if rawToolCalls, ok := delta["tool_calls"].([]any); ok {
+		for _, raw := range rawToolCalls {
+			tcDelta, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			fn, _ := tcDelta["function"].(map[string]any)
+			if fn != nil && stringValue(fn["arguments"]) != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func openAITokenUsageFromSSELine(line string) channels.TokenUsage {
