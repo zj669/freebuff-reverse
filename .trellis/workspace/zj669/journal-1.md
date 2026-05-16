@@ -440,3 +440,39 @@ Completed the final frontend child task and closed the parent latency/phase-timi
 ### Next Steps
 
 - None - parent roadmap task complete
+
+
+## Session 10: FreeBuff proxy pool account binding
+
+**Date**: 2026-05-17
+**Task**: FreeBuff proxy pool account binding
+**Branch**: `main`
+
+### Summary
+
+Implemented FreeBuff proxy pool management, account import/edit proxy binding, backend redaction and resolver contracts, runtime proxy propagation through FreeBuff session/chat/ADS/finalizer paths, frontend Settings and Account Pools controls, Trellis specs, and validation coverage.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `21a2d42` | (see git log) |
+| `88fd961` | (see git log) |
+| `9e4e8a3` | (see git log) |
+| `5cda519` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
