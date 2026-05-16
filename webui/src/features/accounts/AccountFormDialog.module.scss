@@ -139,7 +139,7 @@
 
 .methodSelector {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 2px;
   padding: 3px;
   border: 1px solid var(--border);
@@ -156,6 +156,9 @@
   font-family: inherit;
   font-size: 13px;
   font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  padding: 0 $spacing-sm;
   cursor: pointer;
   transition:
     border-color $transition-fast,
@@ -242,6 +245,45 @@
   line-height: 1.5;
 }
 
+.githubAutoResult {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-xs;
+  padding: $spacing-sm $spacing-md;
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+  background: var(--panel);
+  font-size: 13px;
+  color: var(--text);
+}
+
+.githubAutoFailureList {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-xs;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.githubAutoFailureItem {
+  display: grid;
+  grid-template-columns: minmax(80px, 0.35fr) minmax(0, 1fr);
+  gap: $spacing-sm;
+  color: var(--muted);
+
+  span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  span:first-child {
+    color: var(--text);
+    font-family: $font-mono;
+    font-size: 12px;
+  }
+}
+
 @media (max-width: $breakpoint-mobile) {
   .gridTwo {
     grid-template-columns: 1fr;
@@ -257,6 +299,10 @@
 
   .credentialImportPanel {
     padding: $spacing-md;
+  }
+
+  .githubAutoFailureItem {
+    grid-template-columns: 1fr;
   }
 
   .loginHeader {

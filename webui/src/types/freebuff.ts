@@ -63,3 +63,28 @@ export interface FreeBuffBatchRefreshResult {
   errors: FreeBuffRefreshError[];
   accounts: FreeBuffAccount[];
 }
+
+export interface FreeBuffGitHubAutoLoginInput {
+  credentials: string;
+}
+
+export interface FreeBuffGitHubAutoLoginImported {
+  username: string;
+  account_id: string;
+  status: string;
+  refreshed: boolean;
+  elapsed_ms: number;
+}
+
+export interface FreeBuffGitHubAutoLoginFailure {
+  username: string;
+  status: string;
+  error: string;
+}
+
+export interface FreeBuffGitHubAutoLoginResult {
+  status: string;
+  imported: FreeBuffGitHubAutoLoginImported[];
+  failures: FreeBuffGitHubAutoLoginFailure[];
+  accounts: FreeBuffAccount[];
+}

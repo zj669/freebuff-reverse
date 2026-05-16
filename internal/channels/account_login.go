@@ -12,7 +12,8 @@ const (
 	AccountLoginCompletionPoll           = "poll"
 	AccountLoginCompletionManualCallback = "manual_callback"
 
-	AccountCredentialInputModeImport = "import"
+	AccountCredentialInputModeImport     = "import"
+	AccountCredentialInputModeGitHubAuto = "github_auto"
 )
 
 var ErrAccountLoginPending = errors.New("channels: account login pending")

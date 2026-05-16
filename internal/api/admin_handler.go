@@ -33,6 +33,11 @@ type AdminHandler struct {
 	metrics        MetricsReader
 	transport      channels.Transport
 
+	freeBuffAutoLoginDBPath      string
+	freeBuffAutoLoginPython      string
+	freeBuffAutoLoginScript      string
+	freeBuffAutoLoginProfileRoot string
+
 	loginMu     sync.Mutex
 	loginDrafts map[string]accountLoginDraft
 }
@@ -57,6 +62,23 @@ func WithAuthKeysRepo(repo *authkeys.Repo) AdminOption {
 	}
 }
 
+func WithFreeBuffAutoLoginConfig(dbPath, python, script, profileRoot string) AdminOption {
+	return func(h *AdminHandler) {
+		if strings.TrimSpace(dbPath) != "" {
+			h.freeBuffAutoLoginDBPath = dbPath
+		}
+		if strings.TrimSpace(python) != "" {
+			h.freeBuffAutoLoginPython = python
+		}
+		if strings.TrimSpace(script) != "" {
+			h.freeBuffAutoLoginScript = script
+		}
+		if strings.TrimSpace(profileRoot) != "" {
+			h.freeBuffAutoLoginProfileRoot = profileRoot
+		}
+	}
+}
+
 type MetricsReader interface {
 	Snapshot(time.Duration) []metrics.Row
 	Series(time.Duration) metrics.Series
@@ -72,13 +94,17 @@ func NewAdminHandler(
 	opts ...AdminOption,
 ) *AdminHandler {
 	h := &AdminHandler{
-		registry:    reg,
-		accounts:    pool,
-		sessions:    sm,
-		logs:        lr,
-		metrics:     ma,
-		transport:   tp,
-		loginDrafts: make(map[string]accountLoginDraft),
+		registry:                     reg,
+		accounts:                     pool,
+		sessions:                     sm,
+		logs:                         lr,
+		metrics:                      ma,
+		transport:                    tp,
+		freeBuffAutoLoginDBPath:      defaultFreeBuffAutoLoginDBPath,
+		freeBuffAutoLoginPython:      defaultFreeBuffAutoLoginPython,
+		freeBuffAutoLoginScript:      defaultFreeBuffAutoLoginScript,
+		freeBuffAutoLoginProfileRoot: defaultFreeBuffAutoLoginProfileRoot,
+		loginDrafts:                  make(map[string]accountLoginDraft),
 	}
 	for _, opt := range opts {
 		if opt != nil {

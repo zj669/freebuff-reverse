@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -317,6 +319,114 @@ func TestRefreshFreeBuffAccountPersistsUpstreamState(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "secret-token") || strings.Contains(rec.Body.String(), "raw_session_json") {
 		t.Fatalf("response leaked secret/raw state: %s", rec.Body.String())
+	}
+}
+
+func TestFreeBuffGitHubAutoLoginRunsSidecarThroughStdin(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "freebuff-auto-login.db")
+	db, err := storage.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	account := &accounts.Record{
+		ID:         "acc-auto-1",
+		ChannelID:  freebuffstate.ChannelID,
+		Name:       "Ada",
+		Credential: "freebuff-token",
+		IsActive:   true,
+		Metadata: map[string]any{
+			"auth_method":  "github_auto",
+			"github_login": "ada",
+		},
+	}
+	if err := repo.Create(account); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+
+	argsPath := filepath.Join(dir, "args.txt")
+	stdinPath := filepath.Join(dir, "stdin.txt")
+	scriptPath := filepath.Join(dir, "fake_auto_login.sh")
+	script := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$@" > %q
+cat > %q
+printf 'sidecar log before json\n'
+printf '{"status":"ok","imported":[{"username":"ada","account_id":"acc-auto-1","status":"created","refreshed":true,"elapsed_ms":12}],"failures":[]}\n'
+`, argsPath, stdinPath)
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("write sidecar: %v", err)
+	}
+
+	handler := NewAdminHandler(
+		nil,
+		accounts.NewPool(repo),
+		nil,
+		nil,
+		nil,
+		nil,
+		WithFreeBuffAutoLoginConfig(dbPath, "/bin/sh", scriptPath, filepath.Join(dir, "profiles")),
+	)
+	credentials := "ada----pw-secret----totp-secret"
+	body, err := json.Marshal(map[string]any{"credentials": credentials})
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/freebuff/accounts/github-auto-login", strings.NewReader(string(body)))
+	rec := httptest.NewRecorder()
+
+	handler.FreeBuffGitHubAutoLogin(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	response := rec.Body.String()
+	if strings.Contains(response, "pw-secret") || strings.Contains(response, "totp-secret") || strings.Contains(response, "freebuff-token") {
+		t.Fatalf("response leaked secret: %s", response)
+	}
+	var decoded freeBuffGitHubAutoLoginResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if decoded.Status != "ok" || len(decoded.Imported) != 1 || decoded.Imported[0].AccountID != account.ID {
+		t.Fatalf("unexpected response: %+v", decoded)
+	}
+	if len(decoded.Accounts) != 1 || decoded.Accounts[0].ID != account.ID {
+		t.Fatalf("accounts = %+v, want imported account view", decoded.Accounts)
+	}
+
+	argsBytes, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatalf("read args: %v", err)
+	}
+	argsText := string(argsBytes)
+	if strings.Contains(argsText, "pw-secret") || strings.Contains(argsText, "totp-secret") {
+		t.Fatalf("credentials leaked into argv: %s", argsText)
+	}
+	if !strings.Contains(argsText, "--file\n-\n") || !strings.Contains(argsText, "--db\n"+dbPath+"\n") {
+		t.Fatalf("sidecar args missing stdin/db flags: %s", argsText)
+	}
+	stdinBytes, err := os.ReadFile(stdinPath)
+	if err != nil {
+		t.Fatalf("read stdin: %v", err)
+	}
+	if string(stdinBytes) != credentials {
+		t.Fatalf("stdin = %q, want credentials", string(stdinBytes))
+	}
+}
+
+func TestFreeBuffGitHubAutoLoginRejectsEmptyCredentials(t *testing.T) {
+	handler := NewAdminHandler(nil, accounts.NewPool(accounts.NewRepo(nil)), nil, nil, nil, nil)
+	body := strings.NewReader(`{"credentials":"  "}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/freebuff/accounts/github-auto-login", body)
+	rec := httptest.NewRecorder()
+
+	handler.FreeBuffGitHubAutoLogin(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d body=%s, want 400", rec.Code, rec.Body.String())
 	}
 }
 

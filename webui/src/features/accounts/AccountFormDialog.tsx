@@ -6,7 +6,13 @@ import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
 import { useAccountsStore, useNotificationsStore } from '@/stores';
-import type { Account, Channel, AccountAuthMethod, AccountLoginStartInput } from '@/types';
+import type {
+  Account,
+  Channel,
+  AccountAuthMethod,
+  AccountLoginStartInput,
+  FreeBuffGitHubAutoLoginResult,
+} from '@/types';
 import { useAccountForm } from './useAccountForm';
 import { validateCreate, validateUpdate, type ValidationErrors } from './accountValidation';
 import { ExternalAccountLoginPanel } from './ExternalAccountLoginPanel';
@@ -34,6 +40,16 @@ interface CredentialImportPanelProps {
   onChange: (value: string) => void;
 }
 
+interface GitHubAutoLoginPanelProps {
+  value: string;
+  method: AccountAuthMethod;
+  error?: string;
+  disabled?: boolean;
+  result?: FreeBuffGitHubAutoLoginResult | null;
+  onChange: (value: string) => void;
+  onSubmit: () => void;
+}
+
 function authMethodLabel(
   method: AccountAuthMethod,
   t: (key: string, options?: { defaultValue?: string }) => string
@@ -52,6 +68,12 @@ function isAcceptedCredentialFile(file: File): boolean {
     type === 'application/json' ||
     type === 'text/plain'
   );
+}
+
+function isAcceptedTextCredentialFile(file: File): boolean {
+  const name = file.name.toLowerCase();
+  const type = file.type.toLowerCase();
+  return name.endsWith('.txt') || type === 'text/plain';
 }
 
 function CredentialImportPanel({
@@ -166,6 +188,147 @@ function CredentialImportPanel({
   );
 }
 
+function GitHubAutoLoginPanel({
+  value,
+  method,
+  error,
+  disabled = false,
+  result,
+  onChange,
+  onSubmit,
+}: GitHubAutoLoginPanelProps) {
+  const { t } = useTranslation();
+  const notify = useNotificationsStore((s) => s.notify);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const readFile = async (file: File) => {
+    if (!isAcceptedTextCredentialFile(file)) {
+      notify({
+        kind: 'error',
+        message: t('accounts.form.githubAuto.error.fileType'),
+      });
+      return;
+    }
+    try {
+      onChange(await file.text());
+    } catch {
+      notify({
+        kind: 'error',
+        message: t('accounts.form.githubAuto.error.fileRead'),
+      });
+    } finally {
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handleFileSelect = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    void readFile(file);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    setDragging(false);
+    const file = event.dataTransfer.files?.[0];
+    if (!file) return;
+    void readFile(file);
+  };
+
+  return (
+    <div className={styles.credentialImportPanel}>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".txt,text/plain"
+        className={styles.hiddenFileInput}
+        onChange={handleFileSelect}
+      />
+      <button
+        type="button"
+        className={[
+          styles.credentialDropZone,
+          dragging ? styles.credentialDropZoneActive : '',
+        ]
+          .filter(Boolean)
+          .join(' ')}
+        disabled={disabled}
+        onClick={() => fileInputRef.current?.click()}
+        onDragOver={(event) => {
+          event.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={handleDrop}
+      >
+        <span className={styles.credentialDropTitle}>
+          {t('accounts.form.githubAuto.dropTitle', {
+            defaultValue: method.credential_drop_title,
+          })}
+        </span>
+        <span className={styles.credentialDropHint}>
+          {t('accounts.form.githubAuto.dropHint', {
+            defaultValue: method.credential_drop_hint,
+          })}
+        </span>
+      </button>
+
+      <div className={styles.row}>
+        <label className={styles.label} htmlFor="account-github-auto-credentials">
+          {t('accounts.form.githubAuto.manualLabel')}
+        </label>
+        <textarea
+          id="account-github-auto-credentials"
+          className={styles.credentialImportTextarea}
+          value={value}
+          disabled={disabled}
+          placeholder={t('accounts.form.githubAuto.placeholder', {
+            defaultValue: method.credential_placeholder,
+          })}
+          spellCheck={false}
+          onChange={(e) => onChange(e.target.value)}
+        />
+        <span className={styles.loginHint}>
+          {t('accounts.form.githubAuto.hint', {
+            defaultValue: method.credential_import_hint,
+          })}
+        </span>
+        {error && <span className={styles.error}>{t(`accounts.form.error.${error}`)}</span>}
+      </div>
+
+      {result && (
+        <div className={styles.githubAutoResult}>
+          <span>
+            {t('accounts.form.githubAuto.result', {
+              imported: result.imported.length,
+              failed: result.failures.length,
+            })}
+          </span>
+          {result.failures.length > 0 && (
+            <ul className={styles.githubAutoFailureList}>
+              {result.failures.map((failure, index) => (
+                <li key={`${failure.username}-${index}`} className={styles.githubAutoFailureItem}>
+                  <span>{failure.username || t('common.unknown')}</span>
+                  <span>{failure.error}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      <div className={styles.loginActions}>
+        <Button type="button" variant="primary" loading={disabled} onClick={onSubmit}>
+          {t('accounts.form.githubAuto.action')}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /**
  * AccountFormDialog is wrapped in a key-based remount by its parent
  * (`<AccountFormDialog key={...} />`) so that opening a different account or
@@ -180,6 +343,8 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
   const [errors, setErrors] = useState<ValidationErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const [authMethodId, setAuthMethodId] = useState(fallbackCredentialMethod.id);
+  const [githubAutoResult, setGithubAutoResult] =
+    useState<FreeBuffGitHubAutoLoginResult | null>(null);
 
   const selectedChannel = useMemo(
     () => channels.find((c) => c.id === values.channel_id),
@@ -201,9 +366,13 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
     !editing &&
     selectedAuthMethod.kind === 'credential' &&
     selectedAuthMethod.credential_input_mode === 'import';
+  const githubAutoMode =
+    !editing &&
+    selectedAuthMethod.kind === 'credential' &&
+    selectedAuthMethod.credential_input_mode === 'github_auto';
   const showAdvancedFields = !!editing;
-  const showCredential = !!editing || (!externalMode && !credentialImportMode);
-  const showName = !!editing || (!externalMode && !credentialImportMode);
+  const showCredential = !!editing || (!externalMode && !credentialImportMode && !githubAutoMode);
+  const showName = !!editing || (!externalMode && !credentialImportMode && !githubAutoMode);
   const showMetadata = !!editing;
 
   const channelOptions = (() => {
@@ -241,7 +410,7 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (submitting) return;
-    if (externalMode) return;
+    if (externalMode || githubAutoMode) return;
 
     if (showMetadata && !parsedMetadata.ok) {
       setErrors({ metadata: parsedMetadata.error });
@@ -277,6 +446,48 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
     }
   };
 
+  const handleGitHubAutoLogin = async () => {
+    if (submitting) return;
+    const validation = validateCreate(
+      {
+        channel_id: values.channel_id,
+        credential: values.credential,
+      },
+      { requireName: false }
+    );
+    if (Object.keys(validation).length > 0) {
+      setErrors(validation);
+      return;
+    }
+    setErrors({});
+    setGithubAutoResult(null);
+
+    const notify = useNotificationsStore.getState().notify;
+    setSubmitting(true);
+    try {
+      const result = await useAccountsStore
+        .getState()
+        .githubAutoLogin({ credentials: values.credential });
+      setGithubAutoResult(result);
+      notify({
+        kind: result.failures.length > 0 ? 'warn' : 'success',
+        message: t('accounts.notify.githubAutoImported', {
+          imported: result.imported.length,
+          failed: result.failures.length,
+        }),
+        timeoutMs: result.failures.length > 0 ? 8000 : 5000,
+      });
+      if (result.failures.length === 0 && result.imported.length > 0) {
+        onClose();
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : t('common.error.generic');
+      notify({ kind: 'error', message });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const title = editing ? t('accounts.form.title.edit') : t('accounts.form.title.create');
 
   return (
@@ -289,7 +500,7 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
           <Button type="button" onClick={onClose} disabled={submitting}>
             {t('common.cancel')}
           </Button>
-          {!externalMode && (
+          {!externalMode && !githubAutoMode && (
             <Button type="submit" form="account-form" variant="primary" loading={submitting}>
               {editing
                 ? t('common.save')
@@ -325,7 +536,11 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
                   ]
                     .filter(Boolean)
                     .join(' ')}
-                  onClick={() => setAuthMethodId(method.id)}
+                  onClick={() => {
+                    setAuthMethodId(method.id);
+                    setErrors({});
+                    setGithubAutoResult(null);
+                  }}
                 >
                   {authMethodLabel(method, t)}
                 </button>
@@ -343,7 +558,17 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
           />
         )}
 
-        {credentialImportMode ? (
+        {githubAutoMode ? (
+          <GitHubAutoLoginPanel
+            value={values.credential}
+            method={selectedAuthMethod}
+            error={errors.credential}
+            disabled={submitting}
+            result={githubAutoResult}
+            onChange={(next) => setField('credential', next)}
+            onSubmit={handleGitHubAutoLogin}
+          />
+        ) : credentialImportMode ? (
           <CredentialImportPanel
             value={values.credential}
             method={selectedAuthMethod}

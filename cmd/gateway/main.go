@@ -81,6 +81,12 @@ func main() {
 		api.WithChannelConfigRepo(channelConfigRepo),
 		api.WithFreeBuffStateRepo(freebuffStateRepo),
 		api.WithAuthKeysRepo(authKeyRepo),
+		api.WithFreeBuffAutoLoginConfig(
+			cfg.DBPath,
+			cfg.FreeBuffAutoLoginPython,
+			cfg.FreeBuffAutoLoginScript,
+			cfg.FreeBuffAutoLoginProfileRoot,
+		),
 	)
 	proxyHandler := api.NewProxyHandler(registry, runner)
 	adminAuth := api.NewAdminAuthenticator(cfg.AdminPassword, cfg.AdminSessionTTL)
@@ -113,20 +119,26 @@ func main() {
 }
 
 type config struct {
-	ListenAddr      string
-	DBPath          string
-	WaitOnFull      bool
-	AdminPassword   string
-	AdminSessionTTL time.Duration
+	ListenAddr                   string
+	DBPath                       string
+	WaitOnFull                   bool
+	AdminPassword                string
+	AdminSessionTTL              time.Duration
+	FreeBuffAutoLoginPython      string
+	FreeBuffAutoLoginScript      string
+	FreeBuffAutoLoginProfileRoot string
 }
 
 func loadConfig() config {
 	c := config{
-		ListenAddr:      getenv("LISTEN_ADDR", ":30080"),
-		DBPath:          getenv("DB_PATH", "./any-reverse.db"),
-		WaitOnFull:      getenv("SESSION_WAIT_ON_FULL", "false") == "true",
-		AdminPassword:   getenv("ADMIN_PASSWORD", "admin"),
-		AdminSessionTTL: 12 * time.Hour,
+		ListenAddr:                   getenv("LISTEN_ADDR", ":30080"),
+		DBPath:                       getenv("DB_PATH", "./any-reverse.db"),
+		WaitOnFull:                   getenv("SESSION_WAIT_ON_FULL", "false") == "true",
+		AdminPassword:                getenv("ADMIN_PASSWORD", "admin"),
+		AdminSessionTTL:              12 * time.Hour,
+		FreeBuffAutoLoginPython:      getenv("FREEBUFF_AUTO_LOGIN_PYTHON", "python3"),
+		FreeBuffAutoLoginScript:      getenv("FREEBUFF_AUTO_LOGIN_SCRIPT", "./scripts/freebuff_auto_login.py"),
+		FreeBuffAutoLoginProfileRoot: getenv("FREEBUFF_AUTO_LOGIN_PROFILE_ROOT", "./data/freebuff-login-profiles"),
 	}
 	return c
 }

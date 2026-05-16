@@ -28,6 +28,7 @@ func BuildRouter(
 	mux.HandleFunc("PUT /api/admin/channels/{id}/config", requireAdmin(admin.UpdateChannelConfig))
 	mux.HandleFunc("GET /api/admin/freebuff/models", requireAdmin(admin.ListFreeBuffModels))
 	mux.HandleFunc("GET /api/admin/freebuff/accounts", requireAdmin(admin.ListFreeBuffAccounts))
+	mux.HandleFunc("POST /api/admin/freebuff/accounts/github-auto-login", requireAdmin(admin.FreeBuffGitHubAutoLogin))
 	mux.HandleFunc("POST /api/admin/freebuff/accounts/refresh", requireAdmin(admin.RefreshFreeBuffAccounts))
 	mux.HandleFunc("POST /api/admin/freebuff/accounts/{id}/refresh", requireAdmin(admin.RefreshFreeBuffAccount))
 	mux.HandleFunc("GET /api/admin/auth-keys", requireAdmin(admin.ListAuthKeys))

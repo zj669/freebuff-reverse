@@ -281,6 +281,7 @@
       "created": "账号已创建",
       "updated": "账号已更新",
       "deleted": "账号已删除",
+      "githubAutoImported": "自动登录完成：导入 {{imported}} 个，失败 {{failed}} 个",
       "fetchError": "拉取账号列表失败",
       "deleteError": "删除账号失败"
     },
@@ -322,7 +323,8 @@
       },
       "authMethod": {
         "credential": "凭据",
-        "github": "GitHub"
+        "github": "GitHub",
+        "github_auto": "GitHub 自动登录"
       },
       "credentialImport": {
         "dropTitle": "拖入凭证文件或点击选择",
@@ -332,6 +334,19 @@
         "hint": "导入后会自动解析账号名称和非敏感身份信息；密钥不会在页面回显。",
         "error": {
           "fileType": "仅支持 .json 或 .txt 文件",
+          "fileRead": "文件读取失败"
+        }
+      },
+      "githubAuto": {
+        "dropTitle": "拖入 GitHub 凭证文件或点击选择",
+        "dropHint": "每行一个 github_user----github_password----totp_secret",
+        "manualLabel": "GitHub 凭证",
+        "placeholder": "github_user----github_password----totp_secret\nanother_user----another_password----another_totp_secret",
+        "hint": "本地 sidecar 通过 stdin 接收凭证，只写入 FreeBuff Token；GitHub 密码和 TOTP seed 不会保存。",
+        "action": "开始自动登录",
+        "result": "导入 {{imported}} 个，失败 {{failed}} 个",
+        "error": {
+          "fileType": "仅支持 .txt 文件",
           "fileRead": "文件读取失败"
         }
       },

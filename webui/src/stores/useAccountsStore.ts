@@ -8,8 +8,10 @@ import type {
   AccountLoginPollResult,
   AccountLoginStartInput,
   AccountLoginStartResult,
+  FreeBuffGitHubAutoLoginInput,
+  FreeBuffGitHubAutoLoginResult,
 } from '@/types';
-import { accountLoginsApi, accountsApi } from '@/services/api';
+import { accountLoginsApi, accountsApi, freebuffApi } from '@/services/api';
 
 interface AccountsState {
   list: Account[];
@@ -30,6 +32,9 @@ interface AccountsState {
     sessionId: string,
     input: AccountLoginCompleteInput
   ) => Promise<AccountLoginPollResult>;
+  githubAutoLogin: (
+    input: FreeBuffGitHubAutoLoginInput
+  ) => Promise<FreeBuffGitHubAutoLoginResult>;
   batchUpdate: (input: BatchAccountInput) => Promise<BatchAccountResult>;
   update: (id: string, input: Partial<AccountInput>) => Promise<Account>;
   remove: (id: string) => Promise<void>;
@@ -80,6 +85,18 @@ export const useAccountsStore = create<AccountsState>((set, get) => ({
     const result = await accountLoginsApi.complete(channelId, sessionId, input);
     if (result.account) {
       set({ list: upsertAccount(get().list, result.account) });
+    }
+    return result;
+  },
+
+  githubAutoLogin: async (input) => {
+    const result = await freebuffApi.githubAutoLogin(input);
+    if (result.accounts.length > 0) {
+      const next = result.accounts.reduce<Account[]>(
+        (list, account) => upsertAccount(list, account),
+        get().list
+      );
+      set({ list: next });
     }
     return result;
   },
