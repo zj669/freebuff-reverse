@@ -32,7 +32,7 @@ func anthropicToOpenAI(body map[string]any, model string) map[string]any {
 	if system, ok := body["system"]; ok {
 		messages = append(messages, map[string]any{
 			"role":    "system",
-			"content": anthropicSystemToText(system),
+			"content": anthropicSystemToOpenAIContent(system),
 		})
 	}
 	if rawMessages, ok := body["messages"].([]any); ok {
@@ -47,7 +47,7 @@ func anthropicToOpenAI(body map[string]any, model string) map[string]any {
 				for _, tr := range toolResults {
 					messages = append(messages, tr)
 				}
-				if stringValue(openaiMsg["content"]) != "" {
+				if messageHasContent(openaiMsg) {
 					messages = append(messages, openaiMsg)
 				}
 				continue
@@ -66,6 +66,18 @@ func anthropicToOpenAI(body map[string]any, model string) map[string]any {
 	}
 	if v, ok := body["temperature"]; ok {
 		out["temperature"] = v
+	}
+	copyIfPresent(out, body, "top_p", "top_k", "metadata", "service_tier", "reasoning_effort")
+	if stop, ok := anthropicStopSequencesToOpenAI(body["stop_sequences"]); ok {
+		out["stop"] = stop
+	}
+	if thinking, ok := body["thinking"]; ok {
+		out["thinking"] = thinking
+		if _, exists := out["reasoning_effort"]; !exists {
+			if effort := reasoningEffortFromThinking(thinking); effort != "" {
+				out["reasoning_effort"] = effort
+			}
+		}
 	}
 	if tools, ok := body["tools"].([]any); ok && len(tools) > 0 {
 		openaiTools := make([]any, 0, len(tools))
@@ -89,6 +101,12 @@ func anthropicToOpenAI(body map[string]any, model string) map[string]any {
 		if len(openaiTools) > 0 {
 			out["tools"] = openaiTools
 		}
+	}
+	if toolChoice, ok := anthropicToolChoiceToOpenAI(body["tool_choice"]); ok {
+		out["tool_choice"] = toolChoice
+	}
+	if toolChoice, ok := body["tool_choice"].(map[string]any); ok && boolValue(toolChoice["disable_parallel_tool_use"]) {
+		out["parallel_tool_calls"] = false
 	}
 	return out
 }
@@ -159,6 +177,8 @@ func anthropicMessageToOpenAI(msg map[string]any) map[string]any {
 		return out
 	case "user":
 		textParts := make([]string, 0)
+		contentParts := make([]any, 0)
+		preserveStructuredContent := false
 		toolResults := make([]map[string]any, 0)
 		for _, raw := range blocks {
 			block, ok := raw.(map[string]any)
@@ -169,6 +189,9 @@ func anthropicMessageToOpenAI(msg map[string]any) map[string]any {
 			case "text":
 				if text := stringValue(block["text"]); text != "" {
 					textParts = append(textParts, text)
+					part, structured := anthropicTextBlockToOpenAI(block)
+					contentParts = append(contentParts, part)
+					preserveStructuredContent = preserveStructuredContent || structured
 				}
 			case "tool_result":
 				content := block["content"]
@@ -185,9 +208,13 @@ func anthropicMessageToOpenAI(msg map[string]any) map[string]any {
 				textParts = append(textParts, valueToString(block))
 			}
 		}
+		content := any(strings.Join(textParts, "\n"))
+		if preserveStructuredContent && len(contentParts) > 0 {
+			content = contentParts
+		}
 		out := map[string]any{
 			"role":    role,
-			"content": strings.Join(textParts, "\n"),
+			"content": content,
 		}
 		if len(toolResults) > 0 {
 			out["_tool_results"] = toolResults
@@ -195,6 +222,156 @@ func anthropicMessageToOpenAI(msg map[string]any) map[string]any {
 		return out
 	default:
 		return map[string]any{"role": role, "content": anthropicBlocksToText(blocks)}
+	}
+}
+
+func messageHasContent(msg map[string]any) bool {
+	switch content := msg["content"].(type) {
+	case string:
+		return content != ""
+	case []any:
+		return len(content) > 0
+	default:
+		return content != nil
+	}
+}
+
+func anthropicTextBlockToOpenAI(block map[string]any) (map[string]any, bool) {
+	out := map[string]any{
+		"type": "text",
+		"text": stringValue(block["text"]),
+	}
+	structured := false
+	if cacheControl, ok := block["cache_control"]; ok {
+		out["cache_control"] = cacheControl
+		structured = true
+	}
+	return out, structured
+}
+
+func anthropicSystemToOpenAIContent(system any) any {
+	switch v := system.(type) {
+	case string:
+		return v
+	case []any:
+		textParts := make([]string, 0, len(v))
+		contentParts := make([]any, 0, len(v))
+		preserveStructuredContent := false
+		for _, raw := range v {
+			block, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			if stringValue(block["type"]) != "text" {
+				textParts = append(textParts, valueToString(block))
+				continue
+			}
+			text := stringValue(block["text"])
+			if text == "" {
+				continue
+			}
+			textParts = append(textParts, text)
+			part, structured := anthropicTextBlockToOpenAI(block)
+			contentParts = append(contentParts, part)
+			preserveStructuredContent = preserveStructuredContent || structured
+		}
+		if preserveStructuredContent && len(contentParts) > 0 {
+			return contentParts
+		}
+		return strings.Join(textParts, "\n")
+	default:
+		return valueToString(system)
+	}
+}
+
+func copyIfPresent(dst, src map[string]any, keys ...string) {
+	for _, key := range keys {
+		if value, ok := src[key]; ok {
+			dst[key] = value
+		}
+	}
+}
+
+func anthropicStopSequencesToOpenAI(value any) (any, bool) {
+	switch typed := value.(type) {
+	case string:
+		return typed, typed != ""
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, raw := range typed {
+			if stop := stringValue(raw); stop != "" {
+				out = append(out, stop)
+			}
+		}
+		if len(out) == 0 {
+			return nil, false
+		}
+		return out, true
+	case []string:
+		out := make([]string, 0, len(typed))
+		for _, stop := range typed {
+			if stop != "" {
+				out = append(out, stop)
+			}
+		}
+		if len(out) == 0 {
+			return nil, false
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
+func anthropicToolChoiceToOpenAI(value any) (any, bool) {
+	switch typed := value.(type) {
+	case string:
+		if typed == "" {
+			return nil, false
+		}
+		return typed, true
+	case map[string]any:
+		switch stringValue(typed["type"]) {
+		case "auto":
+			return "auto", true
+		case "any":
+			return "required", true
+		case "none":
+			return "none", true
+		case "tool":
+			name := stringValue(typed["name"])
+			if name == "" {
+				return nil, false
+			}
+			return map[string]any{
+				"type": "function",
+				"function": map[string]any{
+					"name": name,
+				},
+			}, true
+		default:
+			return nil, false
+		}
+	default:
+		return nil, false
+	}
+}
+
+func reasoningEffortFromThinking(value any) string {
+	thinking, ok := value.(map[string]any)
+	if !ok || stringValue(thinking["type"]) != "enabled" {
+		return ""
+	}
+	budget := intValue(thinking["budget_tokens"])
+	switch {
+	case budget <= 0:
+		return "medium"
+	case budget < 4096:
+		return "low"
+	case budget < 12000:
+		return "medium"
+	default:
+		return "high"
 	}
 }
 
@@ -270,6 +447,9 @@ type anthropicStreamState struct {
 	textClosed      bool
 	toolCalls       map[int]*toolCallState
 	finalStopReason string
+	usage           map[string]any
+	upstreamDone    bool
+	finishSeen      bool
 }
 
 type toolCallState struct {
@@ -323,6 +503,9 @@ func translateOpenAIStreamToAnthropic(ctx context.Context, rawRequest []byte, up
 			return err
 		}
 	}
+	if !state.terminalSeen() {
+		return fmt.Errorf("freebuff: upstream stream ended before terminal event")
+	}
 	if err := state.closeAll(downstream); err != nil {
 		return err
 	}
@@ -332,7 +515,7 @@ func translateOpenAIStreamToAnthropic(ctx context.Context, rawRequest []byte, up
 			"stop_reason":   state.finalStopReason,
 			"stop_sequence": nil,
 		},
-		"usage": map[string]any{"output_tokens": 0},
+		"usage": state.messageDeltaUsage(),
 	}); err != nil {
 		return err
 	}
@@ -345,7 +528,11 @@ func handleOpenAISSELine(downstream channels.StreamWriter, line string, state *a
 		return nil
 	}
 	data := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
-	if data == "" || data == "[DONE]" {
+	if data == "" {
+		return nil
+	}
+	if data == "[DONE]" {
+		state.upstreamDone = true
 		return nil
 	}
 	var parsed map[string]any
@@ -358,6 +545,10 @@ func handleOpenAISSELine(downstream channels.StreamWriter, line string, state *a
 	delta, _ := choice["delta"].(map[string]any)
 	if finishReason := stringValue(choice["finish_reason"]); finishReason != "" {
 		state.setStopReason(finishReason)
+		state.finishSeen = true
+	}
+	if usage, ok := parsed["usage"].(map[string]any); ok && len(usage) > 0 {
+		state.usage = openAIUsageToAnthropic(usage)
 	}
 	if delta == nil {
 		return nil
@@ -560,6 +751,17 @@ func (s *anthropicStreamState) setStopReason(reason string) {
 	}
 }
 
+func (s *anthropicStreamState) terminalSeen() bool {
+	return s.upstreamDone || s.finishSeen
+}
+
+func (s *anthropicStreamState) messageDeltaUsage() map[string]any {
+	if len(s.usage) == 0 {
+		return map[string]any{"output_tokens": 0}
+	}
+	return s.usage
+}
+
 func (tc *toolCallState) ensureStarted(downstream channels.StreamWriter) error {
 	if tc.nameStarted {
 		return nil
@@ -623,6 +825,40 @@ func copyStream(ctx context.Context, r io.Reader, w channels.StreamWriter) error
 			return readErr
 		}
 	}
+}
+
+func openAIUsageToAnthropic(usage map[string]any) map[string]any {
+	out := make(map[string]any)
+	promptTokens, hasPromptTokens := intValueOK(usage["prompt_tokens"])
+	completionTokens, hasCompletionTokens := intValueOK(usage["completion_tokens"])
+
+	cacheReadTokens, hasCacheReadTokens := intValueOK(usage["prompt_cache_hit_tokens"])
+	if !hasCacheReadTokens {
+		if details, ok := usage["prompt_tokens_details"].(map[string]any); ok {
+			cacheReadTokens, hasCacheReadTokens = intValueOK(details["cached_tokens"])
+		}
+	}
+
+	if hasPromptTokens {
+		inputTokens := promptTokens
+		if hasCacheReadTokens && cacheReadTokens > 0 && promptTokens >= cacheReadTokens {
+			inputTokens = promptTokens - cacheReadTokens
+		}
+		out["input_tokens"] = inputTokens
+	}
+	if hasCacheReadTokens && cacheReadTokens > 0 {
+		out["cache_read_input_tokens"] = cacheReadTokens
+	}
+	if cacheCreationTokens, ok := intValueOK(usage["cache_creation_input_tokens"]); ok && cacheCreationTokens > 0 {
+		out["cache_creation_input_tokens"] = cacheCreationTokens
+	}
+	if hasCompletionTokens {
+		out["output_tokens"] = completionTokens
+	}
+	if len(out) == 0 {
+		out["output_tokens"] = 0
+	}
+	return out
 }
 
 func firstChoice(m map[string]any) map[string]any {
@@ -736,25 +972,6 @@ func sanitizeSchema(schema any) any {
 	}
 }
 
-func anthropicSystemToText(system any) string {
-	switch v := system.(type) {
-	case string:
-		return v
-	case []any:
-		parts := make([]string, 0, len(v))
-		for _, raw := range v {
-			block, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			parts = append(parts, stringValue(block["text"]))
-		}
-		return strings.Join(parts, "\n")
-	default:
-		return valueToString(system)
-	}
-}
-
 func anthropicBlocksToText(blocks []any) string {
 	parts := make([]string, 0, len(blocks))
 	for _, raw := range blocks {
@@ -809,6 +1026,36 @@ func numberValue(v any) float64 {
 		return float64(typed)
 	default:
 		return 0
+	}
+}
+
+func intValue(v any) int64 {
+	n, _ := intValueOK(v)
+	return n
+}
+
+func intValueOK(v any) (int64, bool) {
+	switch typed := v.(type) {
+	case json.Number:
+		n, err := typed.Int64()
+		if err == nil {
+			return n, true
+		}
+		f, err := typed.Float64()
+		if err != nil {
+			return 0, false
+		}
+		return int64(f), true
+	case float64:
+		return int64(typed), true
+	case int:
+		return int64(typed), true
+	case int64:
+		return typed, true
+	case int32:
+		return int64(typed), true
+	default:
+		return 0, false
 	}
 }
 

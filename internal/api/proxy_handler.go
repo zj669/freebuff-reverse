@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 
@@ -119,7 +120,9 @@ func (h *ProxyHandler) handleStream(w http.ResponseWriter, r *http.Request, in *
 	w.Header().Set("X-Reverse-Class", execution.Class.String())
 	w.WriteHeader(execution.Status)
 	flusher.Flush()
-	_, _ = execution.Pump(responseStreamSink{w: w, f: flusher})
+	if _, err := execution.Pump(responseStreamSink{w: w, f: flusher}); err != nil {
+		log.Printf("http stream pump %s %s channel=%s status=%d class=%s: %v", r.Method, r.URL.Path, channelID, execution.Status, execution.Class.String(), err)
+	}
 }
 
 type responseStreamSink struct {

@@ -117,6 +117,78 @@ func TestAnthropicToOpenAIPreservesThinkingAsReasoningContent(t *testing.T) {
 	}
 }
 
+func TestAnthropicToOpenAIPreservesOptionsAndContextBlocks(t *testing.T) {
+	body := decodeJSONMap(t, `{
+		"model": "deepseek/deepseek-v4-pro",
+		"stream": true,
+		"max_tokens": 2048,
+		"top_p": 0.7,
+		"top_k": 40,
+		"metadata": {"user_id": "u-1"},
+		"stop_sequences": ["</done>"],
+		"thinking": {"type": "enabled", "budget_tokens": 4096},
+		"system": [
+			{"type": "text", "text": "system context", "cache_control": {"type": "ephemeral"}}
+		],
+		"messages": [
+			{
+				"role": "user",
+				"content": [
+					{"type": "text", "text": "cached context", "cache_control": {"type": "ephemeral"}},
+					{"type": "text", "text": "question"}
+				]
+			}
+		],
+		"tools": [
+			{"name": "search", "description": "search", "input_schema": {"type": "object"}}
+		],
+		"tool_choice": {"type": "tool", "name": "search", "disable_parallel_tool_use": true}
+	}`)
+
+	out := anthropicToOpenAI(body, "deepseek/deepseek-v4-pro")
+	if out["top_p"].(json.Number).String() != "0.7" || out["top_k"].(json.Number).String() != "40" {
+		t.Fatalf("sampling params not preserved: %+v", out)
+	}
+	if out["reasoning_effort"] != "medium" {
+		t.Fatalf("reasoning_effort = %+v", out["reasoning_effort"])
+	}
+	if _, ok := out["thinking"].(map[string]any); !ok {
+		t.Fatalf("thinking not preserved: %+v", out["thinking"])
+	}
+	stops := out["stop"].([]string)
+	if len(stops) != 1 || stops[0] != "</done>" {
+		t.Fatalf("stop = %+v", stops)
+	}
+	if out["parallel_tool_calls"] != false {
+		t.Fatalf("parallel_tool_calls = %+v", out["parallel_tool_calls"])
+	}
+	toolChoice := out["tool_choice"].(map[string]any)
+	fn := toolChoice["function"].(map[string]any)
+	if toolChoice["type"] != "function" || fn["name"] != "search" {
+		t.Fatalf("tool_choice = %+v", toolChoice)
+	}
+
+	messages := out["messages"].([]any)
+	system := messages[0].(map[string]any)
+	systemContent := system["content"].([]any)
+	systemBlock := systemContent[0].(map[string]any)
+	if systemBlock["text"] != "system context" {
+		t.Fatalf("system content = %+v", systemContent)
+	}
+	if _, ok := systemBlock["cache_control"].(map[string]any); !ok {
+		t.Fatalf("system cache_control missing: %+v", systemBlock)
+	}
+	user := messages[1].(map[string]any)
+	userContent := user["content"].([]any)
+	userBlock := userContent[0].(map[string]any)
+	if userBlock["text"] != "cached context" {
+		t.Fatalf("user content = %+v", userContent)
+	}
+	if _, ok := userBlock["cache_control"].(map[string]any); !ok {
+		t.Fatalf("user cache_control missing: %+v", userBlock)
+	}
+}
+
 func TestAnthropicStreamRewriterConvertsReasoningContent(t *testing.T) {
 	requestBody := []byte(`{"model":"deepseek/deepseek-v4-flash","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 	upstream := strings.NewReader(strings.Join([]string{
@@ -157,6 +229,77 @@ func TestAnthropicStreamRewriterConvertsReasoningContent(t *testing.T) {
 	}
 }
 
+func TestAnthropicStreamRewriterMapsUsage(t *testing.T) {
+	requestBody := []byte(`{"model":"deepseek/deepseek-v4-flash","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	upstream := strings.NewReader(strings.Join([]string{
+		`data: {"choices":[{"delta":{"content":"answer"},"finish_reason":null}],"usage":null}`,
+		``,
+		`data: {"choices":[{"delta":{"content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":30}}}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n"))
+	sink := &testStreamSink{}
+
+	if err := translateOpenAIStreamToAnthropic(context.Background(), requestBody, upstream, sink); err != nil {
+		t.Fatalf("translate stream: %v", err)
+	}
+	got := sink.String()
+	required := []string{
+		`"input_tokens":70`,
+		`"cache_read_input_tokens":30`,
+		`"output_tokens":20`,
+	}
+	for _, want := range required {
+		if !strings.Contains(got, want) {
+			t.Fatalf("stream output missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestAnthropicStreamRewriterRejectsEarlyEOFWithoutTerminalEvent(t *testing.T) {
+	requestBody := []byte(`{"model":"deepseek/deepseek-v4-flash","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	upstream := strings.NewReader(strings.Join([]string{
+		`data: {"choices":[{"delta":{"content":"partial answer"}}]}`,
+		``,
+	}, "\n"))
+	sink := &testStreamSink{}
+
+	err := translateOpenAIStreamToAnthropic(context.Background(), requestBody, upstream, sink)
+	if err == nil {
+		t.Fatal("expected terminal event error")
+	}
+	if !strings.Contains(err.Error(), "upstream stream ended before terminal event") {
+		t.Fatalf("error = %v", err)
+	}
+	got := sink.String()
+	if strings.Contains(got, "event: message_stop") {
+		t.Fatalf("early EOF emitted message_stop:\n%s", got)
+	}
+	if !strings.Contains(got, `"partial answer"`) {
+		t.Fatalf("partial body was not forwarded before error:\n%s", got)
+	}
+}
+
+func TestAnthropicStreamRewriterAcceptsDoneWithoutFinishReason(t *testing.T) {
+	requestBody := []byte(`{"model":"deepseek/deepseek-v4-flash","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	upstream := strings.NewReader(strings.Join([]string{
+		`data: {"choices":[{"delta":{"content":"answer"}}]}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n"))
+	sink := &testStreamSink{}
+
+	if err := translateOpenAIStreamToAnthropic(context.Background(), requestBody, upstream, sink); err != nil {
+		t.Fatalf("translate stream: %v", err)
+	}
+	got := sink.String()
+	if !strings.Contains(got, "event: message_stop") {
+		t.Fatalf("stream output missing message_stop:\n%s", got)
+	}
+}
+
 func TestAnthropicStreamRewriterConvertsToolCalls(t *testing.T) {
 	requestBody := []byte(`{"model":"minimax-m2.7","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 	upstream := strings.NewReader(strings.Join([]string{
@@ -191,6 +334,22 @@ func TestAnthropicStreamRewriterConvertsToolCalls(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("stream output missing %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestAddCodebuffStopPreservesExistingStops(t *testing.T) {
+	body := map[string]any{"stop": []string{"</done>"}}
+	addCodebuffStop(body)
+	stops := body["stop"].([]string)
+	if len(stops) != 2 || stops[0] != "</done>" || stops[1] != "\"cb_easp\"" {
+		t.Fatalf("stops = %+v", stops)
+	}
+
+	body = map[string]any{"stop": "</done>"}
+	addCodebuffStop(body)
+	stops = body["stop"].([]string)
+	if len(stops) != 2 || stops[0] != "</done>" || stops[1] != "\"cb_easp\"" {
+		t.Fatalf("string stop merged as %+v", stops)
 	}
 }
 
