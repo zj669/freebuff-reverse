@@ -1,0 +1,9 @@
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Full-stack account binding flows from settings/import UI through admin API, SQLite, session selection, and FreeBuff transport."}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Reuse existing TransportProfile, account metadata, admin store/service patterns, and FreeBuff adapter boundaries before adding new code."}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Proxy pool introduces a persistent SQLite table and repository access pattern."}
+{"file": ".trellis/spec/backend/freebuffreverse-contracts.md", "reason": "Authoritative FreeBuff admin API, account binding, proxy redaction, and transport behavior contracts."}
+{"file": ".trellis/spec/backend/provider-integration-boundaries.md", "reason": "Bound proxies must remain adapter/provider-owned transport behavior, not generic API logic."}
+{"file": ".trellis/spec/backend/aether-style-runtime-architecture.md", "reason": "Resolved proxy transport is part of the per-account/session runtime snapshot."}
+{"file": ".trellis/spec/frontend/state-and-api.md", "reason": "Frontend proxy pool calls must use service objects and stores; pages consume typed binding fields."}
+{"file": ".trellis/spec/frontend/freebuffreverse-operations-console.md", "reason": "Proxy pool belongs in Settings and account binding belongs in Account Pools without reintroducing generic channel UI."}
+{"file": ".trellis/spec/frontend/component-conventions.md", "reason": "Account import/edit and Settings proxy pool controls must follow existing React component conventions."}

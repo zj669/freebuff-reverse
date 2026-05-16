@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/backend/freebuffreverse-contracts.md", "reason": "Verify proxy pool endpoints, account binding summaries, redaction, disabled/missing behavior, and upstream transport application."}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Verify new SQLite schema/repository behavior follows migration and query conventions."}
+{"file": ".trellis/spec/backend/provider-integration-boundaries.md", "reason": "Verify FreeBuff adapter owns provider proxy behavior and generic layers receive typed errors only."}
+{"file": ".trellis/spec/backend/aether-style-runtime-architecture.md", "reason": "Verify session/runtime proxy profile is resolved once and reused without leaking mutable request state."}
+{"file": ".trellis/spec/frontend/state-and-api.md", "reason": "Verify proxy pool API calls flow through service/store layers and typed account binding fields."}
+{"file": ".trellis/spec/frontend/freebuffreverse-operations-console.md", "reason": "Verify Settings proxy-pool UI and Account Pools binding UI match FreeBuffReverse product conventions."}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Verify strict TypeScript/lint/build quality for the frontend changes."}
