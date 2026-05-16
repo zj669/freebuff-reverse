@@ -217,3 +217,36 @@ Implemented 9/10 anti-detection measures: HTTP headers (Connection/Host), device
 ### Next Steps
 
 - None - task complete
+
+
+## Session 6: FreeBuff phase timing observability
+
+**Date**: 2026-05-16
+**Task**: FreeBuff phase timing observability
+**Branch**: `main`
+
+### Summary
+
+Split the FreeBuff latency optimization roadmap into parent/child Trellis tasks and implemented phase 1: request phase timing storage, admin usage event exposure, orchestration timing trace, FreeBuff ADS/run setup timing, and first-content stream timing.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `3486e54` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
