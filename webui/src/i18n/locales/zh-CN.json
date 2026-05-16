@@ -43,14 +43,25 @@
   },
   "channels": {
     "title": "渠道",
-    "hint": "渠道由后端代码注册，此处只读",
+    "hint": "渠道由后端代码注册，此处展示账号池规模、活跃会话和累计调用。",
     "emptyHint": "尚未注册任何 channel adapter",
+    "accountsTotal": "共 {{count}} 个",
+    "kpi": {
+      "accounts": "账号池规模",
+      "activeAccounts": "{{count}} 个启用",
+      "sessions": "活跃会话",
+      "channelCount": "{{count}} 个渠道",
+      "requests": "累计调用",
+      "tokens": "累计 Tokens",
+      "allTime": "全部时间"
+    },
     "col": {
       "id": "ID",
       "inboundPath": "入站路径",
       "sessionTtl": "会话 TTL",
-      "maxPerAccount": "账号上限",
-      "maxConcurrent": "并发上限",
+      "accounts": "账号",
+      "requestCount": "调用数",
+      "totalTokens": "Tokens",
       "hasAuthFlow": "Auth Flow",
       "activeSessions": "活跃会话"
     }
@@ -58,7 +69,7 @@
   "accounts": {
     "title": "账号",
     "subtitle": "统一查看账号状态、运行会话、额度消耗和失败冷却，支持表格与卡片视图。",
-    "create": "新建账号",
+    "create": "加入账号",
     "filter": {
       "channel": "按渠道过滤",
       "search": "搜索账号",
@@ -112,6 +123,38 @@
       "title": "删除账号",
       "message": "确认删除该账号？此操作无法撤销。"
     },
+    "batch": {
+      "selected": "已选 {{count}} 个账号",
+      "hint": "新账号只负责加入号池，调度和额度在这里批量修改。",
+      "selectVisible": "选择当前列表账号",
+      "selectAccount": "选择 {{name}}",
+      "field": {
+        "action": "批量操作",
+        "priority": "优先级",
+        "rpm": "RPM 上限",
+        "quotaTotal": "配额上限",
+        "quotaPeriod": "配额周期"
+      },
+      "action": {
+        "enable": "启用",
+        "disable": "停用",
+        "priority": "设置优先级",
+        "rpm": "设置 RPM",
+        "quota": "设置配额",
+        "clearQuota": "清除配额",
+        "resetQuota": "重置已用配额"
+      },
+      "apply": "应用",
+      "clear": "清空选择",
+      "notify": {
+        "updated": "已更新 {{count}} 个账号",
+        "updateError": "批量更新失败"
+      },
+      "error": {
+        "selectAccounts": "请先选择账号",
+        "invalidValue": "批量操作参数无效"
+      }
+    },
     "notify": {
       "created": "账号已创建",
       "updated": "账号已更新",
@@ -121,11 +164,12 @@
     },
     "form": {
       "title": {
-        "create": "新建账号",
+        "create": "加入账号",
         "edit": "编辑账号"
       },
       "action": {
-        "import": "导入"
+        "add": "加入号池",
+        "import": "导入到号池"
       },
       "field": {
         "channel": "渠道",

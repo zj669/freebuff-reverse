@@ -156,7 +156,7 @@ export const channelsApi = {
 ```ts
 // webui/src/services/api/accounts.ts
 import { apiClient } from './client';
-import type { Account, AccountInput } from '@/types';
+import type { Account, AccountInput, BatchAccountInput, BatchAccountResult } from '@/types';
 
 export const accountsApi = {
   list: (channelId?: string) =>
@@ -164,6 +164,8 @@ export const accountsApi = {
       channelId ? `/api/admin/accounts?channel=${encodeURIComponent(channelId)}` : '/api/admin/accounts',
     ),
   create: (input: AccountInput) => apiClient.post<Account>('/api/admin/accounts', input),
+  batchUpdate: (input: BatchAccountInput) =>
+    apiClient.post<BatchAccountResult>('/api/admin/accounts/batch', input),
   update: (id: string, input: Partial<AccountInput>) =>
     apiClient.put<Account>(`/api/admin/accounts/${encodeURIComponent(id)}`, input),
   delete: (id: string) => apiClient.delete<void>(`/api/admin/accounts/${encodeURIComponent(id)}`),
@@ -251,6 +253,7 @@ When a channel supports more than one account setup method, follow the Aether-st
 - Long-lived UI state such as polling timers stays in the feature component or a feature-specific store action, not in service modules.
 - Provider-specific details such as FreeBuff GitHub fingerprint fields must not be hardcoded into page-level components.
 - Credential import methods are still generic UI: if method metadata declares `kind='credential'` plus `credential_input_mode='import'`, create mode renders only file/text import controls and one credential JSON/token textarea. The page must not ask for account name, raw metadata JSON, priority, RPM, active toggle, or quota in that onboarding surface; the provider importer/backend derives name and non-secret metadata.
+- Account create mode is onboarding only. It may collect channel/auth method, credential text/file, and a display name only for non-import credential fallback. It must not collect priority, RPM, quota, active state, or raw metadata JSON. Bulk scheduling and quota changes belong to the account-pool batch panel backed by `POST /api/admin/accounts/batch`.
 
 Recommended service shape:
 
@@ -272,13 +275,6 @@ export interface AccountAuthMethod {
 
 export interface AccountLoginStartInput {
   method_id: string;
-  name?: string;
-  priority?: number;
-  rpm_limit?: number;
-  quota_total?: number;
-  quota_period?: string | null;
-  is_active?: boolean;
-  metadata?: Record<string, unknown> | null;
 }
 
 export interface AccountLoginCompleteInput {
@@ -305,7 +301,7 @@ export const channelAccountLoginsApi = {
 
 The UI must not parse provider callback params such as `code` or `state`; it only captures the full pasted callback URL for manual callback methods and sends it to the service layer. The UI must not receive or render provider auth tokens from external login polling or completion responses. Successful polling/completion should return the created account and non-secret identity metadata.
 
-External login forms must not ask for raw account metadata JSON, and should not ask for account names when the provider can return an identity. For those flows, omit `name` from `AccountLoginStartInput`; the backend should derive the final account name from provider identity fields, preferring user display name, then email, then provider user ID.
+External login forms must not ask for raw account metadata JSON, scheduling fields, quotas, active state, or account names when the provider can return an identity. For those flows, `AccountLoginStartInput` carries only `method_id`; the backend should derive the final account name from provider identity fields, preferring user display name, then email, then provider user ID.
 
 The single index barrel re-exports everything:
 
@@ -332,7 +328,7 @@ One store per coherent state slice. Stores own:
 ```ts
 // webui/src/stores/useAccountsStore.ts
 import { create } from 'zustand';
-import type { Account, AccountInput } from '@/types';
+import type { Account, AccountInput, BatchAccountInput, BatchAccountResult } from '@/types';
 import { accountsApi } from '@/services/api';
 
 interface AccountsState {
@@ -342,6 +338,7 @@ interface AccountsState {
 
   fetch: (channelId?: string) => Promise<void>;
   create: (input: AccountInput) => Promise<Account>;
+  batchUpdate: (input: BatchAccountInput) => Promise<BatchAccountResult>;
   update: (id: string, input: Partial<AccountInput>) => Promise<Account>;
   remove: (id: string) => Promise<void>;
 }
@@ -367,6 +364,8 @@ export const useAccountsStore = create<AccountsState>((set, get) => ({
     set({ list: [...get().list, created] });
     return created;
   },
+
+  batchUpdate: (input) => accountsApi.batchUpdate(input),
 
   update: async (id, input) => {
     const updated = await accountsApi.update(id, input);

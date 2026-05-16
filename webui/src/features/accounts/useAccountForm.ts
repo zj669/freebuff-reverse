@@ -23,11 +23,6 @@ export type MetadataParseResult =
   | { ok: true; value: Record<string, unknown> | null }
   | { ok: false; error: string };
 
-interface LoginStartInputOptions {
-  includeName?: boolean;
-  includeMetadata?: boolean;
-}
-
 function makeInitial(editing?: Account): FormValues {
   if (!editing) {
     return {
@@ -90,7 +85,7 @@ export interface UseAccountFormResult {
   reset: (editing?: Account) => void;
   parsedMetadata: MetadataParseResult;
   toCreateInput: () => AccountInput;
-  toLoginStartInput: (methodId: string, options?: LoginStartInputOptions) => AccountLoginStartInput;
+  toLoginStartInput: (methodId: string) => AccountLoginStartInput;
   toUpdateInput: () => Partial<AccountInput>;
 }
 
@@ -108,42 +103,20 @@ export function useAccountForm(editing?: Account): UseAccountFormResult {
   const parsedMetadata = useMemo(() => parseMetadata(values.metadata), [values.metadata]);
 
   const toCreateInput = useCallback((): AccountInput => {
-    const priorityNum = Number(values.priority);
-    const rpmNum = Number(values.rpm_limit);
-    return {
+    const input: AccountInput = {
       channel_id: values.channel_id.trim(),
-      name: values.name.trim(),
       credential: values.credential,
-      priority: Number.isFinite(priorityNum) ? priorityNum : 0,
-      rpm_limit: Number.isFinite(rpmNum) ? rpmNum : 0,
-      ...quotaInput(values),
-      is_active: values.is_active,
-      metadata: parsedMetadata.ok ? parsedMetadata.value : null,
     };
-  }, [values, parsedMetadata]);
+    const name = values.name.trim();
+    if (name !== '') {
+      input.name = name;
+    }
+    return input;
+  }, [values.channel_id, values.credential, values.name]);
 
   const toLoginStartInput = useCallback(
-    (methodId: string, options: LoginStartInputOptions = {}): AccountLoginStartInput => {
-      const priorityNum = Number(values.priority);
-      const rpmNum = Number(values.rpm_limit);
-      const includeName = options.includeName ?? true;
-      const includeMetadata = options.includeMetadata ?? true;
-      const input: AccountLoginStartInput = {
-        method_id: methodId,
-        priority: Number.isFinite(priorityNum) ? priorityNum : 0,
-        rpm_limit: Number.isFinite(rpmNum) ? rpmNum : 0,
-        ...quotaInput(values),
-        is_active: values.is_active,
-      };
-      if (includeName) {
-        input.name = values.name.trim();
-      }
-      if (includeMetadata) {
-        input.metadata = parsedMetadata.ok ? parsedMetadata.value : null;
-      }
-      return input;
-    },
-    [values, parsedMetadata]
+    (methodId: string): AccountLoginStartInput => ({ method_id: methodId }),
+    []
   );
 
   const toUpdateInput = useCallback((): Partial<AccountInput> => {

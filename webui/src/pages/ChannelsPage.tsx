@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -9,6 +9,17 @@ import { POLL_SLOW_MS } from '@/utils/constants';
 import { fmtDuration } from '@/utils/format';
 import type { Channel } from '@/types';
 import styles from './ChannelsPage.module.scss';
+
+function fmtNumber(value: number | null | undefined): string {
+  return Math.max(0, Number(value ?? 0)).toLocaleString('zh-CN');
+}
+
+function fmtCompact(value: number | null | undefined): string {
+  const n = Math.max(0, Number(value ?? 0));
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(n);
+}
 
 export function ChannelsPage() {
   const { t } = useTranslation();
@@ -30,6 +41,28 @@ export function ChannelsPage() {
     };
   }, [fetch, t]);
 
+  const stats = useMemo(
+    () =>
+      channels.reduce(
+        (acc, row) => {
+          acc.accounts += row.account_count;
+          acc.activeAccounts += row.active_account_count;
+          acc.sessions += row.active_sessions;
+          acc.requests += row.request_count;
+          acc.tokens += row.total_tokens;
+          return acc;
+        },
+        {
+          accounts: 0,
+          activeAccounts: 0,
+          sessions: 0,
+          requests: 0,
+          tokens: 0,
+        }
+      ),
+    [channels]
+  );
+
   const columns: TableColumn<Channel>[] = [
     {
       key: 'id',
@@ -42,19 +75,29 @@ export function ChannelsPage() {
       render: (row) => <span className="mono">{row.inbound_path}</span>,
     },
     {
-      key: 'session_ttl_secs',
-      header: t('channels.col.sessionTtl'),
-      render: (row) => fmtDuration(row.session_ttl_secs),
+      key: 'account_count',
+      header: t('channels.col.accounts'),
+      render: (row) => (
+        <span className={styles.stackMetric}>
+          <strong>{fmtNumber(row.active_account_count)}</strong>
+          <span>{t('channels.accountsTotal', { count: fmtNumber(row.account_count) })}</span>
+        </span>
+      ),
     },
     {
-      key: 'max_per_account',
-      header: t('channels.col.maxPerAccount'),
-      render: (row) => row.max_per_account,
+      key: 'active_sessions',
+      header: t('channels.col.activeSessions'),
+      render: (row) => fmtNumber(row.active_sessions),
     },
     {
-      key: 'max_concurrent_per_session',
-      header: t('channels.col.maxConcurrent'),
-      render: (row) => row.max_concurrent_per_session,
+      key: 'request_count',
+      header: t('channels.col.requestCount'),
+      render: (row) => fmtNumber(row.request_count),
+    },
+    {
+      key: 'total_tokens',
+      header: t('channels.col.totalTokens'),
+      render: (row) => <span className="mono">{fmtCompact(row.total_tokens)}</span>,
     },
     {
       key: 'has_auth_flow',
@@ -66,9 +109,9 @@ export function ChannelsPage() {
       ),
     },
     {
-      key: 'active_sessions',
-      header: t('channels.col.activeSessions'),
-      render: (row) => row.active_sessions,
+      key: 'session_ttl_secs',
+      header: t('channels.col.sessionTtl'),
+      render: (row) => fmtDuration(row.session_ttl_secs),
     },
   ];
 
@@ -92,6 +135,28 @@ export function ChannelsPage() {
           </Button>
         }
       >
+        <section className={styles.stats}>
+          <div className={styles.stat}>
+            <span>{t('channels.kpi.accounts')}</span>
+            <strong>{fmtNumber(stats.accounts)}</strong>
+            <em>{t('channels.kpi.activeAccounts', { count: fmtNumber(stats.activeAccounts) })}</em>
+          </div>
+          <div className={styles.stat}>
+            <span>{t('channels.kpi.sessions')}</span>
+            <strong>{fmtNumber(stats.sessions)}</strong>
+            <em>{t('channels.kpi.channelCount', { count: fmtNumber(channels.length) })}</em>
+          </div>
+          <div className={styles.stat}>
+            <span>{t('channels.kpi.requests')}</span>
+            <strong>{fmtNumber(stats.requests)}</strong>
+            <em>{t('channels.kpi.allTime')}</em>
+          </div>
+          <div className={styles.stat}>
+            <span>{t('channels.kpi.tokens')}</span>
+            <strong>{fmtCompact(stats.tokens)}</strong>
+            <em>{t('channels.kpi.allTime')}</em>
+          </div>
+        </section>
         <div className={styles.toolbar}>
           <span className={styles.hint}>{t('channels.hint')}</span>
         </div>

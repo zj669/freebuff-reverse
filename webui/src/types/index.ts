@@ -2,6 +2,9 @@ export type { ApiError } from './api';
 export type { Channel } from './channel';
 export type {
   Account,
+  BatchAccountInput,
+  BatchAccountPatch,
+  BatchAccountResult,
   AccountInput,
   AccountRuntime,
   ConfiguredQuotaPeriod,

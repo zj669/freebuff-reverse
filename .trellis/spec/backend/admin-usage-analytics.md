@@ -25,6 +25,8 @@ Backend API signatures:
 GET /api/admin/usage/summary?range=today|7d|14d|30d|all&channel=&account=&search=&limit=
 GET /api/admin/usage/accounts?range=today|7d|14d|30d|all&channel=&account=&search=&limit=
 GET /api/admin/usage/events?range=today|7d|14d|30d|all&channel=&account=&search=&limit=
+GET /api/admin/channels
+POST /api/admin/accounts/batch
 ```
 
 Repository signatures:
@@ -40,6 +42,7 @@ type UsageQuery struct {
 
 func (r *Repo) UsageSummary(q UsageQuery) (UsageSummary, error)
 func (r *Repo) AccountUsage(q UsageQuery) ([]AccountUsage, error)
+func (r *Repo) ChannelUsage(q UsageQuery) ([]ChannelUsage, error)
 func (r *Repo) UsageEvents(q UsageQuery) ([]Entry, error)
 ```
 
@@ -63,6 +66,12 @@ request_logs(
 - `accounts` response merges persisted account records and runtime snapshots with log rollups.
   Accounts with no matching logs may still be returned when their account fields match `search`.
 - `events` response enriches `account_name` from the account repository when available.
+- `ChannelUsage` groups by `channel_id` and returns request counts plus token totals; `/api/admin/channels`
+  combines it with account counts and active session counts. The admin channel list must not expose
+  scheduling internals such as per-account or per-session concurrency limits.
+- `POST /api/admin/accounts/batch` owns bulk pool-management updates for selected account IDs.
+  It supports active state, priority, RPM limit, quota total/period, clearing quota, and resetting
+  quota usage. Unknown account IDs return 404 instead of silently skipping.
 - `model` attribution is best-effort: prefer lease state key `model`, then any state string key
   ending in `_model`, then parse selection keys shaped like `prefix|model`.
 
@@ -78,6 +87,10 @@ request_logs(
 | `h.logs == nil` | return an empty summary or empty arrays, not `null` |
 | Missing account name for an event | keep `account_name` empty; do not fail the whole response |
 | Missing asset route in web UI | return 404; only non-asset SPA routes fall back to `index.html` |
+| Batch account update with no IDs | `400 {"error":"account_ids required"}` |
+| Batch account update with no patch fields | `400 {"error":"patch required"}` |
+| Batch quota total > 0 without period | `400 {"error":"quota_period required"}` |
+| Batch account ID not found | `404 {"error":"account not found"}` |
 
 ### 5. Good/Base/Bad Cases
 
@@ -94,6 +107,9 @@ request_logs(
 - Log repo round-trip test: metadata survives `Append` -> `Run` -> `List`.
 - Analytics test: summary, account rollup, top model, and event rows match known fixtures.
 - Admin handler test: account usage rows are enriched with account data and runtime state.
+- Admin handler test: channel list returns account count, active account count, request count, and
+  token count, and no longer returns channel scheduling limits.
+- Admin handler test: batch account updates validate quota period and mutate only selected accounts.
 - Search regression test: path/model/status search does not get filtered out by account-only
   matching after enrichment.
 - Router test: client routes serve `index.html`; missing asset paths return 404.

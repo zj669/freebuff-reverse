@@ -1,4 +1,4 @@
-import type { Account, ConfiguredQuotaPeriod } from './account';
+import type { Account } from './account';
 
 export type AccountAuthKind = 'credential' | 'external_link';
 export type AccountLoginCompletionMode = 'poll' | 'manual_callback';
@@ -21,13 +21,6 @@ export interface AccountAuthMethod {
 
 export interface AccountLoginStartInput {
   method_id: string;
-  name?: string;
-  priority?: number;
-  rpm_limit?: number;
-  quota_total?: number;
-  quota_period?: ConfiguredQuotaPeriod | null;
-  is_active?: boolean;
-  metadata?: Record<string, unknown> | null;
 }
 
 export interface AccountLoginStartResult {

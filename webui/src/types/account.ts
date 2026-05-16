@@ -29,7 +29,7 @@ export interface Account {
 
 export interface AccountInput {
   channel_id: string;
-  name: string;
+  name?: string;
   credential: string;
   priority?: number;
   rpm_limit?: number;
@@ -37,4 +37,22 @@ export interface AccountInput {
   quota_period?: ConfiguredQuotaPeriod | null;
   is_active?: boolean;
   metadata?: Record<string, unknown> | null;
+}
+
+export interface BatchAccountPatch {
+  priority?: number;
+  rpm_limit?: number;
+  quota_total?: number;
+  quota_period?: ConfiguredQuotaPeriod | null;
+  reset_quota_used?: boolean;
+  is_active?: boolean;
+}
+
+export interface BatchAccountInput {
+  account_ids: string[];
+  patch: BatchAccountPatch;
+}
+
+export interface BatchAccountResult {
+  affected: number;
 }

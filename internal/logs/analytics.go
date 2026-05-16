@@ -46,6 +46,15 @@ type AccountUsage struct {
 	TopModel      string  `json:"top_model"`
 }
 
+type ChannelUsage struct {
+	ChannelID     string `json:"channel_id"`
+	RequestCount  int64  `json:"request_count"`
+	TokensIn      int64  `json:"tokens_in"`
+	TokensOut     int64  `json:"tokens_out"`
+	TotalTokens   int64  `json:"total_tokens"`
+	LastRequestAt int64  `json:"last_request_at"`
+}
+
 const usageEntryColumns = `id, channel_id, account_id, session_id, method, path, stream, selection_key, model, status, response_class, latency_ms, tokens_in, tokens_out, error, created_at`
 
 func (r *Repo) UsageSummary(q UsageQuery) (UsageSummary, error) {
@@ -120,6 +129,41 @@ func (r *Repo) AccountUsage(q UsageQuery) ([]AccountUsage, error) {
 			return nil, err
 		}
 		item.TopModel = r.topModel(q, item.ChannelID, item.AccountID)
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repo) ChannelUsage(q UsageQuery) ([]ChannelUsage, error) {
+	where, args := usageWhere(q)
+	rows, err := r.db.Query(`SELECT
+		channel_id,
+		COUNT(*),
+		COALESCE(SUM(COALESCE(tokens_in, 0)), 0),
+		COALESCE(SUM(COALESCE(tokens_out, 0)), 0),
+		COALESCE(SUM(COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0)), 0),
+		COALESCE(MAX(created_at), 0)
+		FROM request_logs`+where+`
+		GROUP BY channel_id
+		ORDER BY channel_id ASC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []ChannelUsage{}
+	for rows.Next() {
+		var item ChannelUsage
+		if err := rows.Scan(
+			&item.ChannelID,
+			&item.RequestCount,
+			&item.TokensIn,
+			&item.TokensOut,
+			&item.TotalTokens,
+			&item.LastRequestAt,
+		); err != nil {
+			return nil, err
+		}
 		out = append(out, item)
 	}
 	return out, rows.Err()

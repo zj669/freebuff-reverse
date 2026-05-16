@@ -201,10 +201,10 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
     !editing &&
     selectedAuthMethod.kind === 'credential' &&
     selectedAuthMethod.credential_input_mode === 'import';
-  const showAdvancedFields = !!editing || (!externalMode && !credentialImportMode);
+  const showAdvancedFields = !!editing;
   const showCredential = !!editing || (!externalMode && !credentialImportMode);
-  const showName = showAdvancedFields;
-  const showMetadata = showAdvancedFields;
+  const showName = !!editing || (!externalMode && !credentialImportMode);
+  const showMetadata = !!editing;
 
   const channelOptions = (() => {
     const list = channels.map((c) => ({ value: c.id, label: c.id }));
@@ -223,15 +223,10 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
   ];
 
   const buildLoginInput = (): AccountLoginStartInput | null => {
-    const input = toLoginStartInput(selectedAuthMethod.id, {
-      includeName: false,
-      includeMetadata: false,
-    });
+    const input = toLoginStartInput(selectedAuthMethod.id);
     const validation = validateCreate(
       {
         channel_id: values.channel_id,
-        quota_total: input.quota_total,
-        quota_period: input.quota_period,
       },
       { requireCredential: false, requireName: false }
     );
@@ -248,7 +243,7 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
     if (submitting) return;
     if (externalMode) return;
 
-    if (!credentialImportMode && !parsedMetadata.ok) {
+    if (showMetadata && !parsedMetadata.ok) {
       setErrors({ metadata: parsedMetadata.error });
       return;
     }
@@ -296,7 +291,11 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
           </Button>
           {!externalMode && (
             <Button type="submit" form="account-form" variant="primary" loading={submitting}>
-              {credentialImportMode ? t('accounts.form.action.import') : t('common.save')}
+              {editing
+                ? t('common.save')
+                : credentialImportMode
+                  ? t('accounts.form.action.import')
+                  : t('accounts.form.action.add')}
             </Button>
           )}
         </>

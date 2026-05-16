@@ -10,10 +10,11 @@ import { AccountFormDialog } from '@/features/accounts';
 import { useAccountsStore, useChannelsStore, useNotificationsStore } from '@/stores';
 import { POLL_SLOW_MS } from '@/utils/constants';
 import { fmtShortId, fmtTime, periodEndUnix } from '@/utils/format';
-import type { Account } from '@/types';
+import type { Account, BatchAccountPatch, ConfiguredQuotaPeriod } from '@/types';
 import styles from './AccountsPage.module.scss';
 
 type ViewMode = 'table' | 'cards';
+type BatchAction = 'enable' | 'disable' | 'priority' | 'rpm' | 'quota' | 'clearQuota' | 'resetQuota';
 
 function fmtNumber(value: number | null | undefined): string {
   return Math.max(0, Number(value ?? 0)).toLocaleString('zh-CN');
@@ -64,6 +65,13 @@ export function AccountsPage() {
   const [viewMode, setViewMode] = useState<ViewMode>('table');
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Account | undefined>(undefined);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchAction, setBatchAction] = useState<BatchAction>('enable');
+  const [batchPriority, setBatchPriority] = useState('50');
+  const [batchRpm, setBatchRpm] = useState('0');
+  const [batchQuotaTotal, setBatchQuotaTotal] = useState('100000');
+  const [batchQuotaPeriod, setBatchQuotaPeriod] = useState<ConfiguredQuotaPeriod>('day');
+  const [batchSaving, setBatchSaving] = useState(false);
 
   useEffect(() => {
     fetchChannels().catch(() => {
@@ -88,6 +96,20 @@ export function AccountsPage() {
   const channelOptions = [
     { value: '', label: t('common.all') },
     ...channels.map((c) => ({ value: c.id, label: c.id })),
+  ];
+  const batchActionOptions = [
+    { value: 'enable', label: t('accounts.batch.action.enable') },
+    { value: 'disable', label: t('accounts.batch.action.disable') },
+    { value: 'priority', label: t('accounts.batch.action.priority') },
+    { value: 'rpm', label: t('accounts.batch.action.rpm') },
+    { value: 'quota', label: t('accounts.batch.action.quota') },
+    { value: 'clearQuota', label: t('accounts.batch.action.clearQuota') },
+    { value: 'resetQuota', label: t('accounts.batch.action.resetQuota') },
+  ];
+  const batchQuotaPeriodOptions = [
+    { value: 'day', label: t('accounts.form.period.day') },
+    { value: 'week', label: t('accounts.form.period.week') },
+    { value: 'month', label: t('accounts.form.period.month') },
   ];
 
   const filteredAccounts = useMemo(() => {
@@ -120,6 +142,18 @@ export function AccountsPage() {
     );
   }, [filteredAccounts]);
 
+  const visibleIdSet = useMemo(
+    () => new Set(filteredAccounts.map((row) => row.id)),
+    [filteredAccounts]
+  );
+  const visibleSelectedIds = useMemo(
+    () => selectedIds.filter((id) => visibleIdSet.has(id)),
+    [selectedIds, visibleIdSet]
+  );
+  const selectedIdSet = useMemo(() => new Set(visibleSelectedIds), [visibleSelectedIds]);
+  const allVisibleSelected =
+    filteredAccounts.length > 0 && filteredAccounts.every((row) => selectedIdSet.has(row.id));
+
   const openCreate = () => {
     setEditing(undefined);
     setDialogOpen(true);
@@ -128,6 +162,85 @@ export function AccountsPage() {
   const openEdit = (row: Account) => {
     setEditing(row);
     setDialogOpen(true);
+  };
+
+  const setAccountSelected = (id: string, selected: boolean) => {
+    setSelectedIds((prev) => {
+      if (selected) {
+        return prev.includes(id) ? prev : [...prev, id];
+      }
+      return prev.filter((item) => item !== id);
+    });
+  };
+
+  const setVisibleSelected = (selected: boolean) => {
+    setSelectedIds(selected ? filteredAccounts.map((row) => row.id) : []);
+  };
+
+  const buildBatchPatch = (): BatchAccountPatch | null => {
+    switch (batchAction) {
+      case 'enable':
+        return { is_active: true };
+      case 'disable':
+        return { is_active: false };
+      case 'priority': {
+        const value = Number(batchPriority);
+        if (!Number.isFinite(value) || value < 0) return null;
+        return { priority: Math.floor(value) };
+      }
+      case 'rpm': {
+        const value = Number(batchRpm);
+        if (!Number.isFinite(value) || value < 0) return null;
+        return { rpm_limit: Math.floor(value) };
+      }
+      case 'quota': {
+        const value = Number(batchQuotaTotal);
+        if (!Number.isFinite(value) || value <= 0) return null;
+        return {
+          quota_total: Math.floor(value),
+          quota_period: batchQuotaPeriod,
+          reset_quota_used: true,
+        };
+      }
+      case 'clearQuota':
+        return { quota_total: 0 };
+      case 'resetQuota':
+        return { reset_quota_used: true };
+      default:
+        return null;
+    }
+  };
+
+  const handleBatchApply = async () => {
+    const notify = useNotificationsStore.getState().notify;
+    if (visibleSelectedIds.length === 0) {
+      notify({ kind: 'error', message: t('accounts.batch.error.selectAccounts') });
+      return;
+    }
+    const patch = buildBatchPatch();
+    if (!patch) {
+      notify({ kind: 'error', message: t('accounts.batch.error.invalidValue') });
+      return;
+    }
+    setBatchSaving(true);
+    try {
+      const result = await useAccountsStore.getState().batchUpdate({
+        account_ids: visibleSelectedIds,
+        patch,
+      });
+      await fetchAccounts(channelFilter || undefined);
+      setSelectedIds([]);
+      notify({
+        kind: 'success',
+        message: t('accounts.batch.notify.updated', { count: fmtNumber(result.affected) }),
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : t('accounts.batch.notify.updateError');
+      notify({ kind: 'error', message });
+    } finally {
+      setBatchSaving(false);
+    }
   };
 
   const handleDelete = async (row: Account) => {
@@ -150,6 +263,28 @@ export function AccountsPage() {
   };
 
   const columns: TableColumn<Account>[] = [
+    {
+      key: 'select',
+      header: (
+        <input
+          type="checkbox"
+          className={styles.checkbox}
+          aria-label={t('accounts.batch.selectVisible')}
+          checked={allVisibleSelected}
+          onChange={(e) => setVisibleSelected(e.target.checked)}
+        />
+      ),
+      className: styles.selectColumn,
+      render: (row) => (
+        <input
+          type="checkbox"
+          className={styles.checkbox}
+          aria-label={t('accounts.batch.selectAccount', { name: row.name || row.id })}
+          checked={selectedIdSet.has(row.id)}
+          onChange={(e) => setAccountSelected(row.id, e.target.checked)}
+        />
+      ),
+    },
     {
       key: 'name',
       header: t('accounts.col.name'),
@@ -318,7 +453,10 @@ export function AccountsPage() {
             label={t('accounts.filter.channel')}
             value={channelFilter}
             options={channelOptions}
-            onChange={(e) => setChannelFilter(e.target.value)}
+            onChange={(e) => {
+              setChannelFilter(e.target.value);
+              setSelectedIds([]);
+            }}
           />
         </div>
         <div className={styles.search}>
@@ -326,13 +464,97 @@ export function AccountsPage() {
             label={t('accounts.filter.search')}
             value={searchText}
             placeholder={t('accounts.filter.searchPlaceholder')}
-            onChange={(e) => setSearchText(e.target.value)}
+            onChange={(e) => {
+              setSearchText(e.target.value);
+              setSelectedIds([]);
+            }}
           />
         </div>
         <div className={styles.spacer} />
         <Button variant="primary" onClick={openCreate}>
           {t('accounts.create')}
         </Button>
+      </section>
+
+      <section className={styles.batchPanel}>
+        <div className={styles.batchSummary}>
+          <strong>
+            {t('accounts.batch.selected', { count: fmtNumber(visibleSelectedIds.length) })}
+          </strong>
+          <span>{t('accounts.batch.hint')}</span>
+        </div>
+        <div className={styles.batchControls}>
+          <div className={styles.batchAction}>
+            <Select
+              label={t('accounts.batch.field.action')}
+              value={batchAction}
+              options={batchActionOptions}
+              onChange={(e) => setBatchAction(e.target.value as BatchAction)}
+            />
+          </div>
+          {batchAction === 'priority' && (
+            <div className={styles.batchNumber}>
+              <Input
+                type="number"
+                min={0}
+                step={1}
+                label={t('accounts.batch.field.priority')}
+                value={batchPriority}
+                onChange={(e) => setBatchPriority(e.target.value)}
+              />
+            </div>
+          )}
+          {batchAction === 'rpm' && (
+            <div className={styles.batchNumber}>
+              <Input
+                type="number"
+                min={0}
+                step={1}
+                label={t('accounts.batch.field.rpm')}
+                value={batchRpm}
+                onChange={(e) => setBatchRpm(e.target.value)}
+              />
+            </div>
+          )}
+          {batchAction === 'quota' && (
+            <>
+              <div className={styles.batchNumber}>
+                <Input
+                  type="number"
+                  min={1}
+                  step={1}
+                  label={t('accounts.batch.field.quotaTotal')}
+                  value={batchQuotaTotal}
+                  onChange={(e) => setBatchQuotaTotal(e.target.value)}
+                />
+              </div>
+              <div className={styles.batchPeriod}>
+                <Select
+                  label={t('accounts.batch.field.quotaPeriod')}
+                  value={batchQuotaPeriod}
+                  options={batchQuotaPeriodOptions}
+                  onChange={(e) => setBatchQuotaPeriod(e.target.value as ConfiguredQuotaPeriod)}
+                />
+              </div>
+            </>
+          )}
+          <Button
+            size="sm"
+            variant="primary"
+            loading={batchSaving}
+            disabled={visibleSelectedIds.length === 0}
+            onClick={() => void handleBatchApply()}
+          >
+            {t('accounts.batch.apply')}
+          </Button>
+          <Button
+            size="sm"
+            disabled={visibleSelectedIds.length === 0 || batchSaving}
+            onClick={() => setSelectedIds([])}
+          >
+            {t('accounts.batch.clear')}
+          </Button>
+        </div>
       </section>
 
       {viewMode === 'table' ? (
@@ -350,9 +572,20 @@ export function AccountsPage() {
           {filteredAccounts.map((account) => (
             <article key={account.id} className={styles.accountCard}>
               <header>
-                <div className={styles.accountIdentity}>
-                  <strong>{account.name || fmtShortId(account.id)}</strong>
-                  <span className="dim mono">{account.channel_id}</span>
+                <div className={styles.cardTitle}>
+                  <input
+                    type="checkbox"
+                    className={styles.checkbox}
+                    aria-label={t('accounts.batch.selectAccount', {
+                      name: account.name || account.id,
+                    })}
+                    checked={selectedIdSet.has(account.id)}
+                    onChange={(e) => setAccountSelected(account.id, e.target.checked)}
+                  />
+                  <div className={styles.accountIdentity}>
+                    <strong>{account.name || fmtShortId(account.id)}</strong>
+                    <span className="dim mono">{account.channel_id}</span>
+                  </div>
                 </div>
                 <Badge variant={accountTone(account)}>
                   {account.runtime?.on_cooldown

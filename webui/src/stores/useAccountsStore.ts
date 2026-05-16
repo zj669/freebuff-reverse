@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import type {
   Account,
   AccountInput,
+  BatchAccountInput,
+  BatchAccountResult,
   AccountLoginCompleteInput,
   AccountLoginPollResult,
   AccountLoginStartInput,
@@ -28,6 +30,7 @@ interface AccountsState {
     sessionId: string,
     input: AccountLoginCompleteInput
   ) => Promise<AccountLoginPollResult>;
+  batchUpdate: (input: BatchAccountInput) => Promise<BatchAccountResult>;
   update: (id: string, input: Partial<AccountInput>) => Promise<Account>;
   remove: (id: string) => Promise<void>;
 }
@@ -80,6 +83,8 @@ export const useAccountsStore = create<AccountsState>((set, get) => ({
     }
     return result;
   },
+
+  batchUpdate: (input) => accountsApi.batchUpdate(input),
 
   update: async (id, input) => {
     const updated = await accountsApi.update(id, input);

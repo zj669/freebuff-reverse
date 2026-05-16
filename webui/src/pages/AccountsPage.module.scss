@@ -137,6 +137,68 @@
   overflow: hidden;
 }
 
+.batchPanel {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: $spacing-md;
+  padding: $spacing-md;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+  box-shadow: var(--shadow-sm);
+}
+
+.batchSummary {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-xs;
+  min-width: 180px;
+
+  strong {
+    color: var(--text);
+    font-size: 15px;
+  }
+
+  span {
+    color: var(--muted);
+    font-size: 12px;
+  }
+}
+
+.batchControls {
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: $spacing-sm;
+  flex: 1;
+  flex-wrap: wrap;
+}
+
+.batchAction {
+  min-width: 180px;
+}
+
+.batchNumber {
+  width: 150px;
+}
+
+.batchPeriod {
+  width: 140px;
+}
+
+.selectColumn {
+  width: 44px;
+  text-align: center;
+}
+
+.checkbox {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .accountIdentity {
   display: flex;
   flex-direction: column;
@@ -216,6 +278,13 @@
   }
 }
 
+.cardTitle {
+  display: flex;
+  align-items: flex-start;
+  gap: $spacing-sm;
+  min-width: 0;
+}
+
 .cardQuota {
   display: flex;
   flex-direction: column;
@@ -290,11 +359,14 @@
 
 @media (max-width: $breakpoint-mobile) {
   .header,
-  .toolbar {
+  .toolbar,
+  .batchPanel {
     padding: $spacing-md;
   }
 
-  .toolbar {
+  .toolbar,
+  .batchPanel,
+  .batchControls {
     flex-direction: column;
     align-items: stretch;
   }
@@ -313,6 +385,13 @@
   }
 
   .search {
+    min-width: 0;
+  }
+
+  .batchAction,
+  .batchNumber,
+  .batchPeriod {
+    width: auto;
     min-width: 0;
   }
 

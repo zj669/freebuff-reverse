@@ -54,36 +54,101 @@ func NewAdminHandler(
 }
 
 type channelView struct {
-	ID             string                       `json:"id"`
-	InboundPath    string                       `json:"inbound_path"`
-	HasAuthFlow    bool                         `json:"has_auth_flow"`
-	SessionTTLSecs int64                        `json:"session_ttl_secs"`
-	MaxPerAccount  int                          `json:"max_per_account"`
-	MaxConcurrent  int                          `json:"max_concurrent_per_session"`
-	ActiveSessions int                          `json:"active_sessions"`
-	AuthMethods    []channels.AccountAuthMethod `json:"auth_methods"`
+	ID                 string                       `json:"id"`
+	InboundPath        string                       `json:"inbound_path"`
+	HasAuthFlow        bool                         `json:"has_auth_flow"`
+	SessionTTLSecs     int64                        `json:"session_ttl_secs"`
+	ActiveSessions     int                          `json:"active_sessions"`
+	AccountCount       int                          `json:"account_count"`
+	ActiveAccountCount int                          `json:"active_account_count"`
+	RequestCount       int64                        `json:"request_count"`
+	TotalTokens        int64                        `json:"total_tokens"`
+	AuthMethods        []channels.AccountAuthMethod `json:"auth_methods"`
 }
 
 func (h *AdminHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
-	counts := h.sessions.CountByChannel()
+	if h.registry == nil {
+		writeJSON(w, http.StatusOK, []channelView{})
+		return
+	}
+	sessionCounts := map[string]int{}
+	if h.sessions != nil {
+		sessionCounts = h.sessions.CountByChannel()
+	}
+	accountCounts, err := h.channelAccountCounts()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	usageCounts, err := h.channelUsageCounts()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	out := []channelView{}
 	for _, a := range h.registry.List() {
 		policy := a.SessionPolicy()
+		accountCount := accountCounts[a.ID()]
+		usage := usageCounts[a.ID()]
 		v := channelView{
-			ID:             a.ID(),
-			InboundPath:    a.InboundPathPrefix(),
-			HasAuthFlow:    a.AuthFlow() != nil,
-			ActiveSessions: counts[a.ID()],
-			AuthMethods:    accountAuthMethods(a),
+			ID:                 a.ID(),
+			InboundPath:        a.InboundPathPrefix(),
+			HasAuthFlow:        a.AuthFlow() != nil,
+			ActiveSessions:     sessionCounts[a.ID()],
+			AccountCount:       accountCount.total,
+			ActiveAccountCount: accountCount.active,
+			RequestCount:       usage.RequestCount,
+			TotalTokens:        usage.TotalTokens,
+			AuthMethods:        accountAuthMethods(a),
 		}
 		if policy != nil {
 			v.SessionTTLSecs = int64(policy.SessionTTL().Seconds())
-			v.MaxPerAccount = policy.MaxSessionsPerAccount()
-			v.MaxConcurrent = policy.MaxConcurrentPerSession()
 		}
 		out = append(out, v)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+type channelAccountCount struct {
+	total  int
+	active int
+}
+
+func (h *AdminHandler) channelAccountCounts() (map[string]channelAccountCount, error) {
+	out := map[string]channelAccountCount{}
+	if h.accounts == nil || h.accounts.Repo() == nil {
+		return out, nil
+	}
+	records, err := h.accounts.Repo().ListAll()
+	if err != nil {
+		return nil, err
+	}
+	for _, rec := range records {
+		count := out[rec.ChannelID]
+		count.total++
+		if rec.IsActive {
+			count.active++
+		}
+		out[rec.ChannelID] = count
+	}
+	return out, nil
+}
+
+func (h *AdminHandler) channelUsageCounts() (map[string]logs.ChannelUsage, error) {
+	out := map[string]logs.ChannelUsage{}
+	if h.logs == nil {
+		return out, nil
+	}
+	items, err := h.logs.ChannelUsage(logs.UsageQuery{
+		Range: logs.TimeRange{Label: "all"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		out[item.ChannelID] = item
+	}
+	return out, nil
 }
 
 type accountView struct {
@@ -121,15 +186,9 @@ func (h *AdminHandler) ListAccounts(w http.ResponseWriter, r *http.Request) {
 }
 
 type createAccountReq struct {
-	ChannelID   string         `json:"channel_id"`
-	Name        string         `json:"name"`
-	Credential  string         `json:"credential"`
-	Priority    int            `json:"priority"`
-	RPMLimit    int            `json:"rpm_limit"`
-	QuotaTotal  int64          `json:"quota_total"`
-	QuotaPeriod string         `json:"quota_period"`
-	IsActive    *bool          `json:"is_active"`
-	Metadata    map[string]any `json:"metadata"`
+	ChannelID  string `json:"channel_id"`
+	Name       string `json:"name"`
+	Credential string `json:"credential"`
 }
 
 type updateAccountReq struct {
@@ -141,6 +200,24 @@ type updateAccountReq struct {
 	QuotaPeriod *string        `json:"quota_period"`
 	IsActive    *bool          `json:"is_active"`
 	Metadata    map[string]any `json:"metadata"`
+}
+
+type batchAccountUpdateReq struct {
+	AccountIDs []string          `json:"account_ids"`
+	Patch      batchAccountPatch `json:"patch"`
+}
+
+type batchAccountPatch struct {
+	Priority       *int    `json:"priority"`
+	RPMLimit       *int    `json:"rpm_limit"`
+	QuotaTotal     *int64  `json:"quota_total"`
+	QuotaPeriod    *string `json:"quota_period"`
+	ResetQuotaUsed *bool   `json:"reset_quota_used"`
+	IsActive       *bool   `json:"is_active"`
+}
+
+type batchAccountUpdateResp struct {
+	Affected int `json:"affected"`
 }
 
 func (h *AdminHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
@@ -158,7 +235,7 @@ func (h *AdminHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	name := req.Name
 	credential := req.Credential
-	metadata := cloneMetadata(req.Metadata)
+	var metadata map[string]any
 	if h.registry != nil {
 		if adapter, ok := h.registry.Get(req.ChannelID); ok {
 			if importer, ok := adapter.(channels.AccountCredentialImporter); ok {
@@ -183,27 +260,12 @@ func (h *AdminHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "name required")
 		return
 	}
-	active := true
-	if req.IsActive != nil {
-		active = *req.IsActive
-	}
-	quotaTotal, quotaPeriod, quotaUsed, quotaStart, err := normalizeQuota(req.QuotaTotal, req.QuotaPeriod, time.Now())
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	rec := &accounts.Record{
-		ChannelID:        req.ChannelID,
-		Name:             name,
-		Credential:       credential,
-		Priority:         req.Priority,
-		RPMLimit:         req.RPMLimit,
-		QuotaTotal:       quotaTotal,
-		QuotaPeriod:      quotaPeriod,
-		QuotaUsed:        quotaUsed,
-		QuotaPeriodStart: quotaStart,
-		IsActive:         active,
-		Metadata:         metadata,
+		ChannelID:  req.ChannelID,
+		Name:       name,
+		Credential: credential,
+		IsActive:   true,
+		Metadata:   metadata,
 	}
 	if err := h.accounts.Repo().Create(rec); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -288,6 +350,60 @@ func (h *AdminHandler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, rec)
+}
+
+func (h *AdminHandler) BatchUpdateAccounts(w http.ResponseWriter, r *http.Request) {
+	if h.accounts == nil || h.accounts.Repo() == nil {
+		writeJSONError(w, http.StatusInternalServerError, "accounts unavailable")
+		return
+	}
+	var req batchAccountUpdateReq
+	if err := decodeAdminJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	accountIDs := uniqueAccountIDs(req.AccountIDs)
+	if len(accountIDs) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "account_ids required")
+		return
+	}
+	if !hasBatchAccountPatch(req.Patch) {
+		writeJSONError(w, http.StatusBadRequest, "patch required")
+		return
+	}
+	normalizeBatchAccountPatch(&req.Patch)
+	if err := validateBatchAccountPatch(req.Patch); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	repo := h.accounts.Repo()
+	records := make([]*accounts.Record, 0, len(accountIDs))
+	for _, id := range accountIDs {
+		rec, err := repo.Get(id)
+		if err != nil {
+			if errors.Is(err, accounts.ErrNotFound) {
+				writeJSONError(w, http.StatusNotFound, "account not found")
+				return
+			}
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		records = append(records, rec)
+	}
+
+	now := time.Now()
+	for _, rec := range records {
+		if err := applyBatchAccountPatch(rec, req.Patch, now); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := repo.Update(rec); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, batchAccountUpdateResp{Affected: len(records)})
 }
 
 func (h *AdminHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
@@ -684,6 +800,105 @@ func usageAccountMatches(view usageAccountView, search string) bool {
 		view.QuotaPeriod,
 	}, " "))
 	return strings.Contains(haystack, search)
+}
+
+func uniqueAccountIDs(ids []string) []string {
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+func hasBatchAccountPatch(p batchAccountPatch) bool {
+	if p.ResetQuotaUsed != nil && *p.ResetQuotaUsed {
+		return true
+	}
+	return p.Priority != nil ||
+		p.RPMLimit != nil ||
+		p.QuotaTotal != nil ||
+		p.QuotaPeriod != nil ||
+		p.IsActive != nil
+}
+
+func normalizeBatchAccountPatch(p *batchAccountPatch) {
+	if p.QuotaPeriod != nil {
+		period := strings.TrimSpace(*p.QuotaPeriod)
+		p.QuotaPeriod = &period
+	}
+}
+
+func validateBatchAccountPatch(p batchAccountPatch) error {
+	if p.Priority != nil && *p.Priority < 0 {
+		return errors.New("invalid priority")
+	}
+	if p.RPMLimit != nil && *p.RPMLimit < 0 {
+		return errors.New("invalid rpm_limit")
+	}
+	if p.QuotaPeriod != nil && *p.QuotaPeriod != "" && !accounts.IsQuotaPeriod(*p.QuotaPeriod) {
+		return errors.New("invalid quota_period")
+	}
+	if p.QuotaTotal != nil && *p.QuotaTotal > 0 && (p.QuotaPeriod == nil || *p.QuotaPeriod == "") {
+		return errors.New("quota_period required")
+	}
+	return nil
+}
+
+func applyBatchAccountPatch(rec *accounts.Record, p batchAccountPatch, now time.Time) error {
+	if p.Priority != nil {
+		rec.Priority = *p.Priority
+	}
+	if p.RPMLimit != nil {
+		rec.RPMLimit = *p.RPMLimit
+	}
+	if p.QuotaTotal != nil {
+		period := ""
+		if p.QuotaPeriod != nil {
+			period = *p.QuotaPeriod
+		}
+		quotaTotal, quotaPeriod, quotaUsed, quotaStart, err := normalizeQuota(*p.QuotaTotal, period, now)
+		if err != nil {
+			return err
+		}
+		periodChanged := rec.QuotaPeriod != quotaPeriod
+		wasUnconfigured := rec.QuotaTotal <= 0
+		rec.QuotaTotal = quotaTotal
+		rec.QuotaPeriod = quotaPeriod
+		if quotaTotal <= 0 || periodChanged || wasUnconfigured {
+			rec.QuotaUsed = quotaUsed
+			rec.QuotaPeriodStart = quotaStart
+		}
+	} else if p.QuotaPeriod != nil && rec.QuotaTotal > 0 && *p.QuotaPeriod != rec.QuotaPeriod {
+		quotaTotal, quotaPeriod, quotaUsed, quotaStart, err := normalizeQuota(rec.QuotaTotal, *p.QuotaPeriod, now)
+		if err != nil {
+			return err
+		}
+		rec.QuotaTotal = quotaTotal
+		rec.QuotaPeriod = quotaPeriod
+		rec.QuotaUsed = quotaUsed
+		rec.QuotaPeriodStart = quotaStart
+	}
+	if p.ResetQuotaUsed != nil && *p.ResetQuotaUsed {
+		rec.QuotaUsed = 0
+		if rec.QuotaTotal > 0 && rec.QuotaPeriod != "" {
+			rec.QuotaPeriodStart = accounts.QuotaBucketStart(now, rec.QuotaPeriod)
+		} else {
+			rec.QuotaPeriodStart = 0
+		}
+	}
+	if p.IsActive != nil {
+		rec.IsActive = *p.IsActive
+	}
+	return nil
 }
 
 func normalizeQuota(total int64, period string, now time.Time) (int64, string, int64, int64, error) {
