@@ -75,3 +75,36 @@ Added FreeBuff account onboarding contracts, backend credential/GitHub login flo
 ### Next Steps
 
 - None - task complete
+
+
+## Session 3: CPA-Manager parity admin monitoring
+
+**Date**: 2026-05-16
+**Task**: CPA-Manager parity admin monitoring
+**Branch**: `main`
+
+### Summary
+
+Added CPA-style admin monitoring and account overview, persistent usage analytics APIs, request-log metadata migrations, SPA fallback, spec updates, and rebuilt the single-file web/index.html.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `89b3092` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
