@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -73,6 +74,23 @@ func (p *accountUnavailablePolicy) CreateSession(_ context.Context, acc channels
 		return nil, channels.AccountUnavailablef("test account locked")
 	}
 	return channels.State{"chosen_account": acc.ID}, nil
+}
+
+type blockingCreatePolicy struct {
+	channels.NoopSessionPolicy
+	once    sync.Once
+	started chan struct{}
+	release chan struct{}
+}
+
+func (p *blockingCreatePolicy) CreateSession(ctx context.Context, acc channels.Account, key string, tp channels.Transport) (channels.State, error) {
+	p.once.Do(func() { close(p.started) })
+	select {
+	case <-p.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return p.NoopSessionPolicy.CreateSession(ctx, acc, key, tp)
 }
 
 type sessionTransport struct {
@@ -217,6 +235,223 @@ func TestManagerCreatesNewSessionWhenMatchingSessionFull(t *testing.T) {
 	}
 }
 
+func TestManagerWaitOnFullCreatesNewSessionBeforeWaiting(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-wait-full-new.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	first := &accounts.Record{ChannelID: "demo", Name: "first", Credential: "token-1", Priority: 100, IsActive: true}
+	second := &accounts.Record{ChannelID: "demo", Name: "second", Credential: "token-2", Priority: 50, IsActive: true}
+	if err := repo.Create(first); err != nil {
+		t.Fatalf("create first account: %v", err)
+	}
+	if err := repo.Create(second); err != nil {
+		t.Fatalf("create second account: %v", err)
+	}
+	registry := channels.NewRegistry()
+	if err := registry.Register(&testAdapter{
+		id: "demo",
+		policy: channels.NoopSessionPolicy{
+			TTL:            time.Hour,
+			MaxPerAccount:  1,
+			MaxConcurrency: 1,
+		},
+	}); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	manager := NewManager(registry, accounts.NewPool(repo), nil, Config{WaitOnFull: true})
+
+	firstLease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+	if err != nil {
+		t.Fatalf("acquire first: %v", err)
+	}
+	defer firstLease.Release(channels.VerdictHealthy)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		secondLease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+		if err != nil {
+			t.Errorf("acquire second while first is full: %v", err)
+			return
+		}
+		defer secondLease.Release(channels.VerdictHealthy)
+		if secondLease.SessionID == firstLease.SessionID {
+			t.Errorf("second lease reused full session %s", firstLease.SessionID)
+		}
+		if secondLease.AccountID != second.ID {
+			t.Errorf("second lease account = %s, want %s", secondLease.AccountID, second.ID)
+		}
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("wait-on-full acquire blocked instead of creating another eligible session")
+	}
+}
+
+func TestManagerFullSessionWithoutWaitReturnsNoEligibleWithoutBlocking(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-full-no-wait.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	account := &accounts.Record{ChannelID: "demo", Name: "first", Credential: "token-1", Priority: 100, IsActive: true}
+	if err := repo.Create(account); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	registry := channels.NewRegistry()
+	if err := registry.Register(&testAdapter{
+		id: "demo",
+		policy: channels.NoopSessionPolicy{
+			TTL:            time.Hour,
+			MaxPerAccount:  1,
+			MaxConcurrency: 1,
+		},
+	}); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	manager := NewManager(registry, accounts.NewPool(repo), nil, Config{})
+
+	firstLease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+	if err != nil {
+		t.Fatalf("acquire first: %v", err)
+	}
+	defer firstLease.Release(channels.VerdictHealthy)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err = manager.Acquire(ctx, "demo", &channels.InboundRequest{ChannelID: "demo"})
+	if !errors.Is(err, ErrNoCapacity) {
+		t.Fatalf("acquire err = %v, want no capacity", err)
+	}
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("acquire took %s, want immediate no-capacity failure", elapsed)
+	}
+}
+
+func TestManagerCollapsedCreateFullSessionCreatesAnotherSession(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-collapsed-create-full.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	first := &accounts.Record{ChannelID: "demo", Name: "first", Credential: "token-1", Priority: 100, IsActive: true}
+	second := &accounts.Record{ChannelID: "demo", Name: "second", Credential: "token-2", Priority: 50, IsActive: true}
+	if err := repo.Create(first); err != nil {
+		t.Fatalf("create first account: %v", err)
+	}
+	if err := repo.Create(second); err != nil {
+		t.Fatalf("create second account: %v", err)
+	}
+
+	policy := &blockingCreatePolicy{
+		NoopSessionPolicy: channels.NoopSessionPolicy{
+			TTL:            time.Hour,
+			MaxPerAccount:  1,
+			MaxConcurrency: 1,
+		},
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	registry := channels.NewRegistry()
+	if err := registry.Register(&testAdapter{id: "demo", policy: policy}); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	manager := NewManager(registry, accounts.NewPool(repo), nil, Config{})
+
+	type acquireResult struct {
+		lease *channels.Lease
+		err   error
+	}
+	results := make(chan acquireResult, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			lease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+			results <- acquireResult{lease: lease, err: err}
+		}()
+	}
+
+	select {
+	case <-policy.started:
+	case <-time.After(time.Second):
+		t.Fatal("create session did not start")
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(policy.release)
+
+	var leases []*channels.Lease
+	for i := 0; i < 2; i++ {
+		select {
+		case res := <-results:
+			if res.err != nil {
+				t.Fatalf("acquire %d: %v", i, res.err)
+			}
+			leases = append(leases, res.lease)
+		case <-time.After(time.Second):
+			t.Fatalf("acquire %d timed out", i)
+		}
+	}
+	defer leases[0].Release(channels.VerdictHealthy)
+	defer leases[1].Release(channels.VerdictHealthy)
+
+	if leases[0].SessionID == leases[1].SessionID {
+		t.Fatalf("leases used same full session %s", leases[0].SessionID)
+	}
+	if leases[0].AccountID == leases[1].AccountID {
+		t.Fatalf("leases used same account %s, want two accounts", leases[0].AccountID)
+	}
+	if snapshots := manager.Snapshot(); len(snapshots) != 2 {
+		t.Fatalf("snapshots = %+v, want two sessions", snapshots)
+	}
+}
+
+func TestManagerFullSessionNoAlternativeReturnsNoCapacity(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-full-no-alternative.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	account := &accounts.Record{ChannelID: "demo", Name: "first", Credential: "token-1", Priority: 100, IsActive: true}
+	if err := repo.Create(account); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	registry := channels.NewRegistry()
+	if err := registry.Register(&testAdapter{
+		id: "demo",
+		policy: channels.NoopSessionPolicy{
+			TTL:            time.Hour,
+			MaxPerAccount:  1,
+			MaxConcurrency: 1,
+		},
+	}); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	manager := NewManager(registry, accounts.NewPool(repo), nil, Config{})
+
+	firstLease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+	if err != nil {
+		t.Fatalf("acquire first: %v", err)
+	}
+	defer firstLease.Release(channels.VerdictHealthy)
+
+	_, err = manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+	if !errors.Is(err, ErrNoCapacity) {
+		t.Fatalf("second acquire err = %v, want ErrNoCapacity", err)
+	}
+}
+
 func TestManagerUsesSecondMatchingSessionWhenFirstFull(t *testing.T) {
 	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-full-second.db"))
 	if err != nil {
@@ -278,12 +513,8 @@ func TestManagerWaitOnFullStillWaitsForExistingSession(t *testing.T) {
 
 	repo := accounts.NewRepo(db)
 	first := &accounts.Record{ChannelID: "demo", Name: "first", Credential: "token-1", Priority: 100, IsActive: true}
-	second := &accounts.Record{ChannelID: "demo", Name: "second", Credential: "token-2", Priority: 50, IsActive: true}
 	if err := repo.Create(first); err != nil {
 		t.Fatalf("create first account: %v", err)
-	}
-	if err := repo.Create(second); err != nil {
-		t.Fatalf("create second account: %v", err)
 	}
 	registry := channels.NewRegistry()
 	if err := registry.Register(&testAdapter{

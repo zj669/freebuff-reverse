@@ -343,6 +343,78 @@ Account/session fallback belongs in the generic session/account orchestration la
 
 The candidate loop must preserve lease correctness: every acquired lease is released exactly once before the next candidate is attempted.
 
+### Scenario: Full-session acquisition avoids premature waiting
+
+#### 1. Scope / Trigger
+
+- Trigger: changing `internal/session.Manager.Acquire`, `candidateSessions`, slot acquisition, or `accounts.Pool` interactions for session selection.
+- Applies when a channel has multiple eligible accounts or sessions for the same `SessionPolicy.SelectionKey`.
+
+#### 2. Signatures
+
+```go
+func (m *Manager) Acquire(ctx context.Context, channelID string, in *channels.InboundRequest) (*channels.Lease, error)
+func (m *Manager) tryLeaseExistingWithCapacity(ctx context.Context, channelID, key string) (*channels.Lease, bool, *Session, error)
+func (m *Manager) waitForExistingSlot(ctx context.Context, s *Session) (*channels.Lease, error)
+```
+
+#### 3. Contracts
+
+- Acquisition order is: existing compatible session with immediate capacity, then create/register another eligible session, then wait on an existing full session only when no create/use path remains.
+- `WaitOnFull` is a fallback waiting policy, not permission to serialize all callers behind the first full compatible session.
+- Existing session scans must check all healthy, unexpired sessions for non-blocking capacity before choosing a wait target.
+- Session creation must still respect `MaxSessionsPerAccount`, `MaxConcurrentPerSession`, account quota, cooldown, and provider account-unavailable signals.
+- Waiting must never happen while holding `Manager.mu` or `accounts.Pool` locks.
+- A returned lease still owns exactly one acquired slot and must be released exactly once by orchestration.
+
+#### 4. Validation & Error Matrix
+
+| Condition | Behavior |
+|---|---|
+| First compatible session is full, another compatible session has capacity | acquire the second session without waiting |
+| Compatible sessions are full, another account may create a session | create/register that session before waiting |
+| Compatible sessions are full and no account can create a session | if `WaitOnFull=true`, wait on a full compatible session until slot/context completion |
+| Compatible sessions are full and `WaitOnFull=false` | return a capacity/account eligibility error without blocking when no create path exists |
+| Account quota/cooldown/provider availability blocks all create paths | return the typed pool/provider error unless a `WaitOnFull` session is the only capacity fallback and the create error is `accounts.ErrNoEligibleAccount` |
+| Context is canceled while evaluating candidates or waiting | return the context error and do not leak a slot |
+
+#### 5. Good / Base / Bad Cases
+
+- Good: two FreeBuff accounts can serve the same premium model; one full session does not block creation/use of the second account's session.
+- Base: one account with one full compatible session and `WaitOnFull=true` still waits until the active lease releases.
+- Bad: `tryLeaseExistingWithCapacity` calls a blocking acquire on the first full session before the manager has tried other sessions/accounts.
+
+#### 6. Tests Required
+
+- Manager regression test where `WaitOnFull=true`, the first session is full, and a second eligible account is acquired immediately.
+- Manager test where a full first session and a second existing compatible session with capacity chooses the second session.
+- Manager test where `WaitOnFull=true` and no alternative account/session exists waits until release.
+- Existing provider protection tests must still prove active FreeBuff premium sessions are not reclaimed for unlimited traffic.
+
+#### 7. Wrong vs Correct
+
+Wrong:
+
+```go
+for _, s := range candidateSessions {
+    if takeSlot(ctx, s) { // may block on first full wait_on_full session
+        return makeLease(s), nil
+    }
+}
+```
+
+Correct:
+
+```go
+for _, s := range candidateSessions {
+    if s.tryAcquire() {
+        return makeLease(s), nil
+    }
+    rememberWaitable(s)
+}
+// Try creating another eligible session before blocking on the remembered one.
+```
+
 ### 7. Sync and stream paths are separate
 
 The buffered sync path may read the full response body for classification and logging. A streaming/SSE path cannot pretend to stream after buffering the full response.

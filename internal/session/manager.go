@@ -91,7 +91,8 @@ func (m *Manager) Acquire(ctx context.Context, channelID string, in *channels.In
 	sfKey := channelID + "|" + key
 
 	for {
-		if lease, ok, err := m.tryLeaseExistingWithCapacity(ctx, channelID, key); err != nil || ok {
+		lease, ok, fallback, err := m.tryLeaseExistingWithCapacity(ctx, channelID, key)
+		if err != nil || ok {
 			return lease, err
 		}
 
@@ -106,6 +107,12 @@ func (m *Manager) Acquire(ctx context.Context, channelID string, in *channels.In
 			return m.createAndRegister(ctx, adapter, policy, channelID, key)
 		})
 		if err != nil {
+			if fallback != nil && errors.Is(err, accounts.ErrNoEligibleAccount) {
+				if fallback.waitOnFullEnabled() {
+					return m.waitForExistingSlot(ctx, fallback)
+				}
+				return nil, ErrNoCapacity
+			}
 			return nil, err
 		}
 		s := v.(*Session)
@@ -113,14 +120,11 @@ func (m *Manager) Acquire(ctx context.Context, channelID string, in *channels.In
 		if err := m.ensureQuotaAvailable(s); err != nil {
 			return nil, err
 		}
-		if m.takeSlot(ctx, s) {
+		if s.tryAcquire() {
 			return m.makeLease(s), nil
 		}
-		if s.waitOnFullEnabled() {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			return nil, ErrNoCapacity
+		if !s.waitOnFullEnabled() {
+			continue
 		}
 	}
 }
@@ -139,22 +143,23 @@ func (m *Manager) tryLeaseExisting(channelID, key string) (*Session, bool) {
 	return nil, false
 }
 
-func (m *Manager) tryLeaseExistingWithCapacity(ctx context.Context, channelID, key string) (*channels.Lease, bool, error) {
+func (m *Manager) tryLeaseExistingWithCapacity(ctx context.Context, channelID, key string) (*channels.Lease, bool, *Session, error) {
+	var fallback *Session
 	for _, s := range m.candidateSessions(channelID, key) {
 		if err := m.ensureQuotaAvailable(s); err != nil {
-			return nil, false, err
+			return nil, false, nil, err
 		}
-		if m.takeSlot(ctx, s) {
-			return m.makeLease(s), true, nil
+		if s.tryAcquire() {
+			return m.makeLease(s), true, nil, nil
 		}
-		if s.waitOnFullEnabled() {
-			if err := ctx.Err(); err != nil {
-				return nil, false, err
-			}
-			return nil, false, ErrNoCapacity
+		if fallback == nil {
+			fallback = s
 		}
 	}
-	return nil, false, nil
+	if err := ctx.Err(); err != nil {
+		return nil, false, nil, err
+	}
+	return nil, false, fallback, nil
 }
 
 func (m *Manager) candidateSessions(channelID, key string) []*Session {
@@ -183,6 +188,22 @@ func (m *Manager) takeSlot(ctx context.Context, s *Session) bool {
 		return s.acquireCtx(ctx) == nil
 	}
 	return s.tryAcquire()
+}
+
+func (m *Manager) waitForExistingSlot(ctx context.Context, s *Session) (*channels.Lease, error) {
+	if s == nil {
+		return nil, ErrNoCapacity
+	}
+	if err := m.ensureQuotaAvailable(s); err != nil {
+		return nil, err
+	}
+	if m.takeSlot(ctx, s) {
+		return m.makeLease(s), nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, ErrNoCapacity
 }
 
 func (m *Manager) createAndRegister(

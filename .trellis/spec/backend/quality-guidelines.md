@@ -75,6 +75,82 @@ Every code path that calls `session.Manager.Acquire` **must** eventually call `l
 
 Pattern: see `internal/orchestration/runner.go:53`.
 
+### 1a. Session acquisition under saturation
+
+#### 1. Scope / Trigger
+
+- Trigger: changing `internal/session/manager.go`, account reservation, provider session creation, or runtime session concurrency.
+- Applies when a matching session exists but is currently full, especially with `WaitOnFull=true` or concurrent `singleflight`-collapsed session creation.
+
+#### 2. Signatures
+
+```go
+func (m *Manager) Acquire(ctx context.Context, channelID string, in *channels.InboundRequest) (*channels.Lease, error)
+```
+
+Internal acquisition helpers may change, but the observable order must remain:
+
+```text
+existing eligible session with immediate capacity
+  -> create another eligible account/session if policy and pool allow it
+  -> wait on an existing full wait_on_full session only when no create/use path remains
+  -> return context/capacity/account/quota error
+```
+
+#### 3. Contracts
+
+- Do not block on the first full candidate while another matching session has capacity.
+- Do not block on a full `wait_on_full` session before attempting to create another eligible session/account.
+- If `singleflight` returns a newly-created session that another caller already filled, re-enter candidate selection instead of returning capacity immediately.
+- Preserve `MaxSessionsPerAccount`, `MaxConcurrentPerSession`, quota, cooldown, and provider `ErrAccountUnavailable` fallback.
+- A successful `Acquire` still returns a lease that must be released exactly once by the caller.
+
+#### 4. Validation & Error Matrix
+
+| Condition | Required behavior |
+|---|---|
+| Matching session has immediate slot | lease it without creating another session |
+| First matching session is full, second matching session has slot | lease the second session |
+| All matching sessions are full, another account can create a session | create and lease the new session |
+| `WaitOnFull=true`, all matching sessions full, no account/session can be created | wait on an existing full session until a slot opens or context ends |
+| `WaitOnFull=false`, all matching sessions full, no account/session can be created | return a capacity/account eligibility error without blocking |
+| Provider returns `channels.ErrAccountUnavailable` for one account | release that reservation and try the next eligible account |
+| `singleflight` returns a session that is already full | loop back and try existing/create paths again |
+
+#### 5. Good / Base / Bad Cases
+
+- Good: a saturated premium FreeBuff session does not serialize all traffic when another eligible account can start the same model.
+- Base: one account, one full wait-enabled session, no alternative account; the request waits for the existing slot.
+- Bad: `Acquire` calls a blocking semaphore acquire on the first full session before checking the remaining candidates or account pool.
+
+#### 6. Tests Required
+
+- Manager test for full first session plus another existing matching session with capacity.
+- Manager test for full first session plus another account that can create a matching session.
+- Manager test for `WaitOnFull=true` with no alternative account/session, proving wait fallback still works.
+- Manager test for concurrent `singleflight` creation where the shared newly-created session is already full for one caller.
+- Regression tests for `ErrAccountUnavailable` fallback and lease release after success.
+
+#### 7. Wrong vs Correct
+
+#### Wrong
+
+```go
+if s.waitOnFullEnabled() {
+    _ = s.acquireCtx(ctx) // blocks before checking other candidates
+    return makeLease(s), nil
+}
+```
+
+#### Correct
+
+```go
+if s.tryAcquire() {
+    return makeLease(s), nil
+}
+rememberWaitableOnlyAfterAllImmediateCandidatesAreChecked(s)
+```
+
 ### 2. Resource reservation with rollback
 
 When a function reserves multiple resources (pool slot + session create), any failure after a successful reservation **must** release every earlier reservation before returning. Use the named-callback pattern, not `defer` — `defer` would run on success too:

@@ -30,12 +30,14 @@ Out of scope:
 
 ## Acceptance Criteria
 
-- [ ] A request does not wait on a full session when another matching session has capacity.
-- [ ] A request can create/use another eligible account session instead of waiting on the first full candidate.
-- [ ] `wait_on_full` behavior still works when no other eligible account/session path exists.
-- [ ] Tests cover multi-account, full-session, no-capacity, and lease release paths.
-- [ ] Existing FreeBuff active premium protection tests still pass.
+- [x] A request does not wait on a full session when another matching session has capacity.
+- [x] A request can create/use another eligible account session instead of waiting on the first full candidate.
+- [x] `wait_on_full` behavior still works when no other eligible account/session path exists.
+- [x] Tests cover multi-account, full-session, no-capacity, and lease release paths.
+- [x] Existing FreeBuff active premium protection tests still pass.
 
 ## Notes
 
 - This phase should be smaller than the premium scheduler and can ship earlier.
+- Implemented in `internal/session.Manager.Acquire`: existing sessions are probed with non-blocking capacity first, eligible session creation is attempted before fallback waiting, and `wait_on_full` only blocks when no eligible create/use path remains.
+- Verified with `go test ./internal/session`, `go test ./internal/channels/freebuff ./internal/orchestration ./internal/api`, `go test ./...`, and `go vet ./...`.
