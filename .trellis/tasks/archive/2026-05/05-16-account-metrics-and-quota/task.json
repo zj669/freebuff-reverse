@@ -1,0 +1,30 @@
+{
+  "id": "account-metrics-and-quota",
+  "name": "account-metrics-and-quota",
+  "title": "Account Metrics & Quota (parent)",
+  "description": "Implement deferred follow-ups from webui-react-rewrite parent PRD: token tracking + RPM/TPM metrics endpoint + account-level quota caps + UI surfaces. Parent task: owns requirement set, child task map, integration verification.",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "zj669",
+  "assignee": "zj669",
+  "createdAt": "2026-05-16",
+  "completedAt": "2026-05-16",
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "05-16-backend-token-tracking",
+    "05-16-backend-account-quota",
+    "05-16-frontend-metrics-and-quota-ui"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

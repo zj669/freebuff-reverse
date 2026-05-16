@@ -1,0 +1,13 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend authority: package layout, where new internal/metrics/ should sit."}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "Internal package boundaries; how to add a new internal/<name>/ package."}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Schema migration approach; SQLite ALTER TABLE patterns; quota period rollover idioms."}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Typed errors (ErrQuotaExceeded) + HTTP mapping (503) at the API boundary."}
+{"file": ".trellis/spec/backend/logging-guidelines.md", "reason": "logs.Entry shape extension rules; how to add tokens_in/tokens_out."}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Lint/format/test conventions for new Go packages."}
+{"file": ".trellis/spec/frontend/state-and-api.md", "reason": "Pattern for new <resource>Api + use<Resource>Store (Child 03 follows verbatim)."}
+{"file": ".trellis/spec/frontend/directory-structure.md", "reason": "Where types/metrics.ts, services/api/metrics.ts, stores/useMetricsStore.ts must live."}
+{"file": ".trellis/spec/frontend/styling-and-theming.md", "reason": "SCSS module rules; reuse global .card/.badge classes; Sass @use deviation reminder."}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "No Chinese literals in TSX; polling cleanup; strict TS."}
+{"file": ".trellis/tasks/archive/2026-05/05-15-webui-react-rewrite/prd.md", "reason": "Source of these deferred follow-ups; final acceptance must not regress."}
+{"file": ".trellis/tasks/archive/2026-05/05-15-webui-react-rewrite/design.md", "reason": "§3 data contracts (Account wire shape Child 03 must extend); §5 stores map (pattern for new useMetricsStore)."}
+{"file": ".trellis/tasks/archive/2026-05/05-15-webui-theming-styles/research/spec-deviation-sass-additionaldata.md", "reason": "Carry-forward rule: any new .module.scss using $-tokens needs @use 'variables' as *;."}

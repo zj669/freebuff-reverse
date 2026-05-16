@@ -33,7 +33,8 @@ any-reverse/
 │   ├── channels/                # adapter contract + registry (the plugin point)
 │   │   ├── contract.go          # ChannelAdapter, SessionPolicy, AuthFlow interfaces
 │   │   ├── types.go             # Account, Inbound/OutboundRequest, Lease, Verdict
-│   │   └── registry.go          # thread-safe map[id]ChannelAdapter
+│   │   ├── registry.go          # thread-safe map[id]ChannelAdapter
+│   │   └── <provider>/          # provider-owned adapter code (URL/auth/body/session/finalize)
 │   ├── idgen/                   # 12-byte hex random id generator
 │   ├── logs/                    # request_logs append + batched flush
 │   ├── orchestration/           # runner.go: per-request flow (lease → outbound → log)
@@ -58,7 +59,7 @@ any-reverse/
 
 1. **`cmd/gateway`** owns wiring only — no business logic. It reads env vars, opens the DB, constructs each subsystem, and starts the HTTP server. New subsystems must be plugged in here.
 2. **`internal/api`** is the HTTP boundary. Handlers translate `*http.Request` → domain calls and serialize results back. Never put adapter-specific logic here.
-3. **`internal/channels`** holds the contract every adapter must satisfy. Channel adapter implementations (e.g., `internal/channels/freebuff/`) self-register and live under this directory — `main.go` deliberately does NOT import them (see the comment in `cmd/gateway/main.go:34`).
+3. **`internal/channels`** holds the contract every adapter must satisfy. Channel adapter implementations (e.g., `internal/channels/freebuff/`) self-register and live under this directory — `main.go` deliberately does NOT import them (see the comment in `cmd/gateway/main.go:34`). Provider URL/auth/header/body/model/session/finalization behavior stays inside the provider package; see [Provider Integration Boundaries](./provider-integration-boundaries.md).
 4. **`internal/orchestration`** is the only place that knows the full per-request flow. Handlers call `Runner.Execute`; `Runner` calls `session.Manager`, `transport.Client`, `accounts.Pool`, and `logs.Repo`.
 5. **`internal/storage`** is the only package that opens DB connections; everyone else takes `*sql.DB` injected from `main.go`.
 

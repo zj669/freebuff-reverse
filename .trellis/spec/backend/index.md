@@ -23,6 +23,8 @@
 | [Database Guidelines](./database-guidelines.md) | SQLite + embedded schema, repo pattern, query conventions | Filled |
 | [Error Handling](./error-handling.md) | Sentinel + wrap pattern, boundary translation, JSON error shape | Filled |
 | [Logging Guidelines](./logging-guidelines.md) | Two-track logs (process vs request_logs), what NOT to log | Filled |
+| [Provider Integration Boundaries](./provider-integration-boundaries.md) | Third-party provider/adapter isolation, sync vs stream paths, retry/finalization boundaries | Filled |
+| [Aether-Style Runtime Architecture](./aether-style-runtime-architecture.md) | Aether-derived account, proxy, token usage, stream conversion, and local/remote execution boundaries | Filled |
 | [Quality Guidelines](./quality-guidelines.md) | Lease lifecycle, concurrency rules, review checklist | Filled |
 
 ---
@@ -34,7 +36,9 @@
 | Add a new `internal/<pkg>/` | [Directory Structure](./directory-structure.md) → "Adding a New Subsystem" |
 | Add a column or table | [Database Guidelines](./database-guidelines.md) → "Migrations" + "Column conventions" |
 | Add an HTTP endpoint | [Error Handling](./error-handling.md) → "Status code matrix" + [Quality Guidelines](./quality-guidelines.md) → "Validation & Error Matrix" |
-| Add a channel adapter | [Quality Guidelines](./quality-guidelines.md) → "Forbidden Patterns #1" + read `internal/channels/contract.go` |
+| Add a channel adapter or third-party provider integration | [Provider Integration Boundaries](./provider-integration-boundaries.md) + [Quality Guidelines](./quality-guidelines.md) → "Forbidden Patterns #1" + read `internal/channels/contract.go` |
+| Add provider streaming, finalization, or account fallback | [Provider Integration Boundaries](./provider-integration-boundaries.md) → "Sync and stream paths are separate" + [Quality Guidelines](./quality-guidelines.md) → "Lease lifecycle" |
+| Change account selection, quota, token counting, route classification, proxy transport, stream conversion, or local/remote execution | [Aether-Style Runtime Architecture](./aether-style-runtime-architecture.md) + [Provider Integration Boundaries](./provider-integration-boundaries.md) |
 | Add a background worker | [Directory Structure](./directory-structure.md) → "Background worker pattern" + [Quality Guidelines](./quality-guidelines.md) → "Required Patterns #5" |
 | Touch session/lease code | [Quality Guidelines](./quality-guidelines.md) → "Lease lifecycle" + [Error Handling](./error-handling.md) → "Cleanup before returning" |
 

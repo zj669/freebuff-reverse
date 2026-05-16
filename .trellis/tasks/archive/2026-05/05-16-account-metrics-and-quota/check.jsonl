@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Go lint/vet; package boundaries; final review checklist."}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Verify migrations idempotent; verify schema.sql matches applied state on a fresh DB."}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Verify ErrQuotaExceeded maps to 503 with the documented JSON shape."}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Frontend lint + type-check + no Chinese in TSX + polling cleanup."}
+{"file": ".trellis/spec/frontend/state-and-api.md", "reason": "Verify new metrics store/service follow the canonical patterns (narrow selectors, error re-throw)."}
+{"file": ".trellis/tasks/05-16-account-metrics-and-quota/prd.md", "reason": "Walk parent acceptance criteria checklist verbatim."}
+{"file": ".trellis/tasks/05-16-account-metrics-and-quota/implement.md", "reason": "Run §Phase 3 cutover smoke script end-to-end."}
+{"file": ".trellis/tasks/archive/2026-05/05-15-webui-react-rewrite/prd.md", "reason": "Verify no regression on the previous rewrite's acceptance criteria (lint/type-check/build/ls web/, go build, runtime smoke)."}
