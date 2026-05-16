@@ -56,7 +56,7 @@ func main() {
 	usageRecorder := usage.NewRecorder(logRepo, metricsAgg, pool)
 
 	runner := orchestration.NewRunner(registry, sm, tp, usageRecorder)
-	adminHandler := api.NewAdminHandler(registry, pool, sm, logRepo, metricsAgg)
+	adminHandler := api.NewAdminHandler(registry, pool, sm, logRepo, metricsAgg, tp)
 	proxyHandler := api.NewProxyHandler(registry, runner)
 
 	mux := api.BuildRouter(adminHandler, proxyHandler, web.FS)

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"any-reverse/internal/channels"
 )
@@ -276,6 +277,245 @@ func TestTokenUsage(t *testing.T) {
 	})
 	if !ok || in != 7 || out != 11 {
 		t.Fatalf("usage = (%d,%d,%v), want (7,11,true)", in, out, ok)
+	}
+}
+
+func TestAccountAuthMethodsExposeCredentialAndGitHub(t *testing.T) {
+	a := New()
+	methods := a.AccountAuthMethods()
+	if len(methods) != 2 {
+		t.Fatalf("method count = %d, want 2", len(methods))
+	}
+	if methods[0].ID != "credential" || !methods[0].RequiresCredential || methods[0].CredentialInputMode != channels.AccountCredentialInputModeImport {
+		t.Fatalf("unexpected credential method: %+v", methods[0])
+	}
+	if methods[1].ID != "github" || methods[1].CompletionMode != channels.AccountLoginCompletionPoll {
+		t.Fatalf("unexpected github method: %+v", methods[1])
+	}
+}
+
+func TestImportAccountCredentialJSON(t *testing.T) {
+	a := New()
+	result, err := a.ImportAccountCredential(`{
+		"authToken": "secret-token",
+		"user": {
+			"id": "user-1",
+			"name": "Ada",
+			"email": "ada@example.test"
+		}
+	}`)
+	if err != nil {
+		t.Fatalf("import credential: %v", err)
+	}
+	if result.Credential != "secret-token" {
+		t.Fatalf("credential = %q, want token", result.Credential)
+	}
+	if result.Name != "Ada" {
+		t.Fatalf("name = %q, want Ada", result.Name)
+	}
+	if result.Metadata["auth_method"] != "credential" || result.Metadata["freebuff_user_email"] != "ada@example.test" {
+		t.Fatalf("metadata = %+v, want non-secret identity", result.Metadata)
+	}
+	if _, leaked := result.Metadata["authToken"]; leaked {
+		t.Fatalf("metadata leaked token: %+v", result.Metadata)
+	}
+}
+
+func TestImportAccountCredentialRawToken(t *testing.T) {
+	a := New()
+	result, err := a.ImportAccountCredential(" raw-token ")
+	if err != nil {
+		t.Fatalf("import credential: %v", err)
+	}
+	if result.Credential != "raw-token" {
+		t.Fatalf("credential = %q, want trimmed token", result.Credential)
+	}
+	if result.Name != "freebuff-credential" {
+		t.Fatalf("name = %q, want fallback", result.Name)
+	}
+}
+
+func TestImportAccountCredentialRejectsJSONWithoutToken(t *testing.T) {
+	a := New()
+	if _, err := a.ImportAccountCredential(`{"user":{"name":"Ada"}}`); err == nil || !strings.Contains(err.Error(), "missing token") {
+		t.Fatalf("expected missing token error, got %v", err)
+	}
+}
+
+func TestStartGitHubAccountLoginRequestsCLIAuthCode(t *testing.T) {
+	a := New(WithAuthBaseURL("https://freebuff.test"))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		if idx != 0 {
+			t.Fatalf("unexpected request index %d", idx)
+		}
+		if req.Method != http.MethodPost || mustPath(t, req.URL) != "/api/auth/cli/code" {
+			t.Fatalf("unexpected login request: %s %s", req.Method, req.URL)
+		}
+		if req.Headers.Get("User-Agent") != freebuffLoginUserAgent {
+			t.Fatalf("user-agent = %q", req.Headers.Get("User-Agent"))
+		}
+		var body map[string]string
+		if err := json.Unmarshal(req.Body, &body); err != nil {
+			t.Fatalf("decode login body: %v", err)
+		}
+		if !strings.HasPrefix(body["fingerprintId"], "enhanced-") {
+			t.Fatalf("fingerprintId = %q", body["fingerprintId"])
+		}
+		return jsonResponse(200, map[string]any{
+			"fingerprintId":   body["fingerprintId"],
+			"fingerprintHash": "hash-1",
+			"loginUrl":        "https://freebuff.test/login?auth_code=abc",
+			"expiresAt":       int64(1778900310097),
+		}), nil
+	}
+
+	start, err := a.StartAccountLogin(context.Background(), "github", tp)
+	if err != nil {
+		t.Fatalf("start login: %v", err)
+	}
+	if start.SessionID == "" || start.LoginURL == "" {
+		t.Fatalf("start response missing fields: %+v", start)
+	}
+	if got, want := start.ExpiresAt, int64(1778900310); got != want {
+		t.Fatalf("expires_at = %d, want %d", got, want)
+	}
+	if start.CompletionMode != channels.AccountLoginCompletionPoll || start.PollAfterSeconds != freebuffLoginPollSeconds {
+		t.Fatalf("unexpected completion metadata: %+v", start)
+	}
+}
+
+func TestPollGitHubAccountLoginPendingOnAuthFailure(t *testing.T) {
+	a := New(WithAuthBaseURL("https://freebuff.test"))
+	a.saveLoginSession(accountLoginSession{
+		FingerprintID:   "enhanced-abc",
+		FingerprintHash: "hash-1",
+		ExpiresAtRaw:    time.Now().Add(time.Minute).UnixMilli(),
+		ExpiresAtUnix:   time.Now().Add(time.Minute).Unix(),
+	})
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		if idx != 0 {
+			t.Fatalf("unexpected request index %d", idx)
+		}
+		if req.Method != http.MethodGet || mustPath(t, req.URL) != "/api/auth/cli/status" {
+			t.Fatalf("unexpected poll request: %s %s", req.Method, req.URL)
+		}
+		if req.Headers.Get("User-Agent") != freebuffLoginUserAgent {
+			t.Fatalf("user-agent = %q", req.Headers.Get("User-Agent"))
+		}
+		return jsonResponse(401, map[string]any{"error": "Authentication failed"}), nil
+	}
+
+	result, err := a.PollAccountLogin(context.Background(), "enhanced-abc", tp)
+	if err != nil {
+		t.Fatalf("poll login: %v", err)
+	}
+	if result.Completed {
+		t.Fatalf("expected pending result, got %+v", result)
+	}
+}
+
+func TestPollGitHubAccountLoginCompletesWithNestedToken(t *testing.T) {
+	a := New(WithAuthBaseURL("https://freebuff.test"))
+	a.saveLoginSession(accountLoginSession{
+		FingerprintID:   "enhanced-abc",
+		FingerprintHash: "hash-1",
+		ExpiresAtRaw:    time.Now().Add(time.Minute).UnixMilli(),
+		ExpiresAtUnix:   time.Now().Add(time.Minute).Unix(),
+	})
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(_ *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		if idx != 0 {
+			t.Fatalf("unexpected request index %d", idx)
+		}
+		return jsonResponse(200, map[string]any{
+			"user": map[string]any{
+				"id":        "user-1",
+				"name":      "Ada",
+				"email":     "ada@example.test",
+				"authToken": "token-nested",
+			},
+		}), nil
+	}
+
+	result, err := a.PollAccountLogin(context.Background(), "enhanced-abc", tp)
+	if err != nil {
+		t.Fatalf("poll login: %v", err)
+	}
+	if !result.Completed || result.Credential != "token-nested" {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	if result.UserName != "Ada" || result.UserEmail != "ada@example.test" || result.UserID != "user-1" {
+		t.Fatalf("unexpected user metadata: %+v", result)
+	}
+	if result.Metadata["auth_method"] != "github" || result.Metadata["freebuff_fingerprint_id"] != "enhanced-abc" {
+		t.Fatalf("unexpected metadata: %+v", result.Metadata)
+	}
+	if _, ok := a.loginSession("enhanced-abc"); ok {
+		t.Fatalf("login session was not cleaned up")
+	}
+}
+
+func TestPollGitHubAccountLoginCompletesWithTopLevelToken(t *testing.T) {
+	a := New(WithAuthBaseURL("https://freebuff.test"))
+	a.saveLoginSession(accountLoginSession{
+		FingerprintID:   "enhanced-abc",
+		FingerprintHash: "hash-1",
+		ExpiresAtRaw:    time.Now().Add(time.Minute).UnixMilli(),
+		ExpiresAtUnix:   time.Now().Add(time.Minute).Unix(),
+	})
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(_ *channels.OutboundRequest, _ int) (*channels.OutboundResponse, error) {
+		return jsonResponse(200, map[string]any{"authToken": "token-top"}), nil
+	}
+
+	result, err := a.PollAccountLogin(context.Background(), "enhanced-abc", tp)
+	if err != nil {
+		t.Fatalf("poll login: %v", err)
+	}
+	if !result.Completed || result.Credential != "token-top" {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+}
+
+func TestPollGitHubAccountLoginErrorsOnServerStatus(t *testing.T) {
+	a := New(WithAuthBaseURL("https://freebuff.test"))
+	a.saveLoginSession(accountLoginSession{
+		FingerprintID:   "enhanced-abc",
+		FingerprintHash: "hash-1",
+		ExpiresAtRaw:    time.Now().Add(time.Minute).UnixMilli(),
+		ExpiresAtUnix:   time.Now().Add(time.Minute).Unix(),
+	})
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(_ *channels.OutboundRequest, _ int) (*channels.OutboundResponse, error) {
+		return jsonResponse(500, map[string]any{"error": "upstream down"}), nil
+	}
+
+	if _, err := a.PollAccountLogin(context.Background(), "enhanced-abc", tp); err == nil {
+		t.Fatalf("expected server status error")
+	}
+}
+
+func TestPollGitHubAccountLoginExpiresSession(t *testing.T) {
+	a := New(WithAuthBaseURL("https://freebuff.test"))
+	a.saveLoginSession(accountLoginSession{
+		FingerprintID:   "enhanced-abc",
+		FingerprintHash: "hash-1",
+		ExpiresAtRaw:    time.Now().Add(-time.Minute).UnixMilli(),
+		ExpiresAtUnix:   time.Now().Add(-time.Minute).Unix(),
+	})
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(_ *channels.OutboundRequest, _ int) (*channels.OutboundResponse, error) {
+		t.Fatalf("expired session should not be polled")
+		return nil, nil
+	}
+
+	if _, err := a.PollAccountLogin(context.Background(), "enhanced-abc", tp); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("expected expired error, got %v", err)
+	}
+	if _, ok := a.loginSession("enhanced-abc"); ok {
+		t.Fatalf("expired login session was not cleaned up")
 	}
 }
 

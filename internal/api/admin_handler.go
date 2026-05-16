@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"any-reverse/internal/accounts"
@@ -15,11 +17,15 @@ import (
 )
 
 type AdminHandler struct {
-	registry *channels.Registry
-	accounts *accounts.Pool
-	sessions *session.Manager
-	logs     *logs.Repo
-	metrics  MetricsReader
+	registry  *channels.Registry
+	accounts  *accounts.Pool
+	sessions  *session.Manager
+	logs      *logs.Repo
+	metrics   MetricsReader
+	transport channels.Transport
+
+	loginMu     sync.Mutex
+	loginDrafts map[string]accountLoginDraft
 }
 
 type MetricsReader interface {
@@ -33,18 +39,28 @@ func NewAdminHandler(
 	sm *session.Manager,
 	lr *logs.Repo,
 	ma MetricsReader,
+	tp channels.Transport,
 ) *AdminHandler {
-	return &AdminHandler{registry: reg, accounts: pool, sessions: sm, logs: lr, metrics: ma}
+	return &AdminHandler{
+		registry:    reg,
+		accounts:    pool,
+		sessions:    sm,
+		logs:        lr,
+		metrics:     ma,
+		transport:   tp,
+		loginDrafts: make(map[string]accountLoginDraft),
+	}
 }
 
 type channelView struct {
-	ID             string `json:"id"`
-	InboundPath    string `json:"inbound_path"`
-	HasAuthFlow    bool   `json:"has_auth_flow"`
-	SessionTTLSecs int64  `json:"session_ttl_secs"`
-	MaxPerAccount  int    `json:"max_per_account"`
-	MaxConcurrent  int    `json:"max_concurrent_per_session"`
-	ActiveSessions int    `json:"active_sessions"`
+	ID             string                       `json:"id"`
+	InboundPath    string                       `json:"inbound_path"`
+	HasAuthFlow    bool                         `json:"has_auth_flow"`
+	SessionTTLSecs int64                        `json:"session_ttl_secs"`
+	MaxPerAccount  int                          `json:"max_per_account"`
+	MaxConcurrent  int                          `json:"max_concurrent_per_session"`
+	ActiveSessions int                          `json:"active_sessions"`
+	AuthMethods    []channels.AccountAuthMethod `json:"auth_methods"`
 }
 
 func (h *AdminHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +73,7 @@ func (h *AdminHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
 			InboundPath:    a.InboundPathPrefix(),
 			HasAuthFlow:    a.AuthFlow() != nil,
 			ActiveSessions: counts[a.ID()],
+			AuthMethods:    accountAuthMethods(a),
 		}
 		if policy != nil {
 			v.SessionTTLSecs = int64(policy.SessionTTL().Seconds())
@@ -127,12 +144,42 @@ type updateAccountReq struct {
 
 func (h *AdminHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 	var req createAccountReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeAdminJSON(r, &req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return
 	}
-	if req.ChannelID == "" || req.Name == "" || req.Credential == "" {
-		writeJSONError(w, http.StatusBadRequest, "channel_id, name, credential required")
+	req.ChannelID = strings.TrimSpace(req.ChannelID)
+	req.Name = strings.TrimSpace(req.Name)
+	req.Credential = strings.TrimSpace(req.Credential)
+	if req.ChannelID == "" || req.Credential == "" {
+		writeJSONError(w, http.StatusBadRequest, "channel_id, credential required")
+		return
+	}
+	name := req.Name
+	credential := req.Credential
+	metadata := cloneMetadata(req.Metadata)
+	if h.registry != nil {
+		if adapter, ok := h.registry.Get(req.ChannelID); ok {
+			if importer, ok := adapter.(channels.AccountCredentialImporter); ok {
+				imported, err := importer.ImportAccountCredential(req.Credential)
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				if imported == nil || strings.TrimSpace(imported.Credential) == "" {
+					writeJSONError(w, http.StatusBadRequest, "credential import failed")
+					return
+				}
+				credential = strings.TrimSpace(imported.Credential)
+				if name == "" {
+					name = strings.TrimSpace(imported.Name)
+				}
+				metadata = mergeMetadata(metadata, imported.Metadata)
+			}
+		}
+	}
+	if name == "" {
+		writeJSONError(w, http.StatusBadRequest, "name required")
 		return
 	}
 	active := true
@@ -146,8 +193,8 @@ func (h *AdminHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	rec := &accounts.Record{
 		ChannelID:        req.ChannelID,
-		Name:             req.Name,
-		Credential:       req.Credential,
+		Name:             name,
+		Credential:       credential,
 		Priority:         req.Priority,
 		RPMLimit:         req.RPMLimit,
 		QuotaTotal:       quotaTotal,
@@ -155,7 +202,7 @@ func (h *AdminHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 		QuotaUsed:        quotaUsed,
 		QuotaPeriodStart: quotaStart,
 		IsActive:         active,
-		Metadata:         req.Metadata,
+		Metadata:         metadata,
 	}
 	if err := h.accounts.Repo().Create(rec); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -277,6 +324,9 @@ func (h *AdminHandler) ListLogs(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if entries == nil {
+		entries = []logs.Entry{}
 	}
 	writeJSON(w, http.StatusOK, entries)
 }

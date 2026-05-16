@@ -20,8 +20,9 @@ import (
 const (
 	ID = "freebuff"
 
-	defaultBaseURL = "https://www.codebuff.com"
-	userAgent      = "any-reverse/freebuff"
+	defaultBaseURL     = "https://www.codebuff.com"
+	defaultAuthBaseURL = "https://freebuff.com"
+	userAgent          = "any-reverse/freebuff"
 
 	agentID = "base2-free"
 
@@ -44,11 +45,13 @@ var (
 type Option func(*Adapter)
 
 type Adapter struct {
-	baseURL    string
-	sessionTTL time.Duration
+	baseURL     string
+	authBaseURL string
+	sessionTTL  time.Duration
 
-	mu       sync.Mutex
-	runtimes map[string]runtime
+	mu            sync.Mutex
+	runtimes      map[string]runtime
+	loginSessions map[string]accountLoginSession
 }
 
 type runtime struct {
@@ -60,9 +63,11 @@ type runtime struct {
 
 func New(opts ...Option) *Adapter {
 	a := &Adapter{
-		baseURL:    defaultBaseURL,
-		sessionTTL: 6 * time.Hour,
-		runtimes:   make(map[string]runtime),
+		baseURL:       defaultBaseURL,
+		authBaseURL:   defaultAuthBaseURL,
+		sessionTTL:    6 * time.Hour,
+		runtimes:      make(map[string]runtime),
+		loginSessions: make(map[string]accountLoginSession),
 	}
 	for _, opt := range opts {
 		opt(a)
@@ -74,6 +79,14 @@ func WithBaseURL(raw string) Option {
 	return func(a *Adapter) {
 		if normalized := normalizeBaseURL(raw); normalized != "" {
 			a.baseURL = normalized
+		}
+	}
+}
+
+func WithAuthBaseURL(raw string) Option {
+	return func(a *Adapter) {
+		if normalized := normalizeBaseURL(raw); normalized != "" {
+			a.authBaseURL = normalized
 		}
 	}
 }

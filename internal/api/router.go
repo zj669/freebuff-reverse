@@ -9,6 +9,9 @@ func BuildRouter(admin *AdminHandler, proxy *ProxyHandler, web fs.FS) *http.Serv
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/admin/channels", admin.ListChannels)
+	mux.HandleFunc("POST /api/admin/channels/{id}/account-logins", admin.StartAccountLogin)
+	mux.HandleFunc("GET /api/admin/channels/{id}/account-logins/{sessionID}", admin.PollAccountLogin)
+	mux.HandleFunc("POST /api/admin/channels/{id}/account-logins/{sessionID}/complete", admin.CompleteAccountLogin)
 	mux.HandleFunc("GET /api/admin/accounts", admin.ListAccounts)
 	mux.HandleFunc("POST /api/admin/accounts", admin.CreateAccount)
 	mux.HandleFunc("PUT /api/admin/accounts/{id}", admin.UpdateAccount)
