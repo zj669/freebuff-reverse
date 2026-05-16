@@ -1,0 +1,3 @@
+{"file":".trellis/spec/backend/provider-integration-boundaries.md","reason":"Verify reclaim logic stays provider-owned and does not leak into API/model listing."}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Verify every session acquisition/reclaim path releases leases/slots correctly."}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Verify persisted state updates remain additive and redacted."}
