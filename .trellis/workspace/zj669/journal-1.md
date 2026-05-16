@@ -284,3 +284,36 @@ Updated session acquisition so saturated sessions no longer cause premature wait
 ### Next Steps
 
 - None - task complete
+
+
+## Session 8: FreeBuff async side effects
+
+**Date**: 2026-05-17
+**Task**: FreeBuff async side effects
+**Branch**: `main`
+
+### Summary
+
+Moved FreeBuff ADS and run finalization side effects onto bounded adapter-owned async queues; added BackgroundRunner startup wiring, sanitized async logs, enqueue phase timing, queue-full fallback behavior, and regression coverage for slow/failed/saturated side effects.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `3226d2a` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete

@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 7
+- **Total Sessions**: 8
 - **Last Active**: 2026-05-17
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~286 | Active |
+| `journal-1.md` | ~319 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 8 | 2026-05-17 | FreeBuff async side effects | `3226d2a` | `main` |
 | 7 | 2026-05-17 | FreeBuff session saturation acquisition | `6f39118`, `80d0469` | `main` |
 | 6 | 2026-05-16 | FreeBuff phase timing observability | `3486e54` | `main` |
 | 5 | 2026-05-16 | freebuff HAR anti-detection implementation | `dd9bcff` | `main` |
