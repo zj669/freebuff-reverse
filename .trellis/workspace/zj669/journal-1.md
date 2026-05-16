@@ -394,3 +394,45 @@ Added opt-in request-scoped transport reuse for FreeBuff control-plane calls and
 ### Next Steps
 
 - Continue remaining child task: `05-16-freebuff-frontend-account-pools-dashboard`.
+
+
+## Session 11: FreeBuff operations console and roadmap closeout
+
+**Date**: 2026-05-17
+**Task**: FreeBuff operations console refactor
+**Branch**: `main`
+
+### Summary
+
+Completed the final frontend child task and closed the parent latency/phase-timing roadmap. The admin frontend now exposes the FreeBuffReverse-native operator model through five primary destinations: Dashboard, Account Pools, Sessions, Traffic, and Settings.
+
+### Main Changes
+
+- Replaced the old channel-first navigation/routes with the five FreeBuffReverse operations pages and moved login fallback to `/dashboard`.
+- Consolidated FreeBuff account status and account management into Account Pools, preserving create/edit/delete, batch operations, GitHub auto-login/import, refresh, quota, RPM, priority, and session-concurrency controls.
+- Added shared FreeBuff operations view-model helpers for scheduler snapshots, pool/state tones, quotas, account/session joins, and traffic formatting.
+- Enriched Dashboard, Sessions, Traffic, and Settings with scheduler state, pool/state diagnostics, RPM/TPM, request logs/events, read-only scheduler/runtime settings, and API key management.
+- Removed legacy top-level Overview, Channels, and Logs pages from the routed frontend.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `effa0b7` | feat: add FreeBuff operations console |
+
+### Testing
+
+- [OK] `cd webui && npm run type-check`
+- [OK] `cd webui && npm run lint`
+- [OK] `cd webui && npm run build`
+- [OK] `git diff --check`
+- [OK] `go test ./...`
+- [OK] GitNexus detect changes reviewed; final risk was `HIGH` from the expected frontend IA rewrite.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - parent roadmap task complete

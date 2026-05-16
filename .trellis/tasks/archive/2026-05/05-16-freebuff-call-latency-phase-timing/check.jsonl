@@ -1,0 +1,6 @@
+{"check":"go test ./...","status":"passed","notes":"Final integration run passed after the frontend operations console build regenerated embedded web assets."}
+{"check":"cd webui && npm run type-check","status":"passed","notes":"Frontend type-check passed for the final child phase."}
+{"check":"cd webui && npm run lint","status":"passed","notes":"Frontend lint passed after extracting the confirmation store."}
+{"check":"cd webui && npm run build","status":"passed","notes":"Single-file web build passed and updated web/index.html."}
+{"check":"git diff --check","status":"passed","notes":"No whitespace errors in final diff."}
+{"check":"gitnexus detect_changes --scope all","status":"reviewed","notes":"Final frontend child reported HIGH expected risk from full operations-console IA rewrite; prior backend child phases were individually validated and committed."}

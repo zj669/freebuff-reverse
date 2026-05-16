@@ -1,0 +1,5 @@
+{"file":".trellis/spec/backend/index.md","reason":"Applied backend package guidance across timing, scheduler, transport, and side-effect phases."}
+{"file":".trellis/spec/backend/freebuffreverse-contracts.md","reason":"Kept FreeBuff scheduler/session/account contracts aligned with the new FreeBuffReverse product model."}
+{"file":".trellis/spec/frontend/index.md","reason":"Applied frontend package guidance for the final operations console phase."}
+{"file":".trellis/spec/frontend/freebuffreverse-operations-console.md","reason":"Completed the frontend IA refactor after backend scheduler contracts stabilized."}
+{"file":".trellis/spec/guides/index.md","reason":"Used Trellis phased child-task workflow and validation gates."}

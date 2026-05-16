@@ -1,0 +1,6 @@
+{"check":"cd webui && npm run type-check","status":"passed","notes":"TypeScript noEmit completed without errors."}
+{"check":"cd webui && npm run lint","status":"passed","notes":"ESLint completed without warnings after extracting confirmation store."}
+{"check":"cd webui && npm run build","status":"passed","notes":"Vite single-file build regenerated web/index.html."}
+{"check":"git diff --check","status":"passed","notes":"No whitespace errors."}
+{"check":"go test ./...","status":"passed","notes":"Backend packages and embedded web package compile against regenerated web/index.html."}
+{"check":"gitnexus detect_changes --scope all","status":"reviewed","notes":"Reported HIGH risk from expected frontend IA rewrite touching navigation, pages, FreeBuff store, and account form flows."}
