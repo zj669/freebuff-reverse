@@ -317,3 +317,36 @@ Moved FreeBuff ADS and run finalization side effects onto bounded adapter-owned 
 ### Next Steps
 
 - None - task complete
+
+
+## Session 9: FreeBuff premium account scheduler
+
+**Date**: 2026-05-17
+**Task**: FreeBuff premium account scheduler
+**Branch**: `main`
+
+### Summary
+
+Added provider-owned FreeBuff premium/unlimited scheduler with bounded admission, account pool ordering, scheduler snapshot endpoint, and 429 capacity handling.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `65297e5` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
