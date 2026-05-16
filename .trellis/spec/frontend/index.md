@@ -92,6 +92,12 @@ The admin UI consumes only these endpoints — see `internal/api/router.go`:
 | `GET` | `/api/admin/freebuff/accounts` | FreeBuff accounts enriched with upstream quota/session snapshots |
 | `POST` | `/api/admin/freebuff/accounts/{id}/refresh` | refresh one FreeBuff account state |
 | `POST` | `/api/admin/freebuff/accounts/refresh` | refresh all active FreeBuff account states |
+| `POST` | `/api/admin/freebuff/accounts/github-auto-login` | import/login FreeBuff accounts through GitHub credentials |
+| `GET` | `/api/admin/freebuff/proxies` | list redacted FreeBuff proxy-pool entries |
+| `POST` | `/api/admin/freebuff/proxies` | create one proxy-pool entry |
+| `POST` | `/api/admin/freebuff/proxies/import` | import proxy-pool entries from pasted text |
+| `PUT` | `/api/admin/freebuff/proxies/{id}` | update proxy-pool entry metadata/enabled state |
+| `DELETE` | `/api/admin/freebuff/proxies/{id}` | delete one proxy-pool entry |
 | `GET` | `/api/admin/auth-keys` | list redacted client auth keys |
 | `POST` | `/api/admin/auth-keys` | create one `sk-...` client auth key |
 | `DELETE` | `/api/admin/auth-keys/{id}` | delete one client auth key |

@@ -172,6 +172,22 @@ export const accountsApi = {
 };
 ```
 
+Account inputs may include FreeBuff proxy binding fields when used by the FreeBuff account onboarding/edit flow:
+
+```ts
+export interface AccountInput {
+  channel_id: string;
+  credential: string;
+  display_name?: string;
+  metadata?: Record<string, unknown>;
+  proxy_id?: string;
+  clear_proxy?: boolean;
+}
+```
+
+Pages must not write `metadata.proxy_id` directly. The typed `proxy_id` and `clear_proxy`
+fields are the account-binding contract; backend responses expose `proxy_binding`.
+
 ```ts
 // webui/src/services/api/sessions.ts
 import { apiClient } from './client';
@@ -242,6 +258,50 @@ Service modules **must not**:
 - Cache responses (caching is the store's job).
 - Call other service modules.
 - Read from Zustand or React contexts.
+
+### FreeBuff Proxy Pool APIs
+
+FreeBuff proxy pool calls live in the FreeBuff service module, with state owned by a
+dedicated store such as `useProxyPoolStore`:
+
+```ts
+export const freebuffApi = {
+  listProxies: () => apiClient.get<FreeBuffProxy[]>('/api/admin/freebuff/proxies'),
+  createProxy: (input: FreeBuffProxyInput) =>
+    apiClient.post<FreeBuffProxy>('/api/admin/freebuff/proxies', input),
+  importProxies: (input: { text: string }) =>
+    apiClient.post<FreeBuffProxyImportResult>('/api/admin/freebuff/proxies/import', input),
+  updateProxy: (id: string, input: Partial<FreeBuffProxyInput>) =>
+    apiClient.put<FreeBuffProxy>(`/api/admin/freebuff/proxies/${encodeURIComponent(id)}`, input),
+  deleteProxy: (id: string) =>
+    apiClient.delete<void>(`/api/admin/freebuff/proxies/${encodeURIComponent(id)}`),
+};
+```
+
+The browser-visible proxy model must use redacted URLs only:
+
+```ts
+export interface FreeBuffProxy {
+  id: string;
+  name: string;
+  url_redacted: string;
+  scheme: string;
+  host: string;
+  port?: number;
+  username?: string;
+  is_active: boolean;
+  notes?: string;
+  created_at: number;
+  updated_at: number;
+}
+```
+
+Rules:
+
+- Settings and account dialogs call store actions, not `freebuffApi` directly.
+- `FreeBuffProxyInput.proxy_url` is write-only UI input. Do not store full URLs in Zustand after create/import succeeds.
+- Account Pools renders `Account.proxy_binding`, not raw metadata.
+- Disabled/missing bindings render explicit status labels and must not be converted to direct/no-proxy in the frontend.
 
 ### Channel Account Onboarding APIs
 
