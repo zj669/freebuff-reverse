@@ -1,12 +1,15 @@
 package freebuff
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,10 +24,36 @@ type recordedRequest struct {
 	Body    []byte
 }
 
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 type sequenceTransport struct {
 	t        *testing.T
+	mu       sync.Mutex
 	requests []recordedRequest
 	respond  func(*channels.OutboundRequest, int) (*channels.OutboundResponse, error)
+}
+
+type failingTransport struct {
+	err error
+}
+
+func (tp failingTransport) Do(context.Context, *channels.OutboundRequest) (*channels.OutboundResponse, error) {
+	return nil, tp.err
 }
 
 func (tp *sequenceTransport) Do(_ context.Context, req *channels.OutboundRequest) (*channels.OutboundResponse, error) {
@@ -32,6 +61,7 @@ func (tp *sequenceTransport) Do(_ context.Context, req *channels.OutboundRequest
 	if req == nil {
 		tp.t.Fatal("nil request")
 	}
+	tp.mu.Lock()
 	idx := len(tp.requests)
 	tp.requests = append(tp.requests, recordedRequest{
 		Method:  req.Method,
@@ -39,6 +69,7 @@ func (tp *sequenceTransport) Do(_ context.Context, req *channels.OutboundRequest
 		Headers: req.Headers.Clone(),
 		Body:    append([]byte(nil), req.Body...),
 	})
+	tp.mu.Unlock()
 	resp, err := tp.respond(req, idx)
 	if err != nil {
 		if defaultResp := tp.defaultRespond(req); defaultResp != nil {
@@ -47,6 +78,55 @@ func (tp *sequenceTransport) Do(_ context.Context, req *channels.OutboundRequest
 		return nil, err
 	}
 	return resp, nil
+}
+
+func runAsyncSideEffects(t *testing.T, a *Adapter) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("async side effects worker did not stop")
+		}
+	})
+}
+
+func waitForCondition(t *testing.T, label string, condition func() bool) {
+	t.Helper()
+	deadline := time.After(time.Second)
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if condition() {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("timed out waiting for %s", label)
+		case <-tick.C:
+		}
+	}
+}
+
+func captureProcessLog(t *testing.T) *lockedBuffer {
+	t.Helper()
+	var buf lockedBuffer
+	originalWriter := log.Writer()
+	originalFlags := log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(originalWriter)
+		log.SetFlags(originalFlags)
+	})
+	return &buf
 }
 
 func (tp *sequenceTransport) defaultRespond(req *channels.OutboundRequest) *channels.OutboundResponse {
@@ -597,7 +677,9 @@ func TestRefreshAccountStateCapturesNoneStatusWithoutDefaultModel(t *testing.T) 
 
 func TestPrepareOutboundCreatesRunAndInjectsMetadata(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
+	runAsyncSideEffects(t, a)
 	tp := &sequenceTransport{t: t}
+	var stateMu sync.Mutex
 	var joinChecked, runStarted, stepRecorded, runFinished bool
 	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
 		path := mustPath(t, req.URL)
@@ -631,7 +713,9 @@ func TestPrepareOutboundCreatesRunAndInjectsMetadata(t *testing.T) {
 			}
 			return jsonResponse(200, map[string]any{"runId": "run-1"}), nil
 		case req.Method == http.MethodPost && strings.Contains(path, "/api/v1/agent-runs/") && strings.Contains(path, "/steps") && strings.Contains(string(req.Body), `"stepNumber":2`):
+			stateMu.Lock()
 			stepRecorded = true
+			stateMu.Unlock()
 			var body map[string]any
 			if err := json.Unmarshal(req.Body, &body); err != nil {
 				t.Fatalf("decode step body: %v", err)
@@ -641,7 +725,9 @@ func TestPrepareOutboundCreatesRunAndInjectsMetadata(t *testing.T) {
 			}
 			return jsonResponse(200, map[string]any{"stepId": "step-1"}), nil
 		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(string(req.Body), "FINISH") && strings.Contains(string(req.Body), "run-1"):
+			stateMu.Lock()
 			runFinished = true
+			stateMu.Unlock()
 			var body map[string]any
 			if err := json.Unmarshal(req.Body, &body); err != nil {
 				t.Fatalf("decode finish body: %v", err)
@@ -694,6 +780,13 @@ func TestPrepareOutboundCreatesRunAndInjectsMetadata(t *testing.T) {
 	if err := a.Finalize(context.Background(), lease, channels.FinalizeOutcome{Status: 200, Class: channels.ClassOk}); err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
+	waitForCondition(t, "async finalization", func() bool {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		return stepRecorded && runFinished
+	})
+	stateMu.Lock()
+	defer stateMu.Unlock()
 	if !joinChecked || !runStarted || !stepRecorded || !runFinished {
 		t.Fatalf("join=%v runStart=%v step=%v finish=%v, want all true", joinChecked, runStarted, stepRecorded, runFinished)
 	}
@@ -753,8 +846,11 @@ func TestPrepareOutboundUsesModelSpecificAgent(t *testing.T) {
 
 func TestFinalizeUsesRunIDFromOutcomeRequest(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
+	runAsyncSideEffects(t, a)
 	tp := &sequenceTransport{t: t}
 	var runCount int
+	var finishedMu sync.Mutex
+	finished := map[string]bool{}
 	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
 		path := mustPath(t, req.URL)
 		switch {
@@ -780,6 +876,9 @@ func TestFinalizeUsesRunIDFromOutcomeRequest(t *testing.T) {
 			if runID != "run-a" && runID != "run-b" {
 				t.Fatalf("finished runId = %v, want run-a or run-b", body["runId"])
 			}
+			finishedMu.Lock()
+			finished[runID] = true
+			finishedMu.Unlock()
 			return jsonResponse(200, map[string]any{"ok": true}), nil
 		}
 		return nil, errors.New("unexpected request")
@@ -816,11 +915,18 @@ func TestFinalizeUsesRunIDFromOutcomeRequest(t *testing.T) {
 	if err := a.Finalize(context.Background(), lease, channels.FinalizeOutcome{Request: outB, Status: 200, Class: channels.ClassOk}); err != nil {
 		t.Fatalf("finalize B: %v", err)
 	}
+	waitForCondition(t, "both async finalizers", func() bool {
+		finishedMu.Lock()
+		defer finishedMu.Unlock()
+		return finished["run-a"] && finished["run-b"]
+	})
 }
 
 func TestPrepareStreamOutboundCreatesRunAndPreservesStream(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
+	runAsyncSideEffects(t, a)
 	tp := &sequenceTransport{t: t}
+	var stateMu sync.Mutex
 	var runStarted, stepRecorded, runFinished bool
 	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
 		path := mustPath(t, req.URL)
@@ -837,10 +943,14 @@ func TestPrepareStreamOutboundCreatesRunAndPreservesStream(t *testing.T) {
 			runStarted = true
 			return jsonResponse(200, map[string]any{"runId": "run-stream"}), nil
 		case req.Method == http.MethodPost && strings.Contains(path, "/api/v1/agent-runs/") && strings.Contains(path, "/steps") && strings.Contains(string(req.Body), `"status":"completed"`) && strings.Contains(string(req.Body), `"stepNumber":2`):
+			stateMu.Lock()
 			stepRecorded = true
+			stateMu.Unlock()
 			return jsonResponse(200, map[string]any{"stepId": "step-stream"}), nil
 		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(string(req.Body), "FINISH") && strings.Contains(string(req.Body), "run-stream"):
+			stateMu.Lock()
 			runFinished = true
+			stateMu.Unlock()
 			var body map[string]any
 			if err := json.Unmarshal(req.Body, &body); err != nil {
 				t.Fatalf("decode finish body: %v", err)
@@ -895,8 +1005,193 @@ func TestPrepareStreamOutboundCreatesRunAndPreservesStream(t *testing.T) {
 	if err := a.Finalize(context.Background(), lease, channels.FinalizeOutcome{Status: 200, Class: channels.ClassOk}); err != nil {
 		t.Fatalf("finalize: %v", err)
 	}
+	waitForCondition(t, "async stream finalization", func() bool {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		return stepRecorded && runFinished
+	})
+	stateMu.Lock()
+	defer stateMu.Unlock()
 	if !runStarted || !stepRecorded || !runFinished {
 		t.Fatalf("runStart=%v step=%v finish=%v, want all true", runStarted, stepRecorded, runFinished)
+	}
+}
+
+func TestPrepareOutboundDropsADSWhenQueueFull(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"), WithAsyncSideEffectLimits(1, 1))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session":
+			return &channels.OutboundResponse{Status: http.StatusNoContent, Headers: http.Header{}}, nil
+		case req.Method == http.MethodPost && path == "/api/v1/freebuff/session":
+			return jsonResponse(200, map[string]any{
+				"status":     "active",
+				"instanceId": "inst-1",
+				"model":      "minimax/minimax-m2.7",
+			}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(string(req.Body), agentID) && strings.Contains(string(req.Body), "START"):
+			return jsonResponse(200, map[string]any{"runId": "run-queue-full"}), nil
+		}
+		return nil, errors.New("unexpected request")
+	}
+
+	state, err := a.CreateSession(context.Background(), account(), "freebuff|minimax/minimax-m2.7", tp)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	lease := channels.NewLease("sess-1", "acc-1", ID, "freebuff|minimax/minimax-m2.7", state, func(channels.Verdict) {})
+	trace := phasetiming.New(time.Now())
+	ctx := phasetiming.ContextWithTrace(context.Background(), trace)
+	_, err = a.PrepareOutbound(ctx, lease, &channels.InboundRequest{
+		ChannelID: ID,
+		Method:    http.MethodPost,
+		Path:      "/v1/chat/completions",
+		Headers:   http.Header{},
+		Body:      []byte(`{"model":"minimax-m2.7","messages":[{"role":"user","content":"hi"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("prepare outbound: %v", err)
+	}
+	snapshot := trace.Snapshot()
+	if got, ok := snapshot["freebuff_ads_async"].(bool); !ok || !got {
+		t.Fatalf("freebuff_ads_async = %#v, want true in %+v", snapshot["freebuff_ads_async"], snapshot)
+	}
+	if got, ok := snapshot["freebuff_ads_enqueued"].(bool); !ok || got {
+		t.Fatalf("freebuff_ads_enqueued = %#v, want false when queue is full in %+v", snapshot["freebuff_ads_enqueued"], snapshot)
+	}
+}
+
+func TestPrepareStreamOutboundDoesNotWaitForSlowADS(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"), WithAsyncSideEffectLimits(4, 1))
+	runAsyncSideEffects(t, a)
+	tp := &sequenceTransport{t: t}
+	adsStarted := make(chan struct{})
+	releaseADS := make(chan struct{})
+	var adsOnce sync.Once
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(releaseADS) })
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		switch {
+		case req.Method == http.MethodPost && path == "/api/v1/ads":
+			adsOnce.Do(func() { close(adsStarted) })
+			<-releaseADS
+			return jsonResponse(200, map[string]any{"impUrl": "https://ads.test/imp"}), nil
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session":
+			return &channels.OutboundResponse{Status: http.StatusNoContent, Headers: http.Header{}}, nil
+		case req.Method == http.MethodPost && path == "/api/v1/freebuff/session":
+			return jsonResponse(200, map[string]any{
+				"status":     "active",
+				"instanceId": "inst-1",
+				"model":      "minimax/minimax-m2.7",
+			}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(string(req.Body), agentID) && strings.Contains(string(req.Body), "START"):
+			return jsonResponse(200, map[string]any{"runId": "run-stream"}), nil
+		}
+		return nil, errors.New("unexpected request")
+	}
+
+	state, err := a.CreateSession(context.Background(), account(), "freebuff|minimax/minimax-m2.7", tp)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	select {
+	case <-adsStarted:
+	case <-time.After(time.Second):
+		t.Fatal("async ads did not start")
+	}
+
+	lease := channels.NewLease("sess-1", "acc-1", ID, "freebuff|minimax/minimax-m2.7", state, func(channels.Verdict) {})
+	started := time.Now()
+	_, err = a.PrepareStreamOutbound(context.Background(), lease, &channels.InboundRequest{
+		ChannelID: ID,
+		Method:    http.MethodPost,
+		Path:      "/v1/chat/completions",
+		Headers:   http.Header{},
+		Body:      []byte(`{"model":"minimax-m2.7","stream":true,"messages":[{"role":"user","content":"hi"}]}`),
+	})
+	elapsed := time.Since(started)
+	releaseOnce.Do(func() { close(releaseADS) })
+	if err != nil {
+		t.Fatalf("prepare stream outbound: %v", err)
+	}
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("prepare stream took %s while ads was blocked, want bounded enqueue cost", elapsed)
+	}
+}
+
+func TestFinalizeEnqueuesWithoutRemoteCallOnCallerPath(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"), WithAsyncSideEffectLimits(1, 1))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session":
+			return &channels.OutboundResponse{Status: http.StatusNoContent, Headers: http.Header{}}, nil
+		case req.Method == http.MethodPost && path == "/api/v1/freebuff/session":
+			return jsonResponse(200, map[string]any{
+				"status":     "active",
+				"instanceId": "inst-1",
+				"model":      "minimax/minimax-m2.7",
+			}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(string(req.Body), agentID) && strings.Contains(string(req.Body), "START"):
+			return jsonResponse(200, map[string]any{"runId": "run-finalize"}), nil
+		}
+		return nil, errors.New("unexpected request")
+	}
+
+	state, err := a.CreateSession(context.Background(), account(), "freebuff|minimax/minimax-m2.7", tp)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	lease := channels.NewLease("sess-1", "acc-1", ID, "freebuff|minimax/minimax-m2.7", state, func(channels.Verdict) {})
+	out, err := a.PrepareOutbound(context.Background(), lease, &channels.InboundRequest{
+		ChannelID: ID,
+		Method:    http.MethodPost,
+		Path:      "/v1/chat/completions",
+		Headers:   http.Header{},
+		Body:      []byte(`{"model":"minimax-m2.7","messages":[{"role":"user","content":"hi"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("prepare outbound: %v", err)
+	}
+
+	started := time.Now()
+	if err := a.Finalize(context.Background(), lease, channels.FinalizeOutcome{Request: out, Status: 200, Class: channels.ClassOk}); err != nil {
+		t.Fatalf("finalize: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 50*time.Millisecond {
+		t.Fatalf("finalize took %s, want enqueue-only caller path", elapsed)
+	}
+	if got := len(a.async.finalize); got != 1 {
+		t.Fatalf("finalize queue length = %d, want 1", got)
+	}
+}
+
+func TestAsyncADSErrorIsSanitizedInProcessLog(t *testing.T) {
+	buf := captureProcessLog(t)
+	a := New(WithAsyncSideEffectLimits(2, 1))
+	runAsyncSideEffects(t, a)
+	queued := a.sendAdsWithMessage(
+		context.Background(),
+		failingTransport{err: errors.New("upstream ads unavailable")},
+		"https://codebuff.test",
+		"secret-token",
+		"ads-session",
+		generateDeviceProfile(),
+		"secret prompt that must not be logged",
+	)
+	if !queued {
+		t.Fatal("ads job was not queued")
+	}
+	waitForCondition(t, "async ads failure log", func() bool {
+		return strings.Contains(buf.String(), "freebuff: async ads failed")
+	})
+	logs := buf.String()
+	if strings.Contains(logs, "secret prompt") || strings.Contains(logs, "secret-token") {
+		t.Fatalf("process log leaked sensitive data: %s", logs)
 	}
 }
 

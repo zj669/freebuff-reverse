@@ -431,6 +431,109 @@ When streaming is implemented:
 
 For provider protocol conversion, add only the side of the contract that is needed. A provider that only rewrites SSE frames should implement `StreamRewriter`; do not add a synchronous response rewriter just because its stream path needs Anthropic/OpenAI event translation. Non-stream `/v1/messages` support requires an explicit buffered response-rewrite contract and should be a separate design step.
 
+### Scenario: Provider async side effects
+
+#### 1. Scope / Trigger
+
+- Trigger: moving provider-owned side effects such as ADS, run accounting, or finalization off the request critical path.
+- Applies to optional adapter workers under `internal/channels/<provider>/`, generic adapter startup wiring in `cmd/gateway`, phase timing metadata, and sanitized process logs.
+
+#### 2. Signatures
+
+```go
+type BackgroundRunner interface {
+    Run(ctx context.Context)
+}
+
+type Finalizer interface {
+    Finalize(ctx context.Context, lease *Lease, outcome FinalizeOutcome) error
+}
+```
+
+FreeBuff adapter-owned options may expose test/control hooks such as:
+
+```go
+func WithAsyncSideEffectLimits(adsQueueSize, finalizeQueueSize int) Option
+```
+
+#### 3. Contracts
+
+- Generic startup may discover `channels.BackgroundRunner` and start `Run(ctx)` for registered adapters. It must not import concrete providers or branch on provider IDs.
+- Provider workers must be bounded by queue size, semaphore, or equivalent backpressure. Unbounded goroutine-per-request fanout is not allowed.
+- ADS is best-effort. Queue-full ADS work may be dropped, but the drop must be logged without prompt text, credentials, bearer tokens, or raw bodies.
+- Finalization is more important than ADS. Queue-full finalization must use a short inline fallback or emit a high-signal dropped-finalizer log.
+- `Finalize` must copy immutable run/account/request data before enqueueing. It must not capture mutable lease/session state for later unsafe reads.
+- Async worker errors go to sanitized process logs. Main request success/failure and request-log accounting still happen once on the request path.
+- Phase timing keys for async work use provider-owned names such as `freebuff_ads_enqueue_ms`, `freebuff_finalize_enqueue_ms`, `freebuff_ads_async`, and `freebuff_ads_enqueued`.
+- Redaction must cover bearer tokens and provider run IDs in paths such as `/api/v1/agent-runs/<run_id>/steps`.
+
+#### 4. Validation & Error Matrix
+
+| Condition | Required behavior |
+|---|---|
+| ADS transport is slow | `PrepareOutbound` / `PrepareStreamOutbound` pays enqueue cost only |
+| ADS queue is full | drop ADS, log `queue_full`, continue model request |
+| ADS worker returns an error | process log records sanitized provider/stage error |
+| Finalizer transport is slow | `Finalize` returns after enqueue or bounded fallback |
+| Finalizer queue is full | run short inline fallback or log explicit dropped/fallback reason |
+| Worker context is canceled | `Run(ctx)` exits without leaking worker goroutines |
+| Async error includes `Bearer <token>` | log contains `Bearer <redacted>` |
+| Async error includes provider run ID path | log contains `/api/v1/agent-runs/<redacted>/...` |
+
+#### 5. Good / Base / Bad Cases
+
+- Good: FreeBuff ADS enqueue records `freebuff_ads_enqueue_ms` and returns before remote ADS requests finish.
+- Good: FreeBuff finalization copies `runID`, transport, credential, status, message ID, and timestamps into a `finalizeJob` before enqueue.
+- Base: finalizer queue full runs a bounded inline fallback and returns its error to orchestration if the fallback fails.
+- Bad: a goroutine captures `*channels.Lease` and reads `lease.State` after the request path has released the lease.
+- Bad: process logs include raw prompts, `secret-token`, `Authorization`, or unredacted provider run IDs.
+
+#### 6. Tests Required
+
+- Adapter test proves slow ADS does not delay `PrepareOutbound` or `PrepareStreamOutbound`.
+- Adapter test proves ADS queue full drops without blocking and logs sanitized `queue_full`.
+- Adapter test proves ADS worker errors are logged with bearer tokens redacted.
+- Adapter test proves slow finalization does not delay the caller beyond enqueue/bounded cost.
+- Adapter test proves finalizer queue full fallback logs without run IDs.
+- Adapter test proves finalizer error redaction for provider run paths and bearer tokens.
+- Gateway or command test proves adapter `BackgroundRunner` wiring still builds without importing provider packages directly.
+
+#### 7. Wrong vs Correct
+
+Wrong:
+
+```go
+// Blocks every chat request on non-essential ADS I/O.
+_ = sendAds(ctx, credential, prompt)
+```
+
+Correct:
+
+```go
+if !worker.enqueueADS(job) {
+    log.Printf("freebuff: async ads dropped stage=%s reason=queue_full", job.stage)
+}
+```
+
+Wrong:
+
+```go
+go func() {
+    _ = finalizer.Finish(ctx, lease.State, credential)
+}()
+```
+
+Correct:
+
+```go
+job := finalizeJob{
+    runID: runID,
+    status: status,
+    steps: steps,
+}
+_ = worker.enqueueFinalize(job)
+```
+
 ### Scenario: Anthropic thinking over OpenAI-style upstream streams
 
 #### 1. Scope / Trigger

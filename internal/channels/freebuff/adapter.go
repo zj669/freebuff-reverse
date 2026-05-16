@@ -68,6 +68,7 @@ type Adapter struct {
 	mu            sync.Mutex
 	runtimes      map[string]runtime
 	loginSessions map[string]accountLoginSession
+	async         *asyncSideEffects
 }
 
 type runtime struct {
@@ -94,6 +95,7 @@ func New(opts ...Option) *Adapter {
 		sessionTTL:    time.Hour,
 		runtimes:      make(map[string]runtime),
 		loginSessions: make(map[string]accountLoginSession),
+		async:         newAsyncSideEffects(defaultADSQueueSize, defaultFinalizeQueueSize),
 	}
 	for _, opt := range opts {
 		opt(a)
@@ -125,6 +127,12 @@ func WithSessionTTL(ttl time.Duration) Option {
 	}
 }
 
+func WithAsyncSideEffectLimits(adsQueueSize, finalizeQueueSize int) Option {
+	return func(a *Adapter) {
+		a.async = newAsyncSideEffects(adsQueueSize, finalizeQueueSize)
+	}
+}
+
 func (a *Adapter) ID() string { return ID }
 
 func (a *Adapter) InboundPathPrefix() string { return "/channels/" + ID }
@@ -132,6 +140,8 @@ func (a *Adapter) InboundPathPrefix() string { return "/channels/" + ID }
 func (a *Adapter) SessionPolicy() channels.SessionPolicy { return a }
 
 func (a *Adapter) AuthFlow() channels.AuthFlow { return nil }
+
+func (a *Adapter) Run(ctx context.Context) { a.async.Run(ctx, a) }
 
 func (a *Adapter) SelectionKey(in *channels.InboundRequest) string {
 	if in == nil {
@@ -215,7 +225,7 @@ func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key s
 	if me, meErr := a.fetchMe(ctx, tp, baseURL, acc.Credential); meErr == nil {
 		rt.meProfile = me
 	}
-	a.sendAdsBeforeSession(ctx, tp, baseURL, acc.Credential, rt.adsSessionID, rt.device)
+	_ = a.sendAdsBeforeSession(ctx, tp, baseURL, acc.Credential, rt.adsSessionID, rt.device)
 
 	if session.Status == "active" && session.InstanceID != "" {
 		if session.Model == model {
@@ -351,8 +361,13 @@ func (a *Adapter) PrepareOutbound(ctx context.Context, lease *channels.Lease, in
 
 	userMsg := extractUserMessage(body)
 	adsStarted := time.Now()
-	a.sendAdsWithMessage(ctx, rt.transport, rt.baseURL, rt.credential, rt.adsSessionID, rt.device, userMsg)
+	adsQueued := a.sendAdsWithMessage(ctx, rt.transport, rt.baseURL, rt.credential, rt.adsSessionID, rt.device, userMsg)
 	recordFreeBuffPhase(ctx, "freebuff_ads_ms", adsStarted)
+	recordFreeBuffPhase(ctx, "freebuff_ads_enqueue_ms", adsStarted)
+	if userMsg != "" {
+		recordFreeBuffBool(ctx, "freebuff_ads_async", true)
+		recordFreeBuffBool(ctx, "freebuff_ads_enqueued", adsQueued)
+	}
 
 	runSetupStarted := time.Now()
 	parentRunID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model)
@@ -450,8 +465,13 @@ func (a *Adapter) PrepareStreamOutbound(ctx context.Context, lease *channels.Lea
 
 	userMsg := extractUserMessage(body)
 	adsStarted := time.Now()
-	a.sendAdsWithMessage(ctx, rt.transport, rt.baseURL, rt.credential, rt.adsSessionID, rt.device, userMsg)
+	adsQueued := a.sendAdsWithMessage(ctx, rt.transport, rt.baseURL, rt.credential, rt.adsSessionID, rt.device, userMsg)
 	recordFreeBuffPhase(ctx, "freebuff_ads_ms", adsStarted)
+	recordFreeBuffPhase(ctx, "freebuff_ads_enqueue_ms", adsStarted)
+	if userMsg != "" {
+		recordFreeBuffBool(ctx, "freebuff_ads_async", true)
+		recordFreeBuffBool(ctx, "freebuff_ads_enqueued", adsQueued)
+	}
 
 	runSetupStarted := time.Now()
 	parentRunID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model)
@@ -515,6 +535,12 @@ func recordFreeBuffPhase(ctx context.Context, name string, started time.Time) {
 	}
 }
 
+func recordFreeBuffBool(ctx context.Context, name string, value bool) {
+	if trace := phasetiming.FromContext(ctx); trace != nil {
+		trace.Bool(name, value)
+	}
+}
+
 func (a *Adapter) ClassifyResponse(status int, _ http.Header, bodyPreview []byte) channels.ResponseClass {
 	body := strings.ToLower(string(bodyPreview))
 	if strings.Contains(body, "deployment_outside_hours") {
@@ -556,19 +582,38 @@ func (a *Adapter) Finalize(ctx context.Context, lease *channels.Lease, outcome c
 		return fmt.Errorf("freebuff: runtime not found for finalizer")
 	}
 
-	a.sendHealthz(ctx, rt.transport, rt.baseURL)
-
 	status := "failed"
 	steps := 2
+	job := finalizeJob{
+		transport:  rt.transport,
+		baseURL:    rt.baseURL,
+		credential: rt.credential,
+		runID:      runID,
+		status:     status,
+		steps:      steps,
+		startedAt:  time.Now(),
+	}
 	if outcome.Err == nil && outcome.Class == channels.ClassOk && outcome.Status >= 200 && outcome.Status < 300 {
 		status = "completed"
 		steps = 3
-		messageID := responseMessageID(outcome.Response)
-		if err := a.recordRunStep(ctx, rt.transport, rt.baseURL, rt.credential, runID, messageID, status, 2, time.Now()); err != nil {
-			return err
-		}
+		job.status = status
+		job.steps = steps
+		job.messageID = responseMessageID(outcome.Response)
+		job.recordStep = true
 	}
-	return a.finishRun(ctx, rt.transport, rt.baseURL, rt.credential, runID, status, steps)
+	enqueueStarted := time.Now()
+	if a.async.enqueueFinalize(job) {
+		recordFreeBuffPhase(ctx, "freebuff_finalize_enqueue_ms", enqueueStarted)
+		return nil
+	}
+	recordFreeBuffPhase(ctx, "freebuff_finalize_enqueue_ms", enqueueStarted)
+	logFinalizerQueueFull(status)
+	inlineCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeInlineTimeout)
+	defer cancel()
+	if err := job.run(inlineCtx, a); err != nil {
+		return fmt.Errorf("freebuff: finalize inline fallback: %w", err)
+	}
+	return nil
 }
 
 func responseMessageID(resp *channels.OutboundResponse) string {

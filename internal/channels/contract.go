@@ -73,6 +73,10 @@ type Finalizer interface {
 	Finalize(ctx context.Context, lease *Lease, outcome FinalizeOutcome) error
 }
 
+type BackgroundRunner interface {
+	Run(ctx context.Context)
+}
+
 type SessionPolicy interface {
 	SelectionKey(in *InboundRequest) string
 	SessionTTL() time.Duration

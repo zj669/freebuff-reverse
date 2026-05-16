@@ -481,37 +481,50 @@ func extractImpressionURL(resp *channels.OutboundResponse) string {
 	return decoded.ImpURL
 }
 
-func (a *Adapter) sendAdsBeforeSession(ctx context.Context, tp channels.Transport, baseURL, credential, adsSessionID string, dp deviceProfile) {
-	emptyMsg := []map[string]any{}
-	for _, provider := range []string{"gravity", "zeroclick"} {
-		resp, err := a.doAdsRequest(ctx, tp, baseURL, credential, buildAdsBody(provider, adsSessionID, emptyMsg, "waiting_room", dp))
-		if err != nil {
-			continue
-		}
-		if provider == "zeroclick" {
-			if impURL := extractImpressionURL(resp); impURL != "" {
-				_ = a.postAdImpression(ctx, tp, baseURL, credential, impURL, "LITE")
-			}
-		}
+func (a *Adapter) sendAdsBeforeSession(ctx context.Context, tp channels.Transport, baseURL, credential, adsSessionID string, dp deviceProfile) bool {
+	if err := ctx.Err(); err != nil {
+		return false
 	}
+	emptyMsg := []map[string]any{}
+	job := adsJob{
+		stage:        "before_session",
+		transport:    tp,
+		baseURL:      baseURL,
+		credential:   credential,
+		adsSessionID: adsSessionID,
+		device:       dp,
+		messages:     emptyMsg,
+		surface:      "waiting_room",
+	}
+	if a.async.enqueueADS(job) {
+		return true
+	}
+	logADSQueueFull(job.stage)
+	return false
 }
 
-func (a *Adapter) sendAdsWithMessage(ctx context.Context, tp channels.Transport, baseURL, credential, adsSessionID string, dp deviceProfile, userMessage string) {
+func (a *Adapter) sendAdsWithMessage(ctx context.Context, tp channels.Transport, baseURL, credential, adsSessionID string, dp deviceProfile, userMessage string) bool {
 	if userMessage == "" {
-		return
+		return false
+	}
+	if err := ctx.Err(); err != nil {
+		return false
 	}
 	msg := []map[string]any{{"role": "user", "content": userMessage}}
-	for _, provider := range []string{"gravity", "zeroclick"} {
-		resp, err := a.doAdsRequest(ctx, tp, baseURL, credential, buildAdsBody(provider, adsSessionID, msg, "", dp))
-		if err != nil {
-			continue
-		}
-		if provider == "zeroclick" {
-			if impURL := extractImpressionURL(resp); impURL != "" {
-				_ = a.postAdImpression(ctx, tp, baseURL, credential, impURL, "LITE")
-			}
-		}
+	job := adsJob{
+		stage:        "with_message",
+		transport:    tp,
+		baseURL:      baseURL,
+		credential:   credential,
+		adsSessionID: adsSessionID,
+		device:       dp,
+		messages:     msg,
 	}
+	if a.async.enqueueADS(job) {
+		return true
+	}
+	logADSQueueFull(job.stage)
+	return false
 }
 
 func (a *Adapter) sendHealthz(ctx context.Context, tp channels.Transport, baseURL string) {

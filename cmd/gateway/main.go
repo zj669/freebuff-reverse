@@ -101,6 +101,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	for _, adapter := range registry.List() {
+		if runner, ok := adapter.(channels.BackgroundRunner); ok {
+			go runner.Run(ctx)
+		}
+	}
 	go sm.Run(ctx)
 	go logRepo.Run(ctx)
 

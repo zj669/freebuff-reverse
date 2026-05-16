@@ -34,14 +34,18 @@ Out of scope:
 
 ## Acceptance Criteria
 
-- [ ] Slow ADS transport does not materially delay outbound request preparation.
-- [ ] ADS queue saturation does not block model calls.
-- [ ] Slow FreeBuff finalization does not delay stream completion beyond the configured bound.
-- [ ] Request logs still record main request success/failure and phase metadata.
-- [ ] Async ADS/finalization errors are visible in sanitized process logs.
-- [ ] Lease release and usage accounting still happen exactly once.
-- [ ] Tests cover enqueue, queue full, async error logging, and shutdown/bounded behavior.
+- [x] Slow ADS transport does not materially delay outbound request preparation.
+- [x] ADS queue saturation does not block model calls.
+- [x] Slow FreeBuff finalization does not delay stream completion beyond the configured bound.
+- [x] Request logs still record main request success/failure and phase metadata.
+- [x] Async ADS/finalization errors are visible in sanitized process logs.
+- [x] Lease release and usage accounting still happen exactly once.
+- [x] Tests cover enqueue, queue full, async error logging, and shutdown/bounded behavior.
 
 ## Notes
 
 - This phase should use phase timing from phase 1 to prove tail latency reduction.
+- Implemented bounded FreeBuff side-effect queues for ADS and finalization. ADS is best-effort/drop-on-full; finalization enqueues or uses a short inline fallback when saturated.
+- Added `channels.BackgroundRunner` startup wiring so adapter-owned workers run with the gateway context without provider-specific imports in `cmd/gateway`.
+- Added phase timing flags/metrics: `freebuff_ads_enqueue_ms`, `freebuff_finalize_enqueue_ms`, `freebuff_ads_async`, and `freebuff_ads_enqueued`.
+- Verified with `go test ./cmd/gateway ./internal/channels/freebuff ./internal/orchestration ./internal/api -count=1`, `go test ./...`, `go vet ./...`, and `git diff --check`.
