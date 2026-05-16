@@ -1,9 +1,10 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { Table, type TableColumn } from '@/components/ui/Table';
+import { ChannelConfigDialog } from '@/features/channels';
 import { useChannelsStore, useNotificationsStore } from '@/stores';
 import { POLL_SLOW_MS } from '@/utils/constants';
 import { fmtDuration } from '@/utils/format';
@@ -21,11 +22,22 @@ function fmtCompact(value: number | null | undefined): string {
   return String(n);
 }
 
+function concurrencyLabel(
+  row: Channel,
+  t: (key: string, options?: { count?: string }) => string
+): string {
+  const effective = row.effective_session_policy?.max_concurrent_per_session ?? 1;
+  const configured = row.config?.max_concurrent_per_session ?? 0;
+  if (configured > 0) return String(configured);
+  return t('channels.config.inheritedValue', { count: String(effective) });
+}
+
 export function ChannelsPage() {
   const { t } = useTranslation();
   const channels = useChannelsStore((s) => s.list);
   const loading = useChannelsStore((s) => s.loading);
   const fetch = useChannelsStore((s) => s.fetch);
+  const [configuring, setConfiguring] = useState<Channel | undefined>(undefined);
 
   useEffect(() => {
     const safeFetch = () => {
@@ -113,6 +125,29 @@ export function ChannelsPage() {
       header: t('channels.col.sessionTtl'),
       render: (row) => fmtDuration(row.session_ttl_secs),
     },
+    {
+      key: 'session_policy',
+      header: t('channels.col.sessionPolicy'),
+      render: (row) => (
+        <span className={styles.stackMetric}>
+          <strong>{concurrencyLabel(row, t)}</strong>
+          <span>
+            {row.effective_session_policy?.wait_on_full
+              ? t('channels.waitOnFull.enabled')
+              : t('channels.waitOnFull.disabled')}
+          </span>
+        </span>
+      ),
+    },
+    {
+      key: 'actions',
+      header: t('common.actions'),
+      render: (row) => (
+        <Button size="sm" onClick={() => setConfiguring(row)}>
+          {t('channels.config.action')}
+        </Button>
+      ),
+    },
   ];
 
   return (
@@ -167,6 +202,12 @@ export function ChannelsPage() {
           empty={<div className="empty">{t('channels.emptyHint')}</div>}
         />
       </Card>
+      <ChannelConfigDialog
+        key={configuring?.id ?? 'closed'}
+        open={!!configuring}
+        channel={configuring}
+        onClose={() => setConfiguring(undefined)}
+      />
     </div>
   );
 }

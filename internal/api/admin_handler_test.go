@@ -11,13 +11,21 @@ import (
 	"time"
 
 	"any-reverse/internal/accounts"
+	"any-reverse/internal/authkeys"
+	"any-reverse/internal/channelconfig"
 	"any-reverse/internal/channels"
+	"any-reverse/internal/freebuffstate"
 	"any-reverse/internal/logs"
+	"any-reverse/internal/session"
 	"any-reverse/internal/storage"
 )
 
 type fakeCredentialImportAdapter struct {
-	id string
+	id                 string
+	refreshState       channels.State
+	refreshErr         error
+	refreshCalls       int
+	lastRefreshAccount channels.Account
 }
 
 func (a *fakeCredentialImportAdapter) ID() string { return a.id }
@@ -36,6 +44,24 @@ func (a *fakeCredentialImportAdapter) PrepareOutbound(context.Context, *channels
 
 func (a *fakeCredentialImportAdapter) ClassifyResponse(int, http.Header, []byte) channels.ResponseClass {
 	return channels.ClassOk
+}
+
+func (a *fakeCredentialImportAdapter) RefreshAccountState(_ context.Context, acc channels.Account, _ channels.Transport) (channels.State, error) {
+	a.refreshCalls++
+	a.lastRefreshAccount = acc
+	if a.refreshErr != nil {
+		return nil, a.refreshErr
+	}
+	if a.refreshState != nil {
+		return a.refreshState, nil
+	}
+	return channels.State{}, nil
+}
+
+func (a *fakeCredentialImportAdapter) ModelCatalog() []channels.ModelInfo {
+	return []channels.ModelInfo{
+		{ID: "demo/model", Aliases: []string{"demo"}, AgentID: "demo-agent", QuotaGroup: "unlimited", Enabled: true},
+	}
 }
 
 func (a *fakeCredentialImportAdapter) ImportAccountCredential(raw string) (*channels.AccountCredentialImport, error) {
@@ -60,6 +86,238 @@ func (a *fakeCredentialImportAdapter) ImportAccountCredential(raw string) (*chan
 			"freebuff_user_email": parsed.User.Email,
 		},
 	}, nil
+}
+
+func TestListFreeBuffModelsReturnsCatalog(t *testing.T) {
+	registry := channels.NewRegistry()
+	if err := registry.Register(&fakeCredentialImportAdapter{id: "freebuff"}); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	handler := NewAdminHandler(registry, nil, nil, nil, nil, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/admin/freebuff/models", nil)
+	rec := httptest.NewRecorder()
+
+	handler.ListFreeBuffModels(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var body []channels.ModelInfo
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if len(body) != 1 || body[0].ID != "demo/model" || body[0].QuotaGroup != "unlimited" {
+		t.Fatalf("catalog = %+v", body)
+	}
+}
+
+func TestAdminAuthKeyEndpointsCreateListAndDelete(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "admin-auth-keys.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	keyRepo := authkeys.NewRepo(db)
+	handler := NewAdminHandler(nil, nil, nil, nil, nil, nil, WithAuthKeysRepo(keyRepo))
+	createReq := httptest.NewRequest(http.MethodPost, "/api/admin/auth-keys", strings.NewReader(`{"name":"client"}`))
+	createRec := httptest.NewRecorder()
+
+	handler.CreateAuthKey(createRec, createReq)
+
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d body=%s", createRec.Code, createRec.Body.String())
+	}
+	var created authkeys.CreatedRecord
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decode created: %v", err)
+	}
+	if created.ID == "" || !strings.HasPrefix(created.Key, "sk-") || created.KeyPrefix == "" {
+		t.Fatalf("created key = %+v", created)
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/admin/auth-keys", nil)
+	listRec := httptest.NewRecorder()
+	handler.ListAuthKeys(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list status = %d body=%s", listRec.Code, listRec.Body.String())
+	}
+	if strings.Contains(listRec.Body.String(), created.Key) {
+		t.Fatalf("list leaked secret key: %s", listRec.Body.String())
+	}
+
+	deleteReq := httptest.NewRequest(http.MethodDelete, "/api/admin/auth-keys/"+created.ID, nil)
+	deleteReq.SetPathValue("id", created.ID)
+	deleteRec := httptest.NewRecorder()
+	handler.DeleteAuthKey(deleteRec, deleteReq)
+	if deleteRec.Code != http.StatusNoContent {
+		t.Fatalf("delete status = %d body=%s", deleteRec.Code, deleteRec.Body.String())
+	}
+}
+
+func TestListFreeBuffAccountsReturnsQuotaSnapshotsWithoutCredential(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "freebuff-accounts-api.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	accountRepo := accounts.NewRepo(db)
+	account := &accounts.Record{
+		ChannelID:  freebuffstate.ChannelID,
+		Name:       "Ada",
+		Credential: "secret-token",
+		IsActive:   true,
+	}
+	if err := accountRepo.Create(account); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	stateRepo := freebuffstate.NewRepo(db)
+	if err := stateRepo.RecordSessionState(context.Background(), session.StateEvent{
+		ChannelID:      freebuffstate.ChannelID,
+		AccountID:      account.ID,
+		LocalSessionID: "sess-1",
+		State: channels.State{
+			"freebuff_instance_id":      "inst-1",
+			"freebuff_model":            "deepseek/deepseek-v4-pro",
+			"freebuff_access_tier":      "limited",
+			"freebuff_expires_at_unix":  int64(1778916612),
+			"freebuff_raw_session_json": `{"instanceId":"inst-1"}`,
+			"freebuff_rate_limits_by_model": map[string]any{
+				"deepseek/deepseek-v4-pro": map[string]any{
+					"model":         "deepseek/deepseek-v4-pro",
+					"limit":         5,
+					"period":        "pacific_day",
+					"resetTimeZone": "America/Los_Angeles",
+					"resetAt":       "2026-05-16T07:00:00.000Z",
+					"windowHours":   24,
+					"recentCount":   4,
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("record state: %v", err)
+	}
+
+	handler := NewAdminHandler(
+		nil,
+		accounts.NewPool(accountRepo),
+		nil,
+		nil,
+		nil,
+		nil,
+		WithFreeBuffStateRepo(stateRepo),
+	)
+	req := httptest.NewRequest(http.MethodGet, "/api/admin/freebuff/accounts", nil)
+	rec := httptest.NewRecorder()
+
+	handler.ListFreeBuffAccounts(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "secret-token") || strings.Contains(rec.Body.String(), "raw_session_json") {
+		t.Fatalf("response leaked secret/raw state: %s", rec.Body.String())
+	}
+	var body []freeBuffAccountView
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if len(body) != 1 || body[0].ID != account.ID {
+		t.Fatalf("accounts = %+v", body)
+	}
+	if body[0].UpstreamState == nil || body[0].UpstreamState.AccessTier != "limited" {
+		t.Fatalf("upstream state = %+v", body[0].UpstreamState)
+	}
+	if len(body[0].QuotaSnapshots) != 1 || body[0].QuotaSnapshots[0].LimitCount != 5 {
+		t.Fatalf("quota snapshots = %+v", body[0].QuotaSnapshots)
+	}
+	if len(body[0].UpstreamSessions) != 1 || body[0].UpstreamSessions[0].InstanceID != "inst-1" {
+		t.Fatalf("upstream sessions = %+v", body[0].UpstreamSessions)
+	}
+}
+
+func TestRefreshFreeBuffAccountPersistsUpstreamState(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "freebuff-refresh-api.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	accountRepo := accounts.NewRepo(db)
+	account := &accounts.Record{
+		ChannelID:  freebuffstate.ChannelID,
+		Name:       "Ada",
+		Credential: "secret-token",
+		IsActive:   true,
+	}
+	if err := accountRepo.Create(account); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	adapter := &fakeCredentialImportAdapter{
+		id: freebuffstate.ChannelID,
+		refreshState: channels.State{
+			"freebuff_status":           "active",
+			"freebuff_instance_id":      "inst-refresh",
+			"freebuff_model":            "moonshotai/kimi-k2.6",
+			"freebuff_access_tier":      "limited",
+			"freebuff_expires_at_unix":  int64(1778916612),
+			"freebuff_raw_session_json": `{"status":"active","instanceId":"inst-refresh"}`,
+			"freebuff_rate_limits_by_model": map[string]any{
+				"moonshotai/kimi-k2.6": map[string]any{
+					"model":         "moonshotai/kimi-k2.6",
+					"limit":         5,
+					"period":        "pacific_day",
+					"resetTimeZone": "America/Los_Angeles",
+					"resetAt":       "2026-05-16T07:00:00.000Z",
+					"windowHours":   24,
+					"recentCount":   3,
+				},
+			},
+		},
+	}
+	registry := channels.NewRegistry()
+	if err := registry.Register(adapter); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	stateRepo := freebuffstate.NewRepo(db)
+	handler := NewAdminHandler(
+		registry,
+		accounts.NewPool(accountRepo),
+		nil,
+		nil,
+		nil,
+		noopTransport{},
+		WithFreeBuffStateRepo(stateRepo),
+	)
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/freebuff/accounts/"+account.ID+"/refresh", nil)
+	req.SetPathValue("id", account.ID)
+	rec := httptest.NewRecorder()
+
+	handler.RefreshFreeBuffAccount(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if adapter.refreshCalls != 1 || adapter.lastRefreshAccount.ID != account.ID {
+		t.Fatalf("refresh calls/account = %d/%+v", adapter.refreshCalls, adapter.lastRefreshAccount)
+	}
+	var body freeBuffAccountView
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if body.UpstreamState == nil || body.UpstreamState.AccessTier != "limited" {
+		t.Fatalf("upstream state = %+v", body.UpstreamState)
+	}
+	if len(body.QuotaSnapshots) != 1 || body.QuotaSnapshots[0].RecentCount != 3 {
+		t.Fatalf("quota snapshots = %+v", body.QuotaSnapshots)
+	}
+	if len(body.UpstreamSessions) != 1 || body.UpstreamSessions[0].InstanceID != "inst-refresh" {
+		t.Fatalf("upstream sessions = %+v", body.UpstreamSessions)
+	}
+	if strings.Contains(rec.Body.String(), "secret-token") || strings.Contains(rec.Body.String(), "raw_session_json") {
+		t.Fatalf("response leaked secret/raw state: %s", rec.Body.String())
+	}
 }
 
 func TestListLogsReturnsEmptyArray(t *testing.T) {
@@ -151,9 +409,6 @@ func TestListChannelsReturnsOperationalStats(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if strings.Contains(rec.Body.String(), "max_per_account") || strings.Contains(rec.Body.String(), "max_concurrent_per_session") {
-		t.Fatalf("response still exposes channel limits: %s", rec.Body.String())
-	}
 	var body []channelView
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode body: %v", err)
@@ -167,6 +422,70 @@ func TestListChannelsReturnsOperationalStats(t *testing.T) {
 	}
 	if got.RequestCount != 2 || got.TotalTokens != 13 {
 		t.Fatalf("usage stats = requests %d tokens %d, want 2/13", got.RequestCount, got.TotalTokens)
+	}
+	if got.EffectivePolicy.MaxConcurrentPerSession <= 0 {
+		t.Fatalf("effective session policy missing: %+v", got.EffectivePolicy)
+	}
+}
+
+func TestChannelConfigUpdatePersistsAndListShowsEffectivePolicy(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "channel-config-api.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	registry := channels.NewRegistry()
+	if err := registry.Register(&fakeCredentialImportAdapter{id: "demo"}); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	channelRepo := channelconfig.NewRepo(db)
+	handler := NewAdminHandler(
+		registry,
+		accounts.NewPool(accounts.NewRepo(db)),
+		nil,
+		nil,
+		nil,
+		nil,
+		WithChannelConfigRepo(channelRepo),
+	)
+	body := strings.NewReader(`{"max_concurrent_per_session":2,"wait_on_full":true}`)
+	req := httptest.NewRequest(http.MethodPut, "/api/admin/channels/demo/config", body)
+	req.SetPathValue("id", "demo")
+	rec := httptest.NewRecorder()
+
+	handler.UpdateChannelConfig(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	stored, err := channelRepo.Get("demo")
+	if err != nil {
+		t.Fatalf("get stored config: %v", err)
+	}
+	if stored.Config.MaxConcurrentPerSession != 2 || stored.Config.WaitOnFull == nil || !*stored.Config.WaitOnFull {
+		t.Fatalf("stored config = %+v, want max=2 wait=true", stored.Config)
+	}
+
+	listReq := httptest.NewRequest(http.MethodGet, "/api/admin/channels", nil)
+	listRec := httptest.NewRecorder()
+	handler.ListChannels(listRec, listReq)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list status = %d body=%s", listRec.Code, listRec.Body.String())
+	}
+	var listBody []channelView
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listBody); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if len(listBody) != 1 {
+		t.Fatalf("channel count = %d, want 1", len(listBody))
+	}
+	got := listBody[0]
+	if got.Config.MaxConcurrentPerSession != 2 || got.Config.WaitOnFull == nil || !*got.Config.WaitOnFull {
+		t.Fatalf("list config = %+v", got.Config)
+	}
+	if got.EffectivePolicy.MaxConcurrentPerSession != 2 || !got.EffectivePolicy.WaitOnFull {
+		t.Fatalf("effective policy = %+v, want max=2 wait=true", got.EffectivePolicy)
 	}
 }
 
@@ -259,12 +578,13 @@ func TestBatchUpdateAccountsUpdatesPoolFields(t *testing.T) {
 	body, err := json.Marshal(map[string]any{
 		"account_ids": []string{first.ID, second.ID, first.ID},
 		"patch": map[string]any{
-			"priority":         80,
-			"rpm_limit":        25,
-			"quota_total":      1000,
-			"quota_period":     "week",
-			"reset_quota_used": true,
-			"is_active":        false,
+			"priority":                           80,
+			"rpm_limit":                          25,
+			"quota_total":                        1000,
+			"quota_period":                       "week",
+			"reset_quota_used":                   true,
+			"is_active":                          false,
+			"session_max_concurrent_per_session": 2,
 		},
 	})
 	if err != nil {
@@ -296,6 +616,63 @@ func TestBatchUpdateAccountsUpdatesPoolFields(t *testing.T) {
 		if got.QuotaTotal != 1000 || got.QuotaPeriod != "week" || got.QuotaUsed != 0 || got.QuotaPeriodStart == 0 {
 			t.Fatalf("account %s quota = total %d period %q used %d start %d", id, got.QuotaTotal, got.QuotaPeriod, got.QuotaUsed, got.QuotaPeriodStart)
 		}
+		sessionMeta, ok := got.Metadata["session"].(map[string]any)
+		if !ok || sessionMeta["max_concurrent_per_session"].(float64) != 2 {
+			t.Fatalf("account %s session metadata = %+v, want max concurrency 2", id, got.Metadata)
+		}
+	}
+}
+
+func TestUpdateAccountSessionConcurrencyOverride(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "account-session-config-api.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	account := &accounts.Record{
+		ChannelID:  "demo",
+		Name:       "Ada",
+		Credential: "token-a",
+		IsActive:   true,
+	}
+	if err := repo.Create(account); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	handler := NewAdminHandler(nil, accounts.NewPool(repo), nil, nil, nil, nil)
+
+	body := strings.NewReader(`{"session_max_concurrent_per_session":3}`)
+	req := httptest.NewRequest(http.MethodPut, "/api/admin/accounts/"+account.ID, body)
+	req.SetPathValue("id", account.ID)
+	rec := httptest.NewRecorder()
+	handler.UpdateAccount(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var view accountView
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatalf("decode account view: %v", err)
+	}
+	if view.SessionConfig.MaxConcurrentPerSession == nil || *view.SessionConfig.MaxConcurrentPerSession != 3 {
+		t.Fatalf("session config = %+v, want max 3", view.SessionConfig)
+	}
+
+	body = strings.NewReader(`{"clear_session_max_concurrent_per_session":true}`)
+	req = httptest.NewRequest(http.MethodPut, "/api/admin/accounts/"+account.ID, body)
+	req.SetPathValue("id", account.ID)
+	rec = httptest.NewRecorder()
+	handler.UpdateAccount(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("clear status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	got, err := repo.Get(account.ID)
+	if err != nil {
+		t.Fatalf("get account: %v", err)
+	}
+	if _, exists := got.Metadata["session"]; exists {
+		t.Fatalf("session metadata was not cleared: %+v", got.Metadata)
 	}
 }
 

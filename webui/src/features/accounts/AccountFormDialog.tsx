@@ -397,6 +397,59 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
               />
             </div>
 
+            <div className={styles.row}>
+              <span className={styles.label}>{t('accounts.form.field.sessionConcurrency')}</span>
+              <div className={styles.methodSelector}>
+                <button
+                  type="button"
+                  className={[
+                    styles.methodButton,
+                    values.session_concurrency_mode === 'inherit'
+                      ? styles.methodButtonActive
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  onClick={() => setField('session_concurrency_mode', 'inherit')}
+                >
+                  {t('accounts.sessionConcurrency.inherit')}
+                </button>
+                <button
+                  type="button"
+                  className={[
+                    styles.methodButton,
+                    values.session_concurrency_mode === 'custom'
+                      ? styles.methodButtonActive
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  onClick={() => setField('session_concurrency_mode', 'custom')}
+                >
+                  {t('accounts.sessionConcurrency.custom')}
+                </button>
+              </div>
+            </div>
+
+            {values.session_concurrency_mode === 'custom' && (
+              <Input
+                type="number"
+                min={1}
+                max={16}
+                step={1}
+                label={t('accounts.form.field.sessionConcurrencyValue')}
+                value={values.session_max_concurrent_per_session}
+                error={
+                  errors.session_max_concurrent_per_session
+                    ? t(`accounts.form.error.${errors.session_max_concurrent_per_session}`)
+                    : undefined
+                }
+                onChange={(e) =>
+                  setField('session_max_concurrent_per_session', e.target.value)
+                }
+              />
+            )}
+
             <div className={styles.toggleRow}>
               <ToggleSwitch
                 checked={values.is_active}

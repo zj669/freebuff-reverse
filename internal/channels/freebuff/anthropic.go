@@ -106,6 +106,7 @@ func anthropicMessageToOpenAI(msg map[string]any) map[string]any {
 	switch role {
 	case "assistant":
 		textParts := make([]string, 0)
+		thinkingParts := make([]string, 0)
 		toolCalls := make([]any, 0)
 		for _, raw := range blocks {
 			block, ok := raw.(map[string]any)
@@ -117,6 +118,12 @@ func anthropicMessageToOpenAI(msg map[string]any) map[string]any {
 				if text := stringValue(block["text"]); text != "" {
 					textParts = append(textParts, text)
 				}
+			case "thinking":
+				if thinking := stringValue(block["thinking"]); thinking != "" {
+					thinkingParts = append(thinkingParts, thinking)
+				}
+			case "redacted_thinking":
+				continue
 			case "tool_use":
 				input := block["input"]
 				if input == nil {
@@ -136,6 +143,9 @@ func anthropicMessageToOpenAI(msg map[string]any) map[string]any {
 			}
 		}
 		out := map[string]any{"role": role}
+		if len(thinkingParts) > 0 {
+			out["reasoning_content"] = strings.Join(thinkingParts, "\n")
+		}
 		if len(toolCalls) > 0 {
 			out["tool_calls"] = toolCalls
 			if len(textParts) > 0 {
@@ -251,11 +261,15 @@ func (a *Adapter) RewriteStream(ctx context.Context, lease *channels.Lease, in *
 }
 
 type anthropicStreamState struct {
-	textStarted       bool
-	textClosed        bool
-	currentBlockIndex int
-	toolCalls         map[int]*toolCallState
-	finalStopReason   string
+	nextBlockIndex  int
+	thinkingIndex   int
+	thinkingStarted bool
+	thinkingClosed  bool
+	textIndex       int
+	textStarted     bool
+	textClosed      bool
+	toolCalls       map[int]*toolCallState
+	finalStopReason string
 }
 
 type toolCallState struct {
@@ -348,13 +362,28 @@ func handleOpenAISSELine(downstream channels.StreamWriter, line string, state *a
 	if delta == nil {
 		return nil
 	}
+	if reasoning := firstString(delta, "reasoning_content", "reasoning", "reasoning_text", "thinking"); reasoning != "" {
+		if err := state.ensureThinking(downstream); err != nil {
+			return err
+		}
+		if err := writeSSEEvent(downstream, "content_block_delta", map[string]any{
+			"type":  "content_block_delta",
+			"index": state.thinkingIndex,
+			"delta": map[string]any{
+				"type":     "thinking_delta",
+				"thinking": reasoning,
+			},
+		}); err != nil {
+			return err
+		}
+	}
 	if content := stringValue(delta["content"]); content != "" {
 		if err := state.ensureText(downstream); err != nil {
 			return err
 		}
 		return writeSSEEvent(downstream, "content_block_delta", map[string]any{
 			"type":  "content_block_delta",
-			"index": 0,
+			"index": state.textIndex,
 			"delta": map[string]any{
 				"type": "text_delta",
 				"text": content,
@@ -406,13 +435,63 @@ func handleOpenAISSELine(downstream channels.StreamWriter, line string, state *a
 	return nil
 }
 
+func (s *anthropicStreamState) ensureThinking(downstream channels.StreamWriter) error {
+	if s.thinkingStarted {
+		return nil
+	}
+	s.thinkingIndex = s.nextBlockIndex
+	s.nextBlockIndex++
+	if err := writeSSEEvent(downstream, "content_block_start", map[string]any{
+		"type":  "content_block_start",
+		"index": s.thinkingIndex,
+		"content_block": map[string]any{
+			"type":      "thinking",
+			"thinking":  "",
+			"signature": "",
+		},
+	}); err != nil {
+		return err
+	}
+	s.thinkingStarted = true
+	return nil
+}
+
+func (s *anthropicStreamState) closeThinking(downstream channels.StreamWriter) error {
+	if !s.thinkingStarted || s.thinkingClosed {
+		return nil
+	}
+	if err := writeSSEEvent(downstream, "content_block_delta", map[string]any{
+		"type":  "content_block_delta",
+		"index": s.thinkingIndex,
+		"delta": map[string]any{
+			"type":      "signature_delta",
+			"signature": "",
+		},
+	}); err != nil {
+		return err
+	}
+	if err := writeSSEEvent(downstream, "content_block_stop", map[string]any{
+		"type":  "content_block_stop",
+		"index": s.thinkingIndex,
+	}); err != nil {
+		return err
+	}
+	s.thinkingClosed = true
+	return nil
+}
+
 func (s *anthropicStreamState) ensureText(downstream channels.StreamWriter) error {
 	if s.textStarted {
 		return nil
 	}
+	if err := s.closeThinking(downstream); err != nil {
+		return err
+	}
+	s.textIndex = s.nextBlockIndex
+	s.nextBlockIndex++
 	if err := writeSSEEvent(downstream, "content_block_start", map[string]any{
 		"type":  "content_block_start",
-		"index": 0,
+		"index": s.textIndex,
 		"content_block": map[string]any{
 			"type": "text",
 			"text": "",
@@ -430,7 +509,7 @@ func (s *anthropicStreamState) closeText(downstream channels.StreamWriter) error
 	}
 	if err := writeSSEEvent(downstream, "content_block_stop", map[string]any{
 		"type":  "content_block_stop",
-		"index": 0,
+		"index": s.textIndex,
 	}); err != nil {
 		return err
 	}
@@ -439,6 +518,9 @@ func (s *anthropicStreamState) closeText(downstream channels.StreamWriter) error
 }
 
 func (s *anthropicStreamState) closeAll(downstream channels.StreamWriter) error {
+	if err := s.closeThinking(downstream); err != nil {
+		return err
+	}
 	if err := s.closeText(downstream); err != nil {
 		return err
 	}
@@ -461,8 +543,8 @@ func (s *anthropicStreamState) toolState(openAIIndex int) *toolCallState {
 	if tc, ok := s.toolCalls[openAIIndex]; ok {
 		return tc
 	}
-	s.currentBlockIndex++
-	tc := &toolCallState{index: s.currentBlockIndex}
+	tc := &toolCallState{index: s.nextBlockIndex}
+	s.nextBlockIndex++
 	s.toolCalls[openAIIndex] = tc
 	return tc
 }
@@ -705,6 +787,15 @@ func stringValue(v any) string {
 	default:
 		return ""
 	}
+}
+
+func firstString(m map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if value := stringValue(m[key]); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func numberValue(v any) float64 {

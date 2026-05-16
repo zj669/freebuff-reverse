@@ -31,7 +31,7 @@ Failure modes — every error path closes the DB and wraps with `fmt.Errorf("sto
 
 ## Schema (Current)
 
-Defined in `internal/storage/schema.sql`. Three tables:
+Defined in `internal/storage/schema.sql`. Core generic tables:
 
 | Table | Purpose | Notable Columns |
 |-------|---------|-----------------|
@@ -39,11 +39,22 @@ Defined in `internal/storage/schema.sql`. Three tables:
 | `accounts` | upstream credential records | `id TEXT PRIMARY KEY`, `channel_id TEXT NOT NULL`, `credential_enc TEXT NOT NULL`, `priority INTEGER NOT NULL DEFAULT 50`, `rpm_limit INTEGER` (nullable) |
 | `request_logs` | proxied request audit trail | `id TEXT`, `channel_id`, `account_id` (nullable), `session_id` (nullable), `method`, `path`, `stream`, `selection_key`, `model`, `status`, `response_class`, `latency_ms`, `tokens_in`, `tokens_out`, `created_at` |
 
+FreeBuff-specific additive tables:
+
+| Table | Purpose | Notable Columns |
+|-------|---------|-----------------|
+| `freebuff_account_state` | last upstream account/session sync for a durable account | `account_id TEXT PRIMARY KEY`, `access_tier`, `last_sync_at`, `raw_json` |
+| `freebuff_quota_snapshots` | upstream session quota snapshots, separate from generic request quota | composite key `(account_id, quota_group, model)`, `limit_count`, `recent_count`, `period`, `reset_timezone`, `reset_at` |
+| `freebuff_upstream_sessions` | observed upstream FreeBuff session instances | `instance_id TEXT PRIMARY KEY`, `account_id`, `local_session_id`, `model`, `quota_group`, `status`, `expires_at`, `remaining_ms` |
+| `auth_keys` | client-facing proxy/model API keys | `id TEXT PRIMARY KEY`, `name`, `key_hash`, `key_prefix`, `is_active`, `last_used_at` |
+
 Indexes:
 
 - `idx_accounts_channel ON accounts(channel_id, is_active)` — for `ListByChannel`.
 - `idx_logs_channel_time ON request_logs(channel_id, created_at DESC)` and `idx_logs_account_time` — for time-windowed list queries.
 - `idx_logs_model_time ON request_logs(model, created_at DESC)` — for usage analytics top-model lookups.
+- `idx_freebuff_quota_account` and `idx_freebuff_sessions_account` — for FreeBuff account admin views.
+- `idx_auth_keys_active_created` — for key list/admin status views.
 
 ### Column conventions
 

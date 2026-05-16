@@ -9,12 +9,14 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { to: '/overview', i18nKey: 'nav.overview', icon: '01' },
-  { to: '/monitoring', i18nKey: 'nav.monitoring', icon: '02' },
-  { to: '/channels', i18nKey: 'nav.channels', icon: '03' },
-  { to: '/accounts', i18nKey: 'nav.accounts', icon: '04' },
-  { to: '/sessions', i18nKey: 'nav.sessions', icon: '05' },
-  { to: '/logs', i18nKey: 'nav.logs', icon: '06' },
+  { to: '/freebuff', i18nKey: 'nav.freebuff', icon: '01' },
+  { to: '/api-keys', i18nKey: 'nav.apiKeys', icon: '02' },
+  { to: '/overview', i18nKey: 'nav.overview', icon: '03' },
+  { to: '/monitoring', i18nKey: 'nav.monitoring', icon: '04' },
+  { to: '/channels', i18nKey: 'nav.channels', icon: '05' },
+  { to: '/accounts', i18nKey: 'nav.accounts', icon: '06' },
+  { to: '/sessions', i18nKey: 'nav.sessions', icon: '07' },
+  { to: '/logs', i18nKey: 'nav.logs', icon: '08' },
 ];
 
 export function Sidebar() {
@@ -23,7 +25,7 @@ export function Sidebar() {
     <aside className={styles.sidebar}>
       <div className={styles.brand}>
         <span className={styles.dot} />
-        <span className={styles.brandText}>any-reverse</span>
+        <span className={styles.brandText}>FreeBuffReverse</span>
       </div>
       <nav className={styles.nav}>
         {NAV_ITEMS.map((item) => (

@@ -64,6 +64,11 @@ CREATE TABLE request_logs (
 		{table: "accounts", column: "quota_period"},
 		{table: "accounts", column: "quota_used"},
 		{table: "accounts", column: "quota_period_start"},
+		{table: "freebuff_account_state", column: "last_sync_at"},
+		{table: "freebuff_quota_snapshots", column: "reset_at"},
+		{table: "freebuff_upstream_sessions", column: "expires_at"},
+		{table: "auth_keys", column: "key_hash"},
+		{table: "auth_keys", column: "key_prefix"},
 	} {
 		if !columnExists(t, migrated, tc.table, tc.column) {
 			t.Fatalf("expected %s.%s to exist after migration", tc.table, tc.column)

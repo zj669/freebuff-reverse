@@ -1,11 +1,66 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"testing/fstest"
+
+	"any-reverse/internal/authkeys"
+	"any-reverse/internal/channels"
+	"any-reverse/internal/freebuffstate"
+	"any-reverse/internal/storage"
 )
+
+func TestBuildRouterRegistersAdminAndModelAuthRoutes(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "router-auth.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	keyRepo := authkeys.NewRepo(db)
+	if _, err := keyRepo.CreateWithKey("client", "sk-router-models"); err != nil {
+		t.Fatalf("create key: %v", err)
+	}
+	registry := channels.NewRegistry()
+	if err := registry.Register(&fakeCredentialImportAdapter{id: freebuffstate.ChannelID}); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	admin := NewAdminHandler(registry, nil, nil, nil, nil, nil)
+	proxy := NewProxyHandler(registry, nil)
+	mux := BuildRouter(
+		admin,
+		proxy,
+		nil,
+		NewAdminAuthenticator("admin-pass", 0),
+		NewAPIKeyAuthenticator(keyRepo),
+	)
+
+	meReq := httptest.NewRequest(http.MethodGet, "/api/admin/me", nil)
+	meRec := httptest.NewRecorder()
+	mux.ServeHTTP(meRec, meReq)
+	if meRec.Code != http.StatusOK {
+		t.Fatalf("me status = %d body=%s", meRec.Code, meRec.Body.String())
+	}
+
+	modelsReq := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	modelsReq.Header.Set("x-api-key", "sk-router-models")
+	modelsRec := httptest.NewRecorder()
+	mux.ServeHTTP(modelsRec, modelsReq)
+	if modelsRec.Code != http.StatusOK {
+		t.Fatalf("models status = %d body=%s", modelsRec.Code, modelsRec.Body.String())
+	}
+	var body anthropicModelsPage
+	if err := json.Unmarshal(modelsRec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode models: %v", err)
+	}
+	if len(body.Data) != 1 || body.Data[0].ID != "demo/model" {
+		t.Fatalf("models = %+v", body.Data)
+	}
+}
 
 func TestWebAppHandlerServesIndexForClientRoutes(t *testing.T) {
 	web := fstest.MapFS{

@@ -74,6 +74,39 @@ func TestClientDoStreamReturnsBeforeBodyCompletes(t *testing.T) {
 	}
 }
 
+func TestClientDoStreamCapturesNonOKPreview(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":"bad request"}`)
+	}))
+	defer server.Close()
+
+	client := New(WithHTTPClient(server.Client()), WithBodyPreviewBytes(64))
+	resp, err := client.DoStream(context.Background(), &channels.OutboundRequest{
+		Method: http.MethodPost,
+		URL:    server.URL,
+	})
+	if err != nil {
+		t.Fatalf("do stream: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.Status != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", resp.Status)
+	}
+	if string(resp.BodyPreview) != `{"error":"bad request"}` {
+		t.Fatalf("preview = %q", resp.BodyPreview)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if string(body) != string(resp.BodyPreview) {
+		t.Fatalf("body = %q preview=%q", body, resp.BodyPreview)
+	}
+}
+
 func TestClientDoHonorsConfiguredTimeout(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		time.Sleep(50 * time.Millisecond)

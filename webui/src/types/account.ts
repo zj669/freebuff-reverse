@@ -22,9 +22,14 @@ export interface Account {
   quota_period_start: number;
   is_active: boolean;
   metadata?: Record<string, unknown>;
+  session_config?: AccountSessionConfig;
   created_at: number;
   updated_at: number;
   runtime?: AccountRuntime;
+}
+
+export interface AccountSessionConfig {
+  max_concurrent_per_session?: number | null;
 }
 
 export interface AccountInput {
@@ -37,6 +42,8 @@ export interface AccountInput {
   quota_period?: ConfiguredQuotaPeriod | null;
   is_active?: boolean;
   metadata?: Record<string, unknown> | null;
+  session_max_concurrent_per_session?: number;
+  clear_session_max_concurrent_per_session?: boolean;
 }
 
 export interface BatchAccountPatch {
@@ -46,6 +53,8 @@ export interface BatchAccountPatch {
   quota_period?: ConfiguredQuotaPeriod | null;
   reset_quota_used?: boolean;
   is_active?: boolean;
+  session_max_concurrent_per_session?: number;
+  clear_session_max_concurrent_per_session?: boolean;
 }
 
 export interface BatchAccountInput {

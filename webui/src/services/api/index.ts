@@ -1,4 +1,6 @@
 export { apiClient } from './client';
+export { authApi } from './auth';
+export { authKeysApi } from './authKeys';
 export { channelsApi } from './channels';
 export { accountsApi } from './accounts';
 export { accountLoginsApi } from './accountLogins';
@@ -6,3 +8,4 @@ export { sessionsApi } from './sessions';
 export { logsApi } from './logs';
 export { metricsApi } from './metrics';
 export { usageApi } from './usage';
+export { freebuffApi } from './freebuff';

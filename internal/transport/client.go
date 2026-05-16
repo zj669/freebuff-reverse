@@ -112,6 +112,22 @@ func (c *Client) DoStream(ctx context.Context, req *channels.OutboundRequest) (*
 	if cancel != nil {
 		body = cancelOnCloseReadCloser{ReadCloser: resp.Body, cancel: cancel}
 	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		preview, readErr := io.ReadAll(io.LimitReader(body, int64(c.bodyPreviewBytes)))
+		closeErr := body.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		return &channels.OutboundStreamResponse{
+			Status:      resp.StatusCode,
+			Headers:     resp.Header,
+			Body:        io.NopCloser(bytes.NewReader(preview)),
+			BodyPreview: preview,
+		}, nil
+	}
 	return &channels.OutboundStreamResponse{
 		Status:  resp.StatusCode,
 		Headers: resp.Header,

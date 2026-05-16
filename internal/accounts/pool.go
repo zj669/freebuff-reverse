@@ -35,6 +35,10 @@ func NewPool(repo *Repo) *Pool {
 func (p *Pool) Repo() *Repo { return p.repo }
 
 func (p *Pool) ReserveSlot(channelID string, maxPerAccount int) (channels.Account, func(), error) {
+	return p.ReserveSlotExcluding(channelID, maxPerAccount, nil)
+}
+
+func (p *Pool) ReserveSlotExcluding(channelID string, maxPerAccount int, excluded map[string]struct{}) (channels.Account, func(), error) {
 	records, err := p.repo.ListByChannel(channelID)
 	if err != nil {
 		return channels.Account{}, nil, err
@@ -51,6 +55,10 @@ func (p *Pool) ReserveSlot(channelID string, maxPerAccount int) (channels.Accoun
 	quotaBlocked := 0
 	otherBlocked := 0
 	for _, r := range records {
+		if _, skip := excluded[r.ID]; skip {
+			otherBlocked++
+			continue
+		}
 		if !r.IsActive {
 			otherBlocked++
 			continue

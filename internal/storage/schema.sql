@@ -47,3 +47,59 @@ CREATE TABLE IF NOT EXISTS request_logs (
 
 CREATE INDEX IF NOT EXISTS idx_logs_channel_time ON request_logs(channel_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_account_time ON request_logs(account_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS freebuff_account_state (
+    account_id       TEXT PRIMARY KEY,
+    upstream_user_id TEXT,
+    email            TEXT,
+    access_tier      TEXT,
+    last_sync_at     INTEGER NOT NULL,
+    raw_json         TEXT
+);
+
+CREATE TABLE IF NOT EXISTS freebuff_quota_snapshots (
+    account_id        TEXT NOT NULL,
+    quota_group       TEXT NOT NULL,
+    model             TEXT NOT NULL,
+    limit_count       INTEGER,
+    recent_count      REAL,
+    period            TEXT,
+    reset_timezone    TEXT,
+    reset_at          INTEGER,
+    window_hours      INTEGER,
+    updated_at        INTEGER NOT NULL,
+    raw_json          TEXT,
+    PRIMARY KEY (account_id, quota_group, model)
+);
+
+CREATE INDEX IF NOT EXISTS idx_freebuff_quota_account ON freebuff_quota_snapshots(account_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS freebuff_upstream_sessions (
+    instance_id       TEXT PRIMARY KEY,
+    account_id        TEXT NOT NULL,
+    local_session_id  TEXT,
+    model             TEXT NOT NULL,
+    quota_group       TEXT NOT NULL,
+    status            TEXT NOT NULL,
+    admitted_at       INTEGER,
+    expires_at        INTEGER,
+    remaining_ms      INTEGER,
+    ended_at          INTEGER,
+    updated_at        INTEGER NOT NULL,
+    raw_json          TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_freebuff_sessions_account ON freebuff_upstream_sessions(account_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS auth_keys (
+    id           TEXT PRIMARY KEY,
+    name         TEXT NOT NULL,
+    key_hash     TEXT NOT NULL UNIQUE,
+    key_prefix   TEXT NOT NULL,
+    is_active    INTEGER NOT NULL DEFAULT 1,
+    last_used_at INTEGER,
+    created_at   INTEGER NOT NULL,
+    updated_at   INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_keys_active_created ON auth_keys(is_active, created_at DESC);

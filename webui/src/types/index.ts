@@ -1,7 +1,16 @@
 export type { ApiError } from './api';
-export type { Channel } from './channel';
+export type { AuthStatus, LoginInput } from './auth';
+export type { AuthKey, AuthKeyCreateInput, AuthKeyCreateResult } from './authKey';
+export type {
+  Channel,
+  ChannelConfig,
+  ChannelConfigInput,
+  ChannelConfigResult,
+  ChannelSessionPolicy,
+} from './channel';
 export type {
   Account,
+  AccountSessionConfig,
   BatchAccountInput,
   BatchAccountPatch,
   BatchAccountResult,
@@ -24,9 +33,13 @@ export type { Session, SessionHealth } from './session';
 export type { LogEntry, LogQuery, ResponseClass } from './log';
 export type { MetricsRow, MetricsSeries, MetricsSeriesPoint, MetricsWindow } from './metrics';
 export type {
-  UsageAccount,
-  UsageEvent,
-  UsageQuery,
-  UsageRange,
-  UsageSummary,
-} from './usage';
+  FreeBuffAccount,
+  FreeBuffAccountState,
+  FreeBuffBatchRefreshResult,
+  FreeBuffModelInfo,
+  FreeBuffQuotaGroup,
+  FreeBuffQuotaSnapshot,
+  FreeBuffRefreshError,
+  FreeBuffUpstreamSession,
+} from './freebuff';
+export type { UsageAccount, UsageEvent, UsageQuery, UsageRange, UsageSummary } from './usage';

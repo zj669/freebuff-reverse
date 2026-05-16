@@ -22,6 +22,22 @@ type TokenCounter interface {
 	TokenUsage(req *OutboundRequest, resp *OutboundResponse) (in, out int, ok bool)
 }
 
+type ModelInfo struct {
+	ID         string   `json:"id"`
+	Aliases    []string `json:"aliases"`
+	AgentID    string   `json:"agent_id,omitempty"`
+	QuotaGroup string   `json:"quota_group"`
+	Enabled    bool     `json:"enabled"`
+}
+
+type ModelCatalogProvider interface {
+	ModelCatalog() []ModelInfo
+}
+
+type AccountStateRefresher interface {
+	RefreshAccountState(ctx context.Context, acc Account, tp Transport) (State, error)
+}
+
 type StreamAdapter interface {
 	PrepareStreamOutbound(ctx context.Context, lease *Lease, in *InboundRequest) (*OutboundRequest, error)
 	ClassifyStreamResponse(status int, headers http.Header, bodyPreview []byte) ResponseClass
@@ -58,6 +74,10 @@ type SessionPolicy interface {
 	ClassifySessionHealth(s State, c ResponseClass) Verdict
 
 	Heartbeat(ctx context.Context, acc Account, s State, tp Transport) error
+}
+
+type SessionExpiryPolicy interface {
+	SessionExpiresAt(s State) (time.Time, bool)
 }
 
 type AuthFlow interface {

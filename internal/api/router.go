@@ -7,28 +7,60 @@ import (
 	"strings"
 )
 
-func BuildRouter(admin *AdminHandler, proxy *ProxyHandler, web fs.FS) *http.ServeMux {
+func BuildRouter(
+	admin *AdminHandler,
+	proxy *ProxyHandler,
+	web fs.FS,
+	adminAuth *AdminAuthenticator,
+	apiKeyAuth *APIKeyAuthenticator,
+) *http.ServeMux {
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("GET /api/admin/channels", admin.ListChannels)
-	mux.HandleFunc("POST /api/admin/channels/{id}/account-logins", admin.StartAccountLogin)
-	mux.HandleFunc("GET /api/admin/channels/{id}/account-logins/{sessionID}", admin.PollAccountLogin)
-	mux.HandleFunc("POST /api/admin/channels/{id}/account-logins/{sessionID}/complete", admin.CompleteAccountLogin)
-	mux.HandleFunc("GET /api/admin/accounts", admin.ListAccounts)
-	mux.HandleFunc("POST /api/admin/accounts", admin.CreateAccount)
-	mux.HandleFunc("POST /api/admin/accounts/batch", admin.BatchUpdateAccounts)
-	mux.HandleFunc("PUT /api/admin/accounts/{id}", admin.UpdateAccount)
-	mux.HandleFunc("DELETE /api/admin/accounts/{id}", admin.DeleteAccount)
-	mux.HandleFunc("GET /api/admin/sessions", admin.ListSessions)
-	mux.HandleFunc("GET /api/admin/logs", admin.ListLogs)
-	mux.HandleFunc("GET /api/admin/metrics", admin.ListMetrics)
-	mux.HandleFunc("GET /api/admin/metrics/series", admin.ListMetricSeries)
-	mux.HandleFunc("GET /api/admin/usage/summary", admin.ListUsageSummary)
-	mux.HandleFunc("GET /api/admin/usage/accounts", admin.ListUsageAccounts)
-	mux.HandleFunc("GET /api/admin/usage/events", admin.ListUsageEvents)
+	requireAdmin := func(next http.HandlerFunc) http.HandlerFunc { return next }
+	if adminAuth != nil {
+		mux.HandleFunc("POST /api/admin/login", adminAuth.Login)
+		mux.HandleFunc("POST /api/admin/logout", adminAuth.Logout)
+		mux.HandleFunc("GET /api/admin/me", adminAuth.Me)
+		requireAdmin = adminAuth.Require
+	}
 
-	mux.HandleFunc("/channels/{id}/", proxy.Handle)
-	mux.HandleFunc("/channels/{id}", proxy.Handle)
+	mux.HandleFunc("GET /api/admin/channels", requireAdmin(admin.ListChannels))
+	mux.HandleFunc("PUT /api/admin/channels/{id}/config", requireAdmin(admin.UpdateChannelConfig))
+	mux.HandleFunc("GET /api/admin/freebuff/models", requireAdmin(admin.ListFreeBuffModels))
+	mux.HandleFunc("GET /api/admin/freebuff/accounts", requireAdmin(admin.ListFreeBuffAccounts))
+	mux.HandleFunc("POST /api/admin/freebuff/accounts/refresh", requireAdmin(admin.RefreshFreeBuffAccounts))
+	mux.HandleFunc("POST /api/admin/freebuff/accounts/{id}/refresh", requireAdmin(admin.RefreshFreeBuffAccount))
+	mux.HandleFunc("GET /api/admin/auth-keys", requireAdmin(admin.ListAuthKeys))
+	mux.HandleFunc("POST /api/admin/auth-keys", requireAdmin(admin.CreateAuthKey))
+	mux.HandleFunc("DELETE /api/admin/auth-keys/{id}", requireAdmin(admin.DeleteAuthKey))
+	mux.HandleFunc("POST /api/admin/channels/{id}/account-logins", requireAdmin(admin.StartAccountLogin))
+	mux.HandleFunc("GET /api/admin/channels/{id}/account-logins/{sessionID}", requireAdmin(admin.PollAccountLogin))
+	mux.HandleFunc("POST /api/admin/channels/{id}/account-logins/{sessionID}/complete", requireAdmin(admin.CompleteAccountLogin))
+	mux.HandleFunc("GET /api/admin/accounts", requireAdmin(admin.ListAccounts))
+	mux.HandleFunc("POST /api/admin/accounts", requireAdmin(admin.CreateAccount))
+	mux.HandleFunc("POST /api/admin/accounts/batch", requireAdmin(admin.BatchUpdateAccounts))
+	mux.HandleFunc("PUT /api/admin/accounts/{id}", requireAdmin(admin.UpdateAccount))
+	mux.HandleFunc("DELETE /api/admin/accounts/{id}", requireAdmin(admin.DeleteAccount))
+	mux.HandleFunc("GET /api/admin/sessions", requireAdmin(admin.ListSessions))
+	mux.HandleFunc("GET /api/admin/logs", requireAdmin(admin.ListLogs))
+	mux.HandleFunc("GET /api/admin/metrics", requireAdmin(admin.ListMetrics))
+	mux.HandleFunc("GET /api/admin/metrics/series", requireAdmin(admin.ListMetricSeries))
+	mux.HandleFunc("GET /api/admin/usage/summary", requireAdmin(admin.ListUsageSummary))
+	mux.HandleFunc("GET /api/admin/usage/accounts", requireAdmin(admin.ListUsageAccounts))
+	mux.HandleFunc("GET /api/admin/usage/events", requireAdmin(admin.ListUsageEvents))
+
+	requireAPIKey := func(next http.HandlerFunc) http.HandlerFunc { return next }
+	if apiKeyAuth != nil {
+		requireAPIKey = apiKeyAuth.Require
+	}
+	models := NewModelHandler(admin.registry)
+	mux.HandleFunc("GET /v1/models", requireAPIKey(models.ListModels))
+	mux.HandleFunc("GET /v1/models/{$}", requireAPIKey(models.ListModels))
+	mux.HandleFunc("GET /v1/models/{modelID...}", requireAPIKey(models.GetModel))
+	mux.HandleFunc("POST /v1/chat/completions", requireAPIKey(proxy.HandleFreeBuff))
+	mux.HandleFunc("POST /v1/messages", requireAPIKey(proxy.HandleFreeBuff))
+	mux.HandleFunc("/channels/{id}/", requireAPIKey(proxy.Handle))
+	mux.HandleFunc("/channels/{id}", requireAPIKey(proxy.Handle))
 
 	if web != nil {
 		mux.Handle("/", webAppHandler(web))

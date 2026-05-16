@@ -1,0 +1,164 @@
+@use 'variables' as *;
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-lg;
+}
+
+.header {
+  display: flex;
+  justify-content: space-between;
+  gap: $spacing-md;
+  align-items: flex-start;
+
+  h1 {
+    margin: 0;
+    font-size: 28px;
+    line-height: 1.2;
+  }
+
+  p {
+    margin: $spacing-xs 0 0;
+    color: var(--muted);
+  }
+}
+
+.headerActions {
+  display: flex;
+  gap: $spacing-sm;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: $spacing-md;
+}
+
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-xs;
+  min-height: 98px;
+  padding: $spacing-md;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+
+  span {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  strong {
+    color: var(--text);
+    font-size: 28px;
+    line-height: 1;
+  }
+
+  em {
+    color: var(--muted);
+    font-size: 12px;
+    font-style: normal;
+  }
+}
+
+.modelGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: $spacing-md;
+}
+
+.modelTile {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-md;
+  min-height: 148px;
+  padding: $spacing-md;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+
+  header {
+    display: flex;
+    gap: $spacing-sm;
+    justify-content: space-between;
+    align-items: flex-start;
+
+    strong {
+      min-width: 0;
+      overflow-wrap: anywhere;
+      font-size: 14px;
+      line-height: 1.35;
+    }
+  }
+}
+
+.modelMeta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: $spacing-sm;
+
+  span {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  strong {
+    color: var(--text);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+}
+
+.aliases {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.identity,
+.stack {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+
+  strong {
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: $breakpoint-desktop) {
+  .modelGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: $breakpoint-tablet) {
+  .header {
+    flex-direction: column;
+  }
+
+  .headerActions {
+    justify-content: flex-start;
+  }
+
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: $breakpoint-mobile) {
+  .stats,
+  .modelGrid {
+    grid-template-columns: 1fr;
+  }
+}

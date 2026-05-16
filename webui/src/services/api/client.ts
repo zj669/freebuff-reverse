@@ -11,6 +11,7 @@ class ApiClient {
     this.instance = axios.create({
       timeout: REQUEST_TIMEOUT_MS,
       headers: { 'Content-Type': 'application/json' },
+      withCredentials: true,
     });
     this.setupInterceptors();
   }

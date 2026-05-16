@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,22 +12,49 @@ import (
 	"time"
 
 	"any-reverse/internal/accounts"
+	"any-reverse/internal/authkeys"
+	"any-reverse/internal/channelconfig"
 	"any-reverse/internal/channels"
+	"any-reverse/internal/freebuffstate"
 	"any-reverse/internal/logs"
 	"any-reverse/internal/metrics"
+	"any-reverse/internal/runtimeconfig"
 	"any-reverse/internal/session"
 )
 
 type AdminHandler struct {
-	registry  *channels.Registry
-	accounts  *accounts.Pool
-	sessions  *session.Manager
-	logs      *logs.Repo
-	metrics   MetricsReader
-	transport channels.Transport
+	registry       *channels.Registry
+	accounts       *accounts.Pool
+	sessions       *session.Manager
+	channelConfigs *channelconfig.Repo
+	freebuffStates *freebuffstate.Repo
+	authKeys       *authkeys.Repo
+	logs           *logs.Repo
+	metrics        MetricsReader
+	transport      channels.Transport
 
 	loginMu     sync.Mutex
 	loginDrafts map[string]accountLoginDraft
+}
+
+type AdminOption func(*AdminHandler)
+
+func WithChannelConfigRepo(repo *channelconfig.Repo) AdminOption {
+	return func(h *AdminHandler) {
+		h.channelConfigs = repo
+	}
+}
+
+func WithFreeBuffStateRepo(repo *freebuffstate.Repo) AdminOption {
+	return func(h *AdminHandler) {
+		h.freebuffStates = repo
+	}
+}
+
+func WithAuthKeysRepo(repo *authkeys.Repo) AdminOption {
+	return func(h *AdminHandler) {
+		h.authKeys = repo
+	}
 }
 
 type MetricsReader interface {
@@ -41,8 +69,9 @@ func NewAdminHandler(
 	lr *logs.Repo,
 	ma MetricsReader,
 	tp channels.Transport,
+	opts ...AdminOption,
 ) *AdminHandler {
-	return &AdminHandler{
+	h := &AdminHandler{
 		registry:    reg,
 		accounts:    pool,
 		sessions:    sm,
@@ -51,6 +80,12 @@ func NewAdminHandler(
 		transport:   tp,
 		loginDrafts: make(map[string]accountLoginDraft),
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
+	}
+	return h
 }
 
 type channelView struct {
@@ -58,12 +93,29 @@ type channelView struct {
 	InboundPath        string                       `json:"inbound_path"`
 	HasAuthFlow        bool                         `json:"has_auth_flow"`
 	SessionTTLSecs     int64                        `json:"session_ttl_secs"`
+	Config             channelConfigView            `json:"config"`
+	EffectivePolicy    channelSessionPolicyView     `json:"effective_session_policy"`
 	ActiveSessions     int                          `json:"active_sessions"`
 	AccountCount       int                          `json:"account_count"`
 	ActiveAccountCount int                          `json:"active_account_count"`
 	RequestCount       int64                        `json:"request_count"`
 	TotalTokens        int64                        `json:"total_tokens"`
 	AuthMethods        []channels.AccountAuthMethod `json:"auth_methods"`
+}
+
+type channelConfigView struct {
+	MaxConcurrentPerSession int   `json:"max_concurrent_per_session"`
+	WaitOnFull              *bool `json:"wait_on_full"`
+}
+
+type channelSessionPolicyView struct {
+	MaxConcurrentPerSession int  `json:"max_concurrent_per_session"`
+	WaitOnFull              bool `json:"wait_on_full"`
+}
+
+type updateChannelConfigReq struct {
+	MaxConcurrentPerSession *int  `json:"max_concurrent_per_session"`
+	WaitOnFull              *bool `json:"wait_on_full"`
 }
 
 func (h *AdminHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
@@ -85,15 +137,25 @@ func (h *AdminHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	configs, err := h.channelConfigMap()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	out := []channelView{}
 	for _, a := range h.registry.List() {
 		policy := a.SessionPolicy()
 		accountCount := accountCounts[a.ID()]
 		usage := usageCounts[a.ID()]
+		cfg := channelconfig.Config{}
+		if rec, ok := configs[a.ID()]; ok {
+			cfg = rec.Config
+		}
 		v := channelView{
 			ID:                 a.ID(),
 			InboundPath:        a.InboundPathPrefix(),
 			HasAuthFlow:        a.AuthFlow() != nil,
+			Config:             channelConfigViewFromConfig(cfg),
 			ActiveSessions:     sessionCounts[a.ID()],
 			AccountCount:       accountCount.total,
 			ActiveAccountCount: accountCount.active,
@@ -103,10 +165,378 @@ func (h *AdminHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
 		}
 		if policy != nil {
 			v.SessionTTLSecs = int64(policy.SessionTTL().Seconds())
+			v.EffectivePolicy = h.effectiveChannelPolicyView(policy, cfg)
 		}
 		out = append(out, v)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (h *AdminHandler) ListFreeBuffModels(w http.ResponseWriter, r *http.Request) {
+	const channelID = "freebuff"
+	if h.registry == nil {
+		writeJSONError(w, http.StatusNotFound, "channel not found")
+		return
+	}
+	adapter, ok := h.registry.Get(channelID)
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "channel not found")
+		return
+	}
+	provider, ok := adapter.(channels.ModelCatalogProvider)
+	if !ok {
+		writeJSON(w, http.StatusOK, []channels.ModelInfo{})
+		return
+	}
+	writeJSON(w, http.StatusOK, provider.ModelCatalog())
+}
+
+type createAuthKeyReq struct {
+	Name string `json:"name"`
+}
+
+func (h *AdminHandler) ListAuthKeys(w http.ResponseWriter, r *http.Request) {
+	if h.authKeys == nil {
+		writeJSON(w, http.StatusOK, []authkeys.Record{})
+		return
+	}
+	keys, err := h.authKeys.List()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, keys)
+}
+
+func (h *AdminHandler) CreateAuthKey(w http.ResponseWriter, r *http.Request) {
+	if h.authKeys == nil {
+		writeJSONError(w, http.StatusInternalServerError, "auth key store unavailable")
+		return
+	}
+	var req createAuthKeyReq
+	if err := decodeAdminJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		writeJSONError(w, http.StatusBadRequest, "name required")
+		return
+	}
+	created, err := h.authKeys.Create(req.Name)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (h *AdminHandler) DeleteAuthKey(w http.ResponseWriter, r *http.Request) {
+	if h.authKeys == nil {
+		writeJSONError(w, http.StatusInternalServerError, "auth key store unavailable")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing id")
+		return
+	}
+	if err := h.authKeys.Delete(id); err != nil {
+		if errors.Is(err, authkeys.ErrNotFound) {
+			writeJSONError(w, http.StatusNotFound, "auth key not found")
+			return
+		}
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type freeBuffAccountView struct {
+	*accounts.Record
+	SessionConfig    accountSessionConfigView        `json:"session_config"`
+	Runtime          *accounts.Snapshot              `json:"runtime,omitempty"`
+	UpstreamState    *freebuffstate.AccountState     `json:"upstream_state,omitempty"`
+	QuotaSnapshots   []freebuffstate.QuotaSnapshot   `json:"quota_snapshots"`
+	UpstreamSessions []freebuffstate.UpstreamSession `json:"upstream_sessions"`
+}
+
+type freeBuffRefreshError struct {
+	AccountID string `json:"account_id"`
+	Error     string `json:"error"`
+}
+
+type freeBuffBatchRefreshResp struct {
+	Refreshed int                    `json:"refreshed"`
+	Failed    int                    `json:"failed"`
+	Errors    []freeBuffRefreshError `json:"errors"`
+	Accounts  []freeBuffAccountView  `json:"accounts"`
+}
+
+func (h *AdminHandler) ListFreeBuffAccounts(w http.ResponseWriter, r *http.Request) {
+	if h.accounts == nil || h.accounts.Repo() == nil {
+		writeJSON(w, http.StatusOK, []freeBuffAccountView{})
+		return
+	}
+	records, err := h.accounts.Repo().ListByChannel(freebuffstate.ChannelID)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	runtimes := h.accountRuntimeMap()
+	out := make([]freeBuffAccountView, 0, len(records))
+	for _, rec := range records {
+		view, err := h.freeBuffAccountView(r.Context(), rec, runtimes)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		out = append(out, view)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (h *AdminHandler) RefreshFreeBuffAccount(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing id")
+		return
+	}
+	rec, err := h.refreshFreeBuffRecordState(r.Context(), id)
+	if err != nil {
+		h.writeFreeBuffRefreshError(w, err)
+		return
+	}
+	view, err := h.freeBuffAccountView(r.Context(), rec, h.accountRuntimeMap())
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (h *AdminHandler) RefreshFreeBuffAccounts(w http.ResponseWriter, r *http.Request) {
+	if h.accounts == nil || h.accounts.Repo() == nil {
+		writeJSONError(w, http.StatusInternalServerError, "accounts unavailable")
+		return
+	}
+	records, err := h.accounts.Repo().ListByChannel(freebuffstate.ChannelID)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	resp := freeBuffBatchRefreshResp{
+		Errors:   []freeBuffRefreshError{},
+		Accounts: []freeBuffAccountView{},
+	}
+	runtimes := h.accountRuntimeMap()
+	for _, rec := range records {
+		if !rec.IsActive {
+			continue
+		}
+		if err := h.refreshFreeBuffRecord(r.Context(), rec); err != nil {
+			resp.Failed++
+			resp.Errors = append(resp.Errors, freeBuffRefreshError{AccountID: rec.ID, Error: err.Error()})
+			continue
+		}
+		resp.Refreshed++
+		view, err := h.freeBuffAccountView(r.Context(), rec, runtimes)
+		if err != nil {
+			resp.Failed++
+			resp.Errors = append(resp.Errors, freeBuffRefreshError{AccountID: rec.ID, Error: err.Error()})
+			continue
+		}
+		resp.Accounts = append(resp.Accounts, view)
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (h *AdminHandler) refreshFreeBuffRecordState(ctx context.Context, accountID string) (*accounts.Record, error) {
+	if h.accounts == nil || h.accounts.Repo() == nil {
+		return nil, errors.New("accounts unavailable")
+	}
+	rec, err := h.accounts.Repo().Get(accountID)
+	if err != nil {
+		return nil, err
+	}
+	if rec.ChannelID != freebuffstate.ChannelID {
+		return nil, accounts.ErrNotFound
+	}
+	if err := h.refreshFreeBuffRecord(ctx, rec); err != nil {
+		return nil, err
+	}
+	return rec, nil
+}
+
+func (h *AdminHandler) refreshFreeBuffRecord(ctx context.Context, rec *accounts.Record) error {
+	if rec == nil {
+		return accounts.ErrNotFound
+	}
+	if h.freebuffStates == nil {
+		return errors.New("freebuff state store unavailable")
+	}
+	if h.registry == nil {
+		return errors.New("channel registry unavailable")
+	}
+	if h.transport == nil {
+		return errors.New("transport unavailable")
+	}
+	adapter, ok := h.registry.Get(freebuffstate.ChannelID)
+	if !ok {
+		return errors.New("freebuff channel not found")
+	}
+	refresher, ok := adapter.(channels.AccountStateRefresher)
+	if !ok {
+		return errors.New("freebuff channel does not support refresh")
+	}
+	state, err := refresher.RefreshAccountState(ctx, rec.ToChannel(), h.transport)
+	if err != nil {
+		return err
+	}
+	return h.freebuffStates.RecordSessionState(ctx, session.StateEvent{
+		ChannelID: freebuffstate.ChannelID,
+		AccountID: rec.ID,
+		State:     state,
+	})
+}
+
+func (h *AdminHandler) writeFreeBuffRefreshError(w http.ResponseWriter, err error) {
+	if errors.Is(err, accounts.ErrNotFound) {
+		writeJSONError(w, http.StatusNotFound, "freebuff account not found")
+		return
+	}
+	writeJSONError(w, http.StatusInternalServerError, err.Error())
+}
+
+func (h *AdminHandler) accountRuntimeMap() map[string]accounts.Snapshot {
+	runtimes := map[string]accounts.Snapshot{}
+	if h.accounts == nil {
+		return runtimes
+	}
+	for _, snapshot := range h.accounts.Snapshot() {
+		runtimes[snapshot.AccountID] = snapshot
+	}
+	return runtimes
+}
+
+func (h *AdminHandler) freeBuffAccountView(ctx context.Context, rec *accounts.Record, runtimes map[string]accounts.Snapshot) (freeBuffAccountView, error) {
+	view := freeBuffAccountView{
+		Record:           rec,
+		SessionConfig:    accountViewForRecord(rec).SessionConfig,
+		QuotaSnapshots:   []freebuffstate.QuotaSnapshot{},
+		UpstreamSessions: []freebuffstate.UpstreamSession{},
+	}
+	if rec == nil {
+		return view, nil
+	}
+	if runtime, ok := runtimes[rec.ID]; ok {
+		runtime := runtime
+		view.Runtime = &runtime
+	}
+	if h.freebuffStates == nil {
+		return view, nil
+	}
+	upstream, err := h.freebuffStates.GetAccountState(ctx, rec.ID)
+	if err != nil && !errors.Is(err, freebuffstate.ErrNotFound) {
+		return view, err
+	}
+	view.UpstreamState = upstream
+	quotas, err := h.freebuffStates.ListQuotaSnapshots(ctx, rec.ID)
+	if err != nil {
+		return view, err
+	}
+	view.QuotaSnapshots = quotas
+	sessions, err := h.freebuffStates.ListUpstreamSessions(ctx, rec.ID)
+	if err != nil {
+		return view, err
+	}
+	view.UpstreamSessions = sessions
+	return view, nil
+}
+
+func (h *AdminHandler) UpdateChannelConfig(w http.ResponseWriter, r *http.Request) {
+	channelID := strings.TrimSpace(r.PathValue("id"))
+	if channelID == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing id")
+		return
+	}
+	if h.registry == nil {
+		writeJSONError(w, http.StatusNotFound, "channel not found")
+		return
+	}
+	adapter, ok := h.registry.Get(channelID)
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "channel not found")
+		return
+	}
+	if h.channelConfigs == nil {
+		writeJSONError(w, http.StatusInternalServerError, "channel config unavailable")
+		return
+	}
+	var req updateChannelConfigReq
+	if err := decodeAdminJSON(r, &req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	if req.MaxConcurrentPerSession == nil {
+		writeJSONError(w, http.StatusBadRequest, "max_concurrent_per_session required")
+		return
+	}
+	if req.WaitOnFull == nil {
+		writeJSONError(w, http.StatusBadRequest, "wait_on_full required")
+		return
+	}
+	if err := channelconfig.ValidateMaxConcurrentPerSession(*req.MaxConcurrentPerSession); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cfg := channelconfig.Config{
+		MaxConcurrentPerSession: *req.MaxConcurrentPerSession,
+		WaitOnFull:              req.WaitOnFull,
+	}
+	if _, err := h.channelConfigs.Upsert(channelID, channelID, true, cfg); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if h.sessions != nil {
+		h.sessions.RefreshChannelPolicy(channelID)
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Config          channelConfigView        `json:"config"`
+		EffectivePolicy channelSessionPolicyView `json:"effective_session_policy"`
+	}{
+		Config:          channelConfigViewFromConfig(cfg),
+		EffectivePolicy: h.effectiveChannelPolicyView(adapter.SessionPolicy(), cfg),
+	})
+}
+
+func (h *AdminHandler) channelConfigMap() (map[string]*channelconfig.Record, error) {
+	if h.channelConfigs == nil {
+		return map[string]*channelconfig.Record{}, nil
+	}
+	return h.channelConfigs.ListMap()
+}
+
+func channelConfigViewFromConfig(cfg channelconfig.Config) channelConfigView {
+	return channelConfigView{
+		MaxConcurrentPerSession: cfg.MaxConcurrentPerSession,
+		WaitOnFull:              cfg.WaitOnFull,
+	}
+}
+
+func (h *AdminHandler) effectiveChannelPolicyView(policy channels.SessionPolicy, cfg channelconfig.Config) channelSessionPolicyView {
+	fallbackMax := 1
+	if policy != nil {
+		fallbackMax = policy.MaxConcurrentPerSession()
+	}
+	fallbackWait := false
+	if h.sessions != nil {
+		fallbackWait = h.sessions.DefaultWaitOnFull()
+	}
+	return channelSessionPolicyView{
+		MaxConcurrentPerSession: cfg.EffectiveMaxConcurrentPerSession(fallbackMax),
+		WaitOnFull:              cfg.EffectiveWaitOnFull(fallbackWait),
+	}
 }
 
 type channelAccountCount struct {
@@ -153,7 +583,12 @@ func (h *AdminHandler) channelUsageCounts() (map[string]logs.ChannelUsage, error
 
 type accountView struct {
 	*accounts.Record
-	Runtime *accounts.Snapshot `json:"runtime,omitempty"`
+	SessionConfig accountSessionConfigView `json:"session_config"`
+	Runtime       *accounts.Snapshot       `json:"runtime,omitempty"`
+}
+
+type accountSessionConfigView struct {
+	MaxConcurrentPerSession *int `json:"max_concurrent_per_session"`
 }
 
 func (h *AdminHandler) ListAccounts(w http.ResponseWriter, r *http.Request) {
@@ -175,7 +610,7 @@ func (h *AdminHandler) ListAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]accountView, 0, len(records))
 	for _, rec := range records {
-		v := accountView{Record: rec}
+		v := accountViewForRecord(rec)
 		if s, ok := snapshots[rec.ID]; ok {
 			s := s
 			v.Runtime = &s
@@ -185,21 +620,36 @@ func (h *AdminHandler) ListAccounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func accountViewForRecord(rec *accounts.Record) accountView {
+	view := accountView{Record: rec}
+	if rec == nil {
+		return view
+	}
+	if max, ok := runtimeconfig.AccountMaxConcurrentPerSession(rec.Metadata); ok {
+		max := max
+		view.SessionConfig.MaxConcurrentPerSession = &max
+	}
+	return view
+}
+
 type createAccountReq struct {
-	ChannelID  string `json:"channel_id"`
-	Name       string `json:"name"`
-	Credential string `json:"credential"`
+	ChannelID                      string `json:"channel_id"`
+	Name                           string `json:"name"`
+	Credential                     string `json:"credential"`
+	SessionMaxConcurrentPerSession *int   `json:"session_max_concurrent_per_session"`
 }
 
 type updateAccountReq struct {
-	Name        *string        `json:"name"`
-	Credential  *string        `json:"credential"`
-	Priority    *int           `json:"priority"`
-	RPMLimit    *int           `json:"rpm_limit"`
-	QuotaTotal  *int64         `json:"quota_total"`
-	QuotaPeriod *string        `json:"quota_period"`
-	IsActive    *bool          `json:"is_active"`
-	Metadata    map[string]any `json:"metadata"`
+	Name                                *string        `json:"name"`
+	Credential                          *string        `json:"credential"`
+	Priority                            *int           `json:"priority"`
+	RPMLimit                            *int           `json:"rpm_limit"`
+	QuotaTotal                          *int64         `json:"quota_total"`
+	QuotaPeriod                         *string        `json:"quota_period"`
+	IsActive                            *bool          `json:"is_active"`
+	Metadata                            map[string]any `json:"metadata"`
+	SessionMaxConcurrentPerSession      *int           `json:"session_max_concurrent_per_session"`
+	ClearSessionMaxConcurrentPerSession *bool          `json:"clear_session_max_concurrent_per_session"`
 }
 
 type batchAccountUpdateReq struct {
@@ -208,12 +658,14 @@ type batchAccountUpdateReq struct {
 }
 
 type batchAccountPatch struct {
-	Priority       *int    `json:"priority"`
-	RPMLimit       *int    `json:"rpm_limit"`
-	QuotaTotal     *int64  `json:"quota_total"`
-	QuotaPeriod    *string `json:"quota_period"`
-	ResetQuotaUsed *bool   `json:"reset_quota_used"`
-	IsActive       *bool   `json:"is_active"`
+	Priority                            *int    `json:"priority"`
+	RPMLimit                            *int    `json:"rpm_limit"`
+	QuotaTotal                          *int64  `json:"quota_total"`
+	QuotaPeriod                         *string `json:"quota_period"`
+	ResetQuotaUsed                      *bool   `json:"reset_quota_used"`
+	IsActive                            *bool   `json:"is_active"`
+	SessionMaxConcurrentPerSession      *int    `json:"session_max_concurrent_per_session"`
+	ClearSessionMaxConcurrentPerSession *bool   `json:"clear_session_max_concurrent_per_session"`
 }
 
 type batchAccountUpdateResp struct {
@@ -260,6 +712,13 @@ func (h *AdminHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "name required")
 		return
 	}
+	if req.SessionMaxConcurrentPerSession != nil {
+		if err := channelconfig.ValidateMaxConcurrentPerSession(*req.SessionMaxConcurrentPerSession); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		metadata = runtimeconfig.SetAccountMaxConcurrentPerSession(metadata, *req.SessionMaxConcurrentPerSession)
+	}
 	rec := &accounts.Record{
 		ChannelID:  req.ChannelID,
 		Name:       name,
@@ -271,7 +730,7 @@ func (h *AdminHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusCreated, rec)
+	writeJSON(w, http.StatusCreated, accountViewForRecord(rec))
 }
 
 func (h *AdminHandler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
@@ -345,11 +804,22 @@ func (h *AdminHandler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 	if req.Metadata != nil {
 		rec.Metadata = req.Metadata
 	}
+	if err := applyAccountSessionConfigPatch(
+		rec,
+		req.SessionMaxConcurrentPerSession,
+		req.ClearSessionMaxConcurrentPerSession,
+	); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err := h.accounts.Repo().Update(rec); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, rec)
+	if h.sessions != nil {
+		h.sessions.RefreshAccountPolicy(rec.ID)
+	}
+	writeJSON(w, http.StatusOK, accountViewForRecord(rec))
 }
 
 func (h *AdminHandler) BatchUpdateAccounts(w http.ResponseWriter, r *http.Request) {
@@ -401,6 +871,11 @@ func (h *AdminHandler) BatchUpdateAccounts(w http.ResponseWriter, r *http.Reques
 		if err := repo.Update(rec); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
+		}
+	}
+	if h.sessions != nil {
+		for _, rec := range records {
+			h.sessions.RefreshAccountPolicy(rec.ID)
 		}
 	}
 	writeJSON(w, http.StatusOK, batchAccountUpdateResp{Affected: len(records)})
@@ -823,11 +1298,15 @@ func hasBatchAccountPatch(p batchAccountPatch) bool {
 	if p.ResetQuotaUsed != nil && *p.ResetQuotaUsed {
 		return true
 	}
+	if p.ClearSessionMaxConcurrentPerSession != nil && *p.ClearSessionMaxConcurrentPerSession {
+		return true
+	}
 	return p.Priority != nil ||
 		p.RPMLimit != nil ||
 		p.QuotaTotal != nil ||
 		p.QuotaPeriod != nil ||
-		p.IsActive != nil
+		p.IsActive != nil ||
+		p.SessionMaxConcurrentPerSession != nil
 }
 
 func normalizeBatchAccountPatch(p *batchAccountPatch) {
@@ -849,6 +1328,14 @@ func validateBatchAccountPatch(p batchAccountPatch) error {
 	}
 	if p.QuotaTotal != nil && *p.QuotaTotal > 0 && (p.QuotaPeriod == nil || *p.QuotaPeriod == "") {
 		return errors.New("quota_period required")
+	}
+	if p.SessionMaxConcurrentPerSession != nil {
+		if p.ClearSessionMaxConcurrentPerSession != nil && *p.ClearSessionMaxConcurrentPerSession {
+			return errors.New("session concurrency set and clear are mutually exclusive")
+		}
+		if err := channelconfig.ValidateMaxConcurrentPerSession(*p.SessionMaxConcurrentPerSession); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -897,6 +1384,33 @@ func applyBatchAccountPatch(rec *accounts.Record, p batchAccountPatch, now time.
 	}
 	if p.IsActive != nil {
 		rec.IsActive = *p.IsActive
+	}
+	if err := applyAccountSessionConfigPatch(
+		rec,
+		p.SessionMaxConcurrentPerSession,
+		p.ClearSessionMaxConcurrentPerSession,
+	); err != nil {
+		return err
+	}
+	return nil
+}
+
+func applyAccountSessionConfigPatch(rec *accounts.Record, max *int, clear *bool) error {
+	if rec == nil {
+		return nil
+	}
+	if max != nil && clear != nil && *clear {
+		return errors.New("session concurrency set and clear are mutually exclusive")
+	}
+	if max != nil {
+		if err := channelconfig.ValidateMaxConcurrentPerSession(*max); err != nil {
+			return err
+		}
+		rec.Metadata = runtimeconfig.SetAccountMaxConcurrentPerSession(rec.Metadata, *max)
+		return nil
+	}
+	if clear != nil && *clear {
+		rec.Metadata = runtimeconfig.ClearAccountMaxConcurrentPerSession(rec.Metadata)
 	}
 	return nil
 }

@@ -1,0 +1,7 @@
+*.db
+*.db-shm
+*.db-wal
+*.har
+data/freebuff-login-profiles/
+scripts/__pycache__/
+.venv-freebuff-login/

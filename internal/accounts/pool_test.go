@@ -24,6 +24,38 @@ func createQuotaRecord(t *testing.T, repo *Repo, used, total int64, start int64)
 	return rec
 }
 
+func createPoolRecord(t *testing.T, repo *Repo, name string, priority int) *Record {
+	t.Helper()
+	rec := &Record{
+		ChannelID:  "demo",
+		Name:       name,
+		Credential: "secret",
+		Priority:   priority,
+		IsActive:   true,
+	}
+	if err := repo.Create(rec); err != nil {
+		t.Fatalf("create pool record: %v", err)
+	}
+	return rec
+}
+
+func TestReserveSlotExcludingSkipsAccount(t *testing.T) {
+	repo, closeDB := newTestRepo(t)
+	defer closeDB()
+	first := createPoolRecord(t, repo, "first", 100)
+	second := createPoolRecord(t, repo, "second", 50)
+
+	pool := NewPool(repo)
+	acc, release, err := pool.ReserveSlotExcluding("demo", 1, map[string]struct{}{first.ID: {}})
+	if err != nil {
+		t.Fatalf("reserve excluding: %v", err)
+	}
+	defer release()
+	if acc.ID != second.ID {
+		t.Fatalf("reserved account = %s, want %s", acc.ID, second.ID)
+	}
+}
+
 func TestReserveSlotQuotaBlock(t *testing.T) {
 	repo, closeDB := newTestRepo(t)
 	defer closeDB()

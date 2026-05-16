@@ -186,6 +186,127 @@ Use one of these instead:
 
 Stable provider session fields such as `freebuff_instance_id`, canonical model, expiry, and base URL are acceptable in `Session.State` if they contain no credentials.
 
+### 5c. Persist provider session state through a generic recorder
+
+Provider-specific upstream state that must survive process restart belongs in a provider-owned
+repo, reached through the generic `session.StateRecorder` hook. Do not make the generic
+account pool understand provider quota schemas.
+
+#### 1. Scope / Trigger
+
+- Trigger: provider returns upstream session/quota/account state that affects scheduling or admin visibility.
+- Applies to FreeBuff session snapshots, premium shared quota snapshots, and observed upstream session instances.
+
+#### 2. Signatures
+
+```go
+type StateEvent struct {
+    ChannelID      string
+    AccountID      string
+    LocalSessionID string
+    SelectionKey   string
+    State          channels.State
+    CreatedAtUnix  int64
+    ExpiresAtUnix  int64
+}
+
+type StateRecorder interface {
+    RecordSessionState(ctx context.Context, event StateEvent) error
+}
+
+type AccountStateRefresher interface {
+    RefreshAccountState(ctx context.Context, acc Account, tp Transport) (State, error)
+}
+```
+
+Provider account selection retry:
+
+```go
+var ErrAccountUnavailable = errors.New("channels: account unavailable for requested session")
+
+func AccountUnavailablef(format string, args ...any) error
+```
+
+FreeBuff admin endpoints:
+
+| Method | Path | Contract |
+|---|---|---|
+| `GET` | `/api/admin/freebuff/models` | model catalog, aliases, enabled state, quota group |
+| `GET` | `/api/admin/freebuff/accounts` | accounts enriched with upstream state, quota snapshots, upstream sessions |
+| `POST` | `/api/admin/freebuff/accounts/{id}/refresh` | refresh one durable FreeBuff account and persist the returned state |
+| `POST` | `/api/admin/freebuff/accounts/refresh` | refresh all active FreeBuff accounts and return per-account failures |
+
+FreeBuff batch account onboarding:
+
+- Browser-driven GitHub OAuth onboarding belongs in an operator-side sidecar script, not in the long-running Go API process.
+- The sidecar may use Camoufox/Playwright to complete the normal provider login flow, then import the returned FreeBuff token directly into SQLite.
+- The sidecar must never persist GitHub passwords, TOTP seeds, one-time TOTP codes, or raw login status responses containing `authToken`.
+- Device verification, CAPTCHA, passkey, and other explicit GitHub user-verification steps must be surfaced as operator-action states, not bypassed in service code.
+- GitHub's one-time "Verify your two-factor authentication settings" interstitial is not a security bypass requirement; the sidecar may click the visible `skip 2FA verification` option and continue to the normal OAuth authorization page.
+
+#### 3. Contracts
+
+- `Session.State` may contain stable, non-secret upstream fields such as `freebuff_model`, `freebuff_instance_id`, `freebuff_expires_at_unix`, `freebuff_rate_limits_by_model`, and `freebuff_raw_session_json`.
+- The recorder writes only when `event.ChannelID == "freebuff"`; other providers are ignored.
+- Admin responses must not include `credential_enc`, bearer tokens, or raw upstream JSON.
+- Generic request quota in `accounts.quota_*` remains local request accounting; upstream FreeBuff session quota is stored separately.
+- A provider may return `channels.ErrAccountUnavailable` from `CreateSession` when the chosen account is healthy but cannot serve this specific selection key. For FreeBuff this applies to an active upstream session locked to another model, upstream `model_locked`/substituted-model responses, and premium shared quota exhaustion before starting a new premium session.
+- `session.Manager` may skip accounts that return `ErrAccountUnavailable` and retry another account for the same selection key. It must release the reserved pool slot before retrying and must keep `accounts.Pool` ignorant of provider-specific quota schemas.
+- Reusing an already-active compatible premium FreeBuff session is allowed even when the premium shared start quota is exhausted; the quota blocks new premium starts, not requests inside an existing upstream session.
+
+#### 4. Validation & Error Matrix
+
+| Condition | Behavior |
+|---|---|
+| Recorder receives a non-FreeBuff event | no-op success |
+| FreeBuff refresh account id is missing | `400 {"error":"missing id"}` |
+| FreeBuff refresh account does not exist or belongs to another channel | `404 {"error":"freebuff account not found"}` |
+| Adapter does not implement `AccountStateRefresher` | `500`, because the binary is miswired |
+| Upstream refresh fails | `500` with wrapped provider error; the old snapshot remains |
+| Provider returns `ErrAccountUnavailable` for one account | reserved slot is released and the manager tries the next eligible account |
+| Every candidate returns `ErrAccountUnavailable` | caller receives `accounts.ErrNoEligibleAccount` wrapping the last provider reason |
+| FreeBuff premium quota snapshot is exhausted and no compatible active session exists | account is skipped before `POST /api/v1/freebuff/session` |
+| FreeBuff premium quota snapshot is exhausted but compatible active session exists | reuse the active session |
+| FreeBuff premium quota snapshot is exhausted and requested model is unlimited | do not block the unlimited model |
+
+#### 5. Good / Base / Bad Cases
+
+- Good: `session.Manager` records a just-created FreeBuff session through `StateRecorder`, then admin UI reads `freebuffstate.Repo`.
+- Base: manual refresh calls `AccountStateRefresher.RefreshAccountState`, then records the returned `channels.State`.
+- Bad: `accounts.Pool` parses `freebuff_rate_limits_by_model` directly or stores Pacific-day session quota in `accounts.quota_used`.
+- Good: FreeBuff returns `channels.AccountUnavailablef("premium session quota exhausted...")`; the manager releases that account's slot and tries another account.
+
+#### 6. Tests Required
+
+- `freebuffstate.Repo` persists account state, quota snapshots, and upstream session rows from a `session.StateEvent`.
+- `session.Manager` emits a state event after session creation with local session id and timestamps.
+- Admin refresh endpoint persists snapshots and returns a response without credentials/raw upstream JSON.
+- Adapter tests cover active and `status:"none"` session responses so empty upstream model does not become the default model.
+- Manager tests cover retrying the next account after `ErrAccountUnavailable` and wrapping `accounts.ErrNoEligibleAccount` when every candidate is unavailable.
+- Adapter tests cover premium quota exhaustion blocking new premium starts, not blocking compatible active premium reuse, and not blocking unlimited models.
+
+#### 7. Wrong vs Correct
+
+Wrong:
+
+```go
+// Generic pool now knows FreeBuff quota JSON.
+if rec.ChannelID == "freebuff" {
+    parseFreeBuffQuota(rec.Metadata)
+}
+```
+
+Correct:
+
+```go
+// Generic manager emits a state event; provider-owned repo interprets it.
+_ = recorder.RecordSessionState(ctx, session.StateEvent{
+    ChannelID: s.ChannelID,
+    AccountID: s.AccountID,
+    State:     s.State,
+})
+```
+
 ### 5b. Admin account onboarding stays channel-owned
 
 Aether separates "select provider" from "select auth method" and keeps provider-specific auth mechanics behind provider-owned endpoints. Use the same boundary for `any-reverse` account setup.
@@ -237,6 +358,91 @@ When streaming is implemented:
 - Return pre-header failures as ordinary handler errors; after headers are written, body pump failures must be logged/finalized instead of attempting to write a second JSON error response.
 
 For provider protocol conversion, add only the side of the contract that is needed. A provider that only rewrites SSE frames should implement `StreamRewriter`; do not add a synchronous response rewriter just because its stream path needs Anthropic/OpenAI event translation. Non-stream `/v1/messages` support requires an explicit buffered response-rewrite contract and should be a separate design step.
+
+### Scenario: Anthropic thinking over OpenAI-style upstream streams
+
+#### 1. Scope / Trigger
+
+- Trigger: a provider exposes OpenAI/DeepSeek-compatible chat completions but the local client route is Anthropic Messages `/v1/messages`.
+- Applies to FreeBuff upstream streams that emit `delta.reasoning_content` or equivalent reasoning fields and to multi-turn client payloads that send prior assistant `thinking` blocks back.
+
+#### 2. Signatures
+
+```go
+type StreamRewriter interface {
+    RewriteStream(ctx context.Context, lease *Lease, in *InboundRequest, upstream io.Reader, downstream StreamWriter) error
+}
+```
+
+Inbound Anthropic assistant content may contain:
+
+```json
+{"type":"thinking","thinking":"...","signature":"..."}
+{"type":"redacted_thinking","data":"..."}
+{"type":"text","text":"..."}
+```
+
+OpenAI-style upstream deltas may contain:
+
+```json
+{"choices":[{"delta":{"reasoning_content":"..."}}]}
+{"choices":[{"delta":{"content":"..."}}]}
+```
+
+#### 3. Contracts
+
+- Upstream `reasoning_content`, `reasoning`, `reasoning_text`, or `thinking` deltas must become an Anthropic `thinking` content block at its own `index`.
+- The thinking block must emit `content_block_start`, one or more `content_block_delta` events with `delta.type="thinking_delta"`, a `signature_delta`, then `content_block_stop` before the text block starts.
+- Text content must start at the next content-block index after the thinking block; never hardcode text index `0` when thinking may appear first.
+- When converting Anthropic history back to OpenAI-compatible messages, assistant `thinking` blocks must populate `reasoning_content`; do not merge thinking into visible `content`.
+- `redacted_thinking` cannot be converted to readable upstream reasoning content; keep it out of visible text and do not invent decrypted content.
+- FreeBuff/DeepSeek does not provide Anthropic signatures. The bridge may synthesize an empty `signature`/`signature_delta` field to preserve the Anthropic stream shape, but it must document that this is compatibility scaffolding rather than a real Claude signature.
+
+#### 4. Validation & Error Matrix
+
+| Condition | Behavior |
+|---|---|
+| Upstream stream has `reasoning_content` then `content` | emit thinking block at index `0`, text block at index `1` |
+| Upstream stream has only `content` | emit text block at index `0` |
+| Client sends prior assistant `thinking` in history | convert it to upstream `reasoning_content` |
+| Client sends prior assistant `redacted_thinking` only | ignore it for upstream reasoning and do not expose it as text |
+| Upstream returns non-2xx stream response | copy raw error body, classify/log as non-OK, and do not invoke the provider SSE rewriter |
+| Upstream non-2xx stream body is small JSON | capture it in `BodyPreview` so request logs show the upstream error message |
+
+#### 5. Good / Base / Bad Cases
+
+- Good: `/v1/messages` stream emits `thinking_delta` events, then text, and a second turn with that prior thinking returns HTTP 200.
+- Base: upstream returns no reasoning deltas; the bridge emits only a normal text block.
+- Bad: the bridge drops prior assistant thinking, causing upstream `400 invalid_request_error` such as ``reasoning_content ... must be passed back``.
+- Bad: the bridge appends thinking text to assistant `content`, leaking hidden reasoning as visible conversation text.
+
+#### 6. Tests Required
+
+- Adapter unit test for OpenAI-style `reasoning_content` SSE converting to Anthropic `thinking_delta` plus `signature_delta`.
+- Adapter unit test for Anthropic assistant `thinking` history converting back to upstream `reasoning_content`.
+- Transport/orchestration tests for non-2xx stream responses preserving `BodyPreview` and logging a concrete upstream error.
+- Live smoke when changing this bridge: first turn must produce `thinking_delta`; second turn must include prior `thinking` and return HTTP 200 without upstream `reasoning_content` errors.
+
+#### 7. Wrong vs Correct
+
+Wrong:
+
+```go
+// Drops thinking, so the next turn can fail upstream validation.
+case "thinking", "redacted_thinking":
+    continue
+```
+
+Correct:
+
+```go
+case "thinking":
+    if thinking := stringValue(block["thinking"]); thinking != "" {
+        out["reasoning_content"] = thinking
+    }
+case "redacted_thinking":
+    continue
+```
 
 ---
 

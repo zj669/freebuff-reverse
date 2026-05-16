@@ -14,7 +14,16 @@ import type { Account, BatchAccountPatch, ConfiguredQuotaPeriod } from '@/types'
 import styles from './AccountsPage.module.scss';
 
 type ViewMode = 'table' | 'cards';
-type BatchAction = 'enable' | 'disable' | 'priority' | 'rpm' | 'quota' | 'clearQuota' | 'resetQuota';
+type BatchAction =
+  | 'enable'
+  | 'disable'
+  | 'priority'
+  | 'rpm'
+  | 'quota'
+  | 'clearQuota'
+  | 'resetQuota'
+  | 'sessionConcurrency'
+  | 'clearSessionConcurrency';
 
 function fmtNumber(value: number | null | undefined): string {
   return Math.max(0, Number(value ?? 0)).toLocaleString('zh-CN');
@@ -45,11 +54,17 @@ function accountSearchText(row: Account): string {
     row.channel_id,
     row.priority,
     row.rpm_limit,
+    row.session_config?.max_concurrent_per_session ?? '',
     row.quota_period,
     row.is_active ? 'active' : 'inactive',
   ]
     .join(' ')
     .toLowerCase();
+}
+
+function accountSessionConcurrency(row: Account): number | null {
+  const value = row.session_config?.max_concurrent_per_session;
+  return typeof value === 'number' && value > 0 ? value : null;
 }
 
 export function AccountsPage() {
@@ -71,6 +86,7 @@ export function AccountsPage() {
   const [batchRpm, setBatchRpm] = useState('0');
   const [batchQuotaTotal, setBatchQuotaTotal] = useState('100000');
   const [batchQuotaPeriod, setBatchQuotaPeriod] = useState<ConfiguredQuotaPeriod>('day');
+  const [batchSessionConcurrency, setBatchSessionConcurrency] = useState('2');
   const [batchSaving, setBatchSaving] = useState(false);
 
   useEffect(() => {
@@ -105,6 +121,11 @@ export function AccountsPage() {
     { value: 'quota', label: t('accounts.batch.action.quota') },
     { value: 'clearQuota', label: t('accounts.batch.action.clearQuota') },
     { value: 'resetQuota', label: t('accounts.batch.action.resetQuota') },
+    { value: 'sessionConcurrency', label: t('accounts.batch.action.sessionConcurrency') },
+    {
+      value: 'clearSessionConcurrency',
+      label: t('accounts.batch.action.clearSessionConcurrency'),
+    },
   ];
   const batchQuotaPeriodOptions = [
     { value: 'day', label: t('accounts.form.period.day') },
@@ -206,6 +227,13 @@ export function AccountsPage() {
         return { quota_total: 0 };
       case 'resetQuota':
         return { reset_quota_used: true };
+      case 'sessionConcurrency': {
+        const value = Number(batchSessionConcurrency);
+        if (!Number.isFinite(value) || value < 1 || value > 16) return null;
+        return { session_max_concurrent_per_session: Math.floor(value) };
+      }
+      case 'clearSessionConcurrency':
+        return { clear_session_max_concurrent_per_session: true };
       default:
         return null;
     }
@@ -309,6 +337,18 @@ export function AccountsPage() {
       key: 'rpm',
       header: t('accounts.col.rpm'),
       render: (row) => <span className="mono">{row.rpm_limit || '-'}</span>,
+    },
+    {
+      key: 'session_concurrency',
+      header: t('accounts.col.sessionConcurrency'),
+      render: (row) => {
+        const custom = accountSessionConcurrency(row);
+        return custom ? (
+          <span className="mono">{custom}</span>
+        ) : (
+          <span className="dim">{t('accounts.sessionConcurrency.inherit')}</span>
+        );
+      },
     },
     {
       key: 'quota',
@@ -538,6 +578,19 @@ export function AccountsPage() {
               </div>
             </>
           )}
+          {batchAction === 'sessionConcurrency' && (
+            <div className={styles.batchNumber}>
+              <Input
+                type="number"
+                min={1}
+                max={16}
+                step={1}
+                label={t('accounts.batch.field.sessionConcurrency')}
+                value={batchSessionConcurrency}
+                onChange={(e) => setBatchSessionConcurrency(e.target.value)}
+              />
+            </div>
+          )}
           <Button
             size="sm"
             variant="primary"
@@ -616,6 +669,13 @@ export function AccountsPage() {
                 <span>
                   {t('accounts.metric.rpm')}
                   <strong>{account.rpm_limit || '-'}</strong>
+                </span>
+                <span>
+                  {t('accounts.metric.sessionConcurrency')}
+                  <strong>
+                    {accountSessionConcurrency(account) ??
+                      t('accounts.sessionConcurrency.inherit')}
+                  </strong>
                 </span>
                 <span>
                   {t('accounts.metric.sessions')}

@@ -260,13 +260,14 @@ func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest)
 		if pumpErr != nil && resultClass == channels.ClassOk {
 			resultClass = channels.ClassRetryable
 		}
+		responseErr := streamResponseError(resp.Status, resultClass, resp.BodyPreview)
 		finalizeErr := r.finalize(ctx, adapter, lease, channels.FinalizeOutcome{
 			Request: outbound,
 			Status:  resp.Status,
 			Class:   resultClass,
 			Err:     pumpErr,
 		})
-		outcomeErr := errors.Join(pumpErr, finalizeErr)
+		outcomeErr := errors.Join(pumpErr, responseErr, finalizeErr)
 		verdict := adapter.SessionPolicy().ClassifySessionHealth(lease.State, resultClass)
 		lease.Release(verdict)
 		r.recordUsage(in, usage.Event{
@@ -352,6 +353,17 @@ func tokenUsageFromCounter(
 
 func joinedErr(primary, secondary error) error {
 	return errors.Join(primary, secondary)
+}
+
+func streamResponseError(status int, class channels.ResponseClass, preview []byte) error {
+	if status >= 200 && status < 300 && class == channels.ClassOk {
+		return nil
+	}
+	text := strings.TrimSpace(string(preview))
+	if text == "" {
+		return fmt.Errorf("upstream stream failed: status %d class %s", status, class.String())
+	}
+	return fmt.Errorf("upstream stream failed: status %d class %s: %s", status, class.String(), text)
 }
 
 func pumpStreamBody(ctx context.Context, adapter channels.ChannelAdapter, lease *channels.Lease, in *channels.InboundRequest, class channels.ResponseClass, body io.Reader, sink channels.StreamWriter) error {

@@ -35,4 +35,11 @@ function validateQuota(input: Partial<AccountInput>, errors: ValidationErrors) {
   if ((input.quota_total ?? 0) > 0 && !input.quota_period) {
     errors.quota_period = 'quotaPeriodRequired';
   }
+  if (
+    input.session_max_concurrent_per_session !== undefined &&
+    (input.session_max_concurrent_per_session < 1 ||
+      input.session_max_concurrent_per_session > 16)
+  ) {
+    errors.session_max_concurrent_per_session = 'sessionConcurrencyRange';
+  }
 }

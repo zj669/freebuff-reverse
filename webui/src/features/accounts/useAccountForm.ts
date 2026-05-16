@@ -13,6 +13,8 @@ export interface FormValues {
   credential: string;
   priority: string;
   rpm_limit: string;
+  session_concurrency_mode: 'inherit' | 'custom';
+  session_max_concurrent_per_session: string;
   quota_total: string;
   quota_period: QuotaPeriod;
   is_active: boolean;
@@ -31,18 +33,25 @@ function makeInitial(editing?: Account): FormValues {
       credential: '',
       priority: '50',
       rpm_limit: '0',
+      session_concurrency_mode: 'inherit',
+      session_max_concurrent_per_session: '2',
       quota_total: '0',
       quota_period: '',
       is_active: true,
       metadata: '',
     };
   }
+  const sessionMax = editing.session_config?.max_concurrent_per_session;
   return {
     channel_id: editing.channel_id,
     name: editing.name,
     credential: '',
     priority: String(editing.priority ?? 0),
     rpm_limit: String(editing.rpm_limit ?? 0),
+    session_concurrency_mode:
+      typeof sessionMax === 'number' && sessionMax > 0 ? 'custom' : 'inherit',
+    session_max_concurrent_per_session:
+      typeof sessionMax === 'number' && sessionMax > 0 ? String(sessionMax) : '2',
     quota_total: String(editing.quota_total ?? 0),
     quota_period: editing.quota_period ?? '',
     is_active: editing.is_active,
@@ -122,6 +131,7 @@ export function useAccountForm(editing?: Account): UseAccountFormResult {
   const toUpdateInput = useCallback((): Partial<AccountInput> => {
     const priorityNum = Number(values.priority);
     const rpmNum = Number(values.rpm_limit);
+    const sessionMax = Number(values.session_max_concurrent_per_session);
     const out: Partial<AccountInput> = {
       name: values.name.trim(),
       priority: Number.isFinite(priorityNum) ? priorityNum : 0,
@@ -130,6 +140,13 @@ export function useAccountForm(editing?: Account): UseAccountFormResult {
       is_active: values.is_active,
       metadata: parsedMetadata.ok ? parsedMetadata.value : null,
     };
+    if (values.session_concurrency_mode === 'custom') {
+      out.session_max_concurrent_per_session = Number.isFinite(sessionMax)
+        ? Math.floor(sessionMax)
+        : 0;
+    } else {
+      out.clear_session_max_concurrent_per_session = true;
+    }
     if (values.credential.trim() !== '') {
       out.credential = values.credential;
     }

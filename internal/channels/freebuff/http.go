@@ -11,10 +11,28 @@ import (
 )
 
 type upstreamSession struct {
-	Status     string `json:"status"`
-	InstanceID string `json:"instanceId"`
-	Model      string `json:"model"`
-	ExpiresAt  string `json:"expiresAt"`
+	Status            string                       `json:"status"`
+	AccessTier        string                       `json:"accessTier"`
+	Message           string                       `json:"message"`
+	InstanceID        string                       `json:"instanceId"`
+	Model             string                       `json:"model"`
+	AdmittedAt        string                       `json:"admittedAt"`
+	ExpiresAt         string                       `json:"expiresAt"`
+	RemainingMs       int64                        `json:"remainingMs"`
+	RateLimit         *upstreamRateLimit           `json:"rateLimit"`
+	RateLimitsByModel map[string]upstreamRateLimit `json:"rateLimitsByModel"`
+	QueueDepthByModel map[string]int               `json:"queueDepthByModel"`
+	RawJSON           string                       `json:"-"`
+}
+
+type upstreamRateLimit struct {
+	Model         string  `json:"model"`
+	Limit         int     `json:"limit"`
+	Period        string  `json:"period"`
+	ResetTimeZone string  `json:"resetTimeZone"`
+	ResetAt       string  `json:"resetAt"`
+	WindowHours   int     `json:"windowHours"`
+	RecentCount   float64 `json:"recentCount"`
 }
 
 func (a *Adapter) fetchActiveSession(ctx context.Context, tp channels.Transport, baseURL, credential, instanceID string) (upstreamSession, error) {
@@ -44,10 +62,8 @@ func (a *Adapter) fetchActiveSession(ctx context.Context, tp channels.Transport,
 	if err := json.Unmarshal(resp.Body, &decoded); err != nil {
 		return upstreamSession{}, fmt.Errorf("freebuff: decode session: %w", err)
 	}
-	if decoded.Status != "active" || decoded.InstanceID == "" {
-		return upstreamSession{}, nil
-	}
-	decoded.Model = CanonicalModel(decoded.Model)
+	decoded.RawJSON = string(resp.Body)
+	decoded.normalize()
 	return decoded, nil
 }
 
@@ -70,11 +86,16 @@ func (a *Adapter) joinSession(ctx context.Context, tp channels.Transport, baseUR
 	if err := json.Unmarshal(resp.Body, &decoded); err != nil {
 		return upstreamSession{}, fmt.Errorf("freebuff: decode joined session: %w", err)
 	}
-	decoded.Model = CanonicalModel(decoded.Model)
+	decoded.RawJSON = string(resp.Body)
+	decoded.normalize()
 	return decoded, nil
 }
 
-func (a *Adapter) createRun(ctx context.Context, tp channels.Transport, baseURL, credential string) (string, error) {
+func (a *Adapter) createRun(ctx context.Context, tp channels.Transport, baseURL, credential, model string) (string, error) {
+	agentID, err := AgentIDForModel(model)
+	if err != nil {
+		return "", err
+	}
 	body := map[string]any{
 		"action":         "START",
 		"agentId":        agentID,
@@ -97,6 +118,75 @@ func (a *Adapter) createRun(ctx context.Context, tp channels.Transport, baseURL,
 		return "", fmt.Errorf("freebuff: run response missing runId")
 	}
 	return decoded.RunID, nil
+}
+
+func (s *upstreamSession) normalize() {
+	if s.Model != "" {
+		s.Model = CanonicalModel(s.Model)
+	}
+	if s.RateLimit != nil {
+		if s.RateLimit.Model != "" {
+			s.RateLimit.Model = CanonicalModel(s.RateLimit.Model)
+		}
+	}
+	if len(s.RateLimitsByModel) > 0 {
+		normalized := make(map[string]upstreamRateLimit, len(s.RateLimitsByModel))
+		for key, limit := range s.RateLimitsByModel {
+			model := ""
+			if limit.Model != "" {
+				model = CanonicalModel(limit.Model)
+			}
+			if model == "" {
+				model = CanonicalModel(key)
+			}
+			limit.Model = model
+			normalized[model] = limit
+		}
+		s.RateLimitsByModel = normalized
+	}
+}
+
+func (s *upstreamSession) mergeQuotaFallback(fallback upstreamSession) {
+	if s.RateLimit == nil && fallback.RateLimit != nil {
+		limit := *fallback.RateLimit
+		s.RateLimit = &limit
+	}
+	if len(s.RateLimitsByModel) == 0 && len(fallback.RateLimitsByModel) > 0 {
+		s.RateLimitsByModel = make(map[string]upstreamRateLimit, len(fallback.RateLimitsByModel))
+		for model, limit := range fallback.RateLimitsByModel {
+			s.RateLimitsByModel[model] = limit
+		}
+	}
+	if s.AccessTier == "" {
+		s.AccessTier = fallback.AccessTier
+	}
+}
+
+func (s upstreamSession) rateLimitFor(model string) (upstreamRateLimit, bool) {
+	model = CanonicalModel(model)
+	if s.RateLimit != nil && CanonicalModel(s.RateLimit.Model) == model {
+		return *s.RateLimit, true
+	}
+	if len(s.RateLimitsByModel) > 0 {
+		limit, ok := s.RateLimitsByModel[model]
+		return limit, ok
+	}
+	return upstreamRateLimit{}, false
+}
+
+func premiumQuotaExhausted(model string, session upstreamSession, now time.Time) bool {
+	profile, ok := ModelProfileFor(model)
+	if !ok || profile.QuotaGroup != QuotaGroupPremiumShared {
+		return false
+	}
+	limit, ok := session.rateLimitFor(model)
+	if !ok || limit.Limit <= 0 || limit.RecentCount < float64(limit.Limit) {
+		return false
+	}
+	if resetAt := parseExpiresAtUnix(limit.ResetAt); resetAt > 0 && !now.Before(time.Unix(resetAt, 0)) {
+		return false
+	}
+	return true
 }
 
 func (a *Adapter) finishRun(ctx context.Context, tp channels.Transport, baseURL, credential, runID, status string, steps int) error {

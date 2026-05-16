@@ -87,6 +87,76 @@ func TestAnthropicToOpenAIToolMessages(t *testing.T) {
 	}
 }
 
+func TestAnthropicToOpenAIPreservesThinkingAsReasoningContent(t *testing.T) {
+	body := decodeJSONMap(t, `{
+		"model": "deepseek/deepseek-v4-flash",
+		"stream": true,
+		"messages": [
+			{
+				"role": "assistant",
+				"content": [
+					{"type": "thinking", "thinking": "private chain", "signature": "sig"},
+					{"type": "redacted_thinking", "data": "opaque"},
+					{"type": "text", "text": "visible answer"}
+				]
+			}
+		]
+	}`)
+
+	out := anthropicToOpenAI(body, "deepseek/deepseek-v4-flash")
+	messages := out["messages"].([]any)
+	if len(messages) != 1 {
+		t.Fatalf("messages len = %d, want 1: %+v", len(messages), messages)
+	}
+	assistant := messages[0].(map[string]any)
+	if assistant["content"] != "visible answer" {
+		t.Fatalf("assistant content = %+v", assistant)
+	}
+	if assistant["reasoning_content"] != "private chain" {
+		t.Fatalf("assistant reasoning_content = %+v", assistant)
+	}
+}
+
+func TestAnthropicStreamRewriterConvertsReasoningContent(t *testing.T) {
+	requestBody := []byte(`{"model":"deepseek/deepseek-v4-flash","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	upstream := strings.NewReader(strings.Join([]string{
+		`data: {"choices":[{"delta":{"role":"assistant","content":null,"reasoning_content":""}}]}`,
+		``,
+		`data: {"choices":[{"delta":{"content":null,"reasoning_content":"think-1"}}]}`,
+		``,
+		`data: {"choices":[{"delta":{"content":null,"reasoning_content":"think-2"}}]}`,
+		``,
+		`data: {"choices":[{"delta":{"content":"answer"}}]}`,
+		``,
+		`data: {"choices":[{"finish_reason":"stop"}]}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n"))
+	sink := &testStreamSink{}
+
+	if err := translateOpenAIStreamToAnthropic(context.Background(), requestBody, upstream, sink); err != nil {
+		t.Fatalf("translate stream: %v", err)
+	}
+	got := sink.String()
+	required := []string{
+		`"content_block":{"signature":"","thinking":"","type":"thinking"},"index":0`,
+		`"type":"thinking_delta"`,
+		`"thinking":"think-1"`,
+		`"thinking":"think-2"`,
+		`"type":"signature_delta"`,
+		`"content_block":{"text":"","type":"text"},"index":1`,
+		`"type":"text_delta"`,
+		`"text":"answer"`,
+		`"stop_reason":"end_turn"`,
+	}
+	for _, want := range required {
+		if !strings.Contains(got, want) {
+			t.Fatalf("stream output missing %q:\n%s", want, got)
+		}
+	}
+}
+
 func TestAnthropicStreamRewriterConvertsToolCalls(t *testing.T) {
 	requestBody := []byte(`{"model":"minimax-m2.7","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 	upstream := strings.NewReader(strings.Join([]string{

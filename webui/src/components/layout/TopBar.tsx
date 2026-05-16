@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useThemeStore } from '@/stores';
+import { useNavigate } from 'react-router-dom';
+import { useAuthStore, useThemeStore } from '@/stores';
 import styles from './TopBar.module.scss';
 
 function formatClock(date: Date): string {
@@ -10,8 +11,10 @@ function formatClock(date: Date): string {
 
 export function TopBar() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const theme = useThemeStore((s) => s.theme);
   const toggleTheme = useThemeStore((s) => s.toggleTheme);
+  const logout = useAuthStore((s) => s.logout);
   const [clock, setClock] = useState<string>(() => formatClock(new Date()));
   const nextTheme = theme === 'light' ? 'dark' : 'light';
 
@@ -65,6 +68,16 @@ export function TopBar() {
         </span>
         <span className={styles.separator}>·</span>
         <span className={styles.clock}>{clock}</span>
+        <span className={styles.separator}>·</span>
+        <button
+          type="button"
+          className={styles.logoutButton}
+          onClick={() => {
+            void logout().finally(() => navigate('/login', { replace: true }));
+          }}
+        >
+          {t('auth.logout')}
+        </button>
       </div>
     </header>
   );

@@ -27,6 +27,14 @@ func (h *ProxyHandler) Handle(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "missing channel id")
 		return
 	}
+	h.handleChannel(w, r, channelID, "/channels/"+channelID)
+}
+
+func (h *ProxyHandler) HandleFreeBuff(w http.ResponseWriter, r *http.Request) {
+	h.handleChannel(w, r, freeBuffChannelID, "")
+}
+
+func (h *ProxyHandler) handleChannel(w http.ResponseWriter, r *http.Request, channelID, prefix string) {
 	if _, ok := h.registry.Get(channelID); !ok {
 		writeJSONError(w, http.StatusNotFound, "channel not registered: "+channelID)
 		return
@@ -38,8 +46,10 @@ func (h *ProxyHandler) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	prefix := "/channels/" + channelID
-	path := strings.TrimPrefix(r.URL.Path, prefix)
+	path := r.URL.Path
+	if prefix != "" {
+		path = strings.TrimPrefix(path, prefix)
+	}
 	if path == "" {
 		path = "/"
 	}

@@ -53,6 +53,54 @@ func TestSelectionKeyCanonicalizesModel(t *testing.T) {
 	}
 }
 
+func TestSelectionKeyCanonicalizesFlashModel(t *testing.T) {
+	a := New()
+	in := &channels.InboundRequest{
+		ChannelID: ID,
+		Path:      "/v1/chat/completions",
+		Body:      []byte(`{"model":"deepseek-v4-flash","stream":true}`),
+	}
+	if got, want := a.SelectionKey(in), "freebuff|deepseek/deepseek-v4-flash"; got != want {
+		t.Fatalf("selection key = %q, want %q", got, want)
+	}
+}
+
+func TestModelCatalogAgentIDs(t *testing.T) {
+	cases := []struct {
+		model string
+		want  string
+	}{
+		{model: "minimax/minimax-m2.7", want: "base2-free"},
+		{model: "deepseek/deepseek-v4-flash", want: "base2-free-deepseek-flash"},
+		{model: "moonshotai/kimi-k2.6", want: "base2-free-kimi"},
+		{model: "deepseek/deepseek-v4-pro", want: "base2-free-deepseek"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.model, func(t *testing.T) {
+			got, err := AgentIDForModel(tc.model)
+			if err != nil {
+				t.Fatalf("agent id: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("agent id = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestModelCatalogKeepsGLMParseOnlyUntilConfirmed(t *testing.T) {
+	profile, ok := ModelProfileFor("glm-5.1")
+	if !ok {
+		t.Fatal("expected GLM profile to remain in catalog for quota parsing")
+	}
+	if profile.Enabled {
+		t.Fatalf("GLM profile enabled = true, want parse-only disabled profile: %+v", profile)
+	}
+	if _, err := AgentIDForModel("z-ai/glm-5.1"); err == nil || !strings.Contains(err.Error(), "unsupported model") {
+		t.Fatalf("expected disabled GLM to be unsupported for runtime use, got %v", err)
+	}
+}
+
 func TestCreateSessionRejectsDifferentActiveModel(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
@@ -68,11 +116,265 @@ func TestCreateSessionRejectsDifferentActiveModel(t *testing.T) {
 	}
 
 	_, err := a.CreateSession(context.Background(), account(), "freebuff|minimax/minimax-m2.7", tp)
-	if err == nil || !strings.Contains(err.Error(), "does not match requested") {
+	if err == nil || !strings.Contains(err.Error(), "does not match requested") || !errors.Is(err, channels.ErrAccountUnavailable) {
 		t.Fatalf("expected model mismatch error, got %v", err)
 	}
 	if len(tp.requests) != 1 {
 		t.Fatalf("expected only session check request, got %d", len(tp.requests))
+	}
+}
+
+func TestCreateSessionSkipsPremiumWhenSharedQuotaExhausted(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(_ *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		if idx != 0 {
+			t.Fatalf("unexpected request index %d", idx)
+		}
+		return jsonResponse(200, map[string]any{
+			"status":            "none",
+			"rateLimitsByModel": premiumRateLimits("deepseek/deepseek-v4-pro", 5, 5, time.Now().Add(time.Hour)),
+		}), nil
+	}
+
+	_, err := a.CreateSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-pro", tp)
+	if err == nil || !errors.Is(err, channels.ErrAccountUnavailable) || !strings.Contains(err.Error(), "premium session quota exhausted") {
+		t.Fatalf("expected premium quota account-unavailable error, got %v", err)
+	}
+	if len(tp.requests) != 1 {
+		t.Fatalf("expected no join request after exhausted snapshot, got %d requests", len(tp.requests))
+	}
+}
+
+func TestCreateSessionReusesActivePremiumEvenWhenSharedQuotaExhausted(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(_ *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		if idx != 0 {
+			t.Fatalf("unexpected request index %d", idx)
+		}
+		return jsonResponse(200, map[string]any{
+			"status":            "active",
+			"instanceId":        "inst-pro",
+			"model":             "deepseek/deepseek-v4-pro",
+			"expiresAt":         time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
+			"rateLimitsByModel": premiumRateLimits("deepseek/deepseek-v4-pro", 5, 5, time.Now().Add(time.Hour)),
+		}), nil
+	}
+
+	state, err := a.CreateSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-pro", tp)
+	if err != nil {
+		t.Fatalf("create session should reuse active premium despite exhausted start quota: %v", err)
+	}
+	if state.String(stateInstanceID) != "inst-pro" {
+		t.Fatalf("state = %+v, want reused active session", state)
+	}
+	if len(tp.requests) != 1 {
+		t.Fatalf("expected only session check request, got %d", len(tp.requests))
+	}
+}
+
+func TestCreateSessionAllowsUnlimitedWhenPremiumQuotaExhausted(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(_ *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		switch idx {
+		case 0:
+			return jsonResponse(200, map[string]any{
+				"status":            "none",
+				"rateLimitsByModel": premiumRateLimits("deepseek/deepseek-v4-pro", 5, 5, time.Now().Add(time.Hour)),
+			}), nil
+		case 1:
+			return jsonResponse(200, map[string]any{
+				"status":     "active",
+				"instanceId": "inst-flash",
+				"model":      "deepseek/deepseek-v4-flash",
+				"expiresAt":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
+			}), nil
+		default:
+			return nil, errors.New("unexpected request")
+		}
+	}
+
+	state, err := a.CreateSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-flash", tp)
+	if err != nil {
+		t.Fatalf("create unlimited session with exhausted premium quota: %v", err)
+	}
+	if state.String(stateInstanceID) != "inst-flash" {
+		t.Fatalf("state = %+v, want flash session", state)
+	}
+	if len(tp.requests) != 2 {
+		t.Fatalf("expected check and join requests, got %d", len(tp.requests))
+	}
+}
+
+func TestCreateSessionRejectsUnsupportedModelBeforeJoin(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(_ *channels.OutboundRequest, _ int) (*channels.OutboundResponse, error) {
+		t.Fatal("unsupported model should not call upstream")
+		return nil, nil
+	}
+
+	_, err := a.CreateSession(context.Background(), account(), "freebuff|unknown/model", tp)
+	if err == nil || !strings.Contains(err.Error(), "unsupported model") {
+		t.Fatalf("expected unsupported model error, got %v", err)
+	}
+	if len(tp.requests) != 0 {
+		t.Fatalf("expected no upstream requests, got %d", len(tp.requests))
+	}
+}
+
+func TestCreateSessionRejectsDisabledGLMBeforeJoin(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(_ *channels.OutboundRequest, _ int) (*channels.OutboundResponse, error) {
+		t.Fatal("disabled GLM model should not call upstream")
+		return nil, nil
+	}
+
+	_, err := a.CreateSession(context.Background(), account(), "freebuff|z-ai/glm-5.1", tp)
+	if err == nil || !strings.Contains(err.Error(), "unsupported model") {
+		t.Fatalf("expected disabled GLM error, got %v", err)
+	}
+	if len(tp.requests) != 0 {
+		t.Fatalf("expected no upstream requests, got %d", len(tp.requests))
+	}
+}
+
+func TestCreateSessionCapturesHARSessionFields(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(_ *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		switch idx {
+		case 0:
+			return jsonResponse(200, map[string]any{
+				"status":            "none",
+				"rateLimitsByModel": harRateLimits(1.1),
+			}), nil
+		case 1:
+			return jsonResponse(200, map[string]any{
+				"status":      "active",
+				"accessTier":  "full",
+				"instanceId":  "inst-kimi",
+				"model":       "moonshotai/kimi-k2.6",
+				"admittedAt":  "2026-05-16T06:30:12.385Z",
+				"expiresAt":   "2026-05-16T07:30:12.385Z",
+				"remainingMs": 3599623,
+				"rateLimit": map[string]any{
+					"model":         "moonshotai/kimi-k2.6",
+					"limit":         5,
+					"period":        "pacific_day",
+					"resetTimeZone": "America/Los_Angeles",
+					"resetAt":       "2026-05-16T07:00:00.000Z",
+					"windowHours":   24,
+					"recentCount":   2.1,
+				},
+				"rateLimitsByModel": harRateLimits(2.1),
+			}), nil
+		default:
+			return nil, errors.New("unexpected request")
+		}
+	}
+
+	state, err := a.CreateSession(context.Background(), account(), "freebuff|moonshotai/kimi-k2.6", tp)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if got := state.String(stateAccessTier); got != "full" {
+		t.Fatalf("access tier = %q, want full", got)
+	}
+	if got := state[stateRemainingMs]; got != int64(3599623) {
+		t.Fatalf("remaining ms = %#v, want int64", got)
+	}
+	if _, ok := state[stateRateLimit].(upstreamRateLimit); !ok {
+		t.Fatalf("missing selected rate limit in state: %+v", state)
+	}
+	limits, ok := state[stateRateLimitsByModel].(map[string]upstreamRateLimit)
+	if !ok {
+		t.Fatalf("missing rate limits by model in state: %+v", state)
+	}
+	if _, ok := limits["z-ai/glm-5.1"]; !ok {
+		t.Fatalf("expected z-ai/glm-5.1 quota snapshot, got %+v", limits)
+	}
+	expiresAt, ok := a.SessionExpiresAt(state)
+	if !ok || expiresAt.Unix() != int64(1778916612) {
+		t.Fatalf("expires = %v/%v, want unix 1778916612", expiresAt, ok)
+	}
+}
+
+func TestCreateSessionCarriesInactiveQuotaSnapshotIntoJoinedSession(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(_ *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		switch idx {
+		case 0:
+			return jsonResponse(200, map[string]any{
+				"status":            "none",
+				"accessTier":        "limited",
+				"rateLimitsByModel": harRateLimits(4.5),
+			}), nil
+		case 1:
+			return jsonResponse(200, map[string]any{
+				"status":     "active",
+				"instanceId": "inst-pro",
+				"model":      "deepseek/deepseek-v4-pro",
+				"expiresAt":  "2026-05-16T07:30:12.385Z",
+			}), nil
+		default:
+			return nil, errors.New("unexpected request")
+		}
+	}
+
+	state, err := a.CreateSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-pro", tp)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	limits, ok := state[stateRateLimitsByModel].(map[string]upstreamRateLimit)
+	if !ok {
+		t.Fatalf("missing fallback rate limits by model in state: %+v", state)
+	}
+	if got := limits["deepseek/deepseek-v4-pro"].RecentCount; got != 4.5 {
+		t.Fatalf("pro recent count = %v, want 4.5", got)
+	}
+	if got := state.String(stateAccessTier); got != "limited" {
+		t.Fatalf("access tier = %q, want limited", got)
+	}
+	raw, ok := state[stateRawSessionJSON].(string)
+	if !ok || !strings.Contains(raw, "inst-pro") {
+		t.Fatalf("raw session json = %#v, want joined session body", state[stateRawSessionJSON])
+	}
+}
+
+func TestRefreshAccountStateCapturesNoneStatusWithoutDefaultModel(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		if idx != 0 {
+			return nil, errors.New("unexpected request")
+		}
+		if req.Method != http.MethodGet || mustPath(t, req.URL) != "/api/v1/freebuff/session" {
+			t.Fatalf("unexpected refresh request: %s %s", req.Method, req.URL)
+		}
+		return jsonResponse(200, map[string]any{
+			"status":            "none",
+			"accessTier":        "limited",
+			"rateLimitsByModel": harRateLimits(4),
+		}), nil
+	}
+
+	state, err := a.RefreshAccountState(context.Background(), account(), tp)
+	if err != nil {
+		t.Fatalf("refresh account state: %v", err)
+	}
+	if got := state.String(stateStatus); got != "none" {
+		t.Fatalf("status = %q, want none", got)
+	}
+	if got := state.String(stateModel); got != "" {
+		t.Fatalf("model = %q, want empty when upstream has no active session", got)
+	}
+	if _, ok := state[stateRateLimitsByModel].(map[string]upstreamRateLimit); !ok {
+		t.Fatalf("missing quota snapshots in refresh state: %+v", state)
 	}
 }
 
@@ -170,6 +472,120 @@ func TestPrepareOutboundCreatesRunAndInjectsMetadata(t *testing.T) {
 	}
 }
 
+func TestPrepareOutboundUsesModelSpecificAgent(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		switch idx {
+		case 0:
+			return &channels.OutboundResponse{Status: http.StatusNoContent, Headers: http.Header{}}, nil
+		case 1:
+			return jsonResponse(200, map[string]any{
+				"status":     "active",
+				"instanceId": "inst-flash",
+				"model":      "deepseek/deepseek-v4-flash",
+			}), nil
+		case 2:
+			if path != "/api/v1/agent-runs" {
+				t.Fatalf("unexpected run start path: %s", path)
+			}
+			var body map[string]any
+			if err := json.Unmarshal(req.Body, &body); err != nil {
+				t.Fatalf("decode start body: %v", err)
+			}
+			if body["agentId"] != "base2-free-deepseek-flash" {
+				t.Fatalf("agentId = %v, want flash agent", body["agentId"])
+			}
+			return jsonResponse(200, map[string]any{"runId": "run-flash"}), nil
+		default:
+			return nil, errors.New("unexpected request")
+		}
+	}
+
+	state, err := a.CreateSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-flash", tp)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	lease := channels.NewLease("sess-1", "acc-1", ID, "freebuff|deepseek/deepseek-v4-flash", state, func(channels.Verdict) {})
+	out, err := a.PrepareOutbound(context.Background(), lease, &channels.InboundRequest{
+		ChannelID: ID,
+		Method:    http.MethodPost,
+		Path:      "/v1/chat/completions",
+		Headers:   http.Header{},
+		Body:      []byte(`{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"hi"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("prepare outbound: %v", err)
+	}
+	if got := runIDFromOutboundRequest(out); got != "run-flash" {
+		t.Fatalf("run id from outbound = %q, want run-flash", got)
+	}
+}
+
+func TestFinalizeUsesRunIDFromOutcomeRequest(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		switch idx {
+		case 0:
+			return &channels.OutboundResponse{Status: http.StatusNoContent, Headers: http.Header{}}, nil
+		case 1:
+			return jsonResponse(200, map[string]any{
+				"status":     "active",
+				"instanceId": "inst-1",
+				"model":      "deepseek/deepseek-v4-flash",
+			}), nil
+		case 2, 3:
+			return jsonResponse(200, map[string]any{"runId": []string{"run-a", "run-b"}[idx-2]}), nil
+		case 4, 5:
+			var body map[string]any
+			if err := json.Unmarshal(req.Body, &body); err != nil {
+				t.Fatalf("decode finish body: %v", err)
+			}
+			want := []string{"run-a", "run-b"}[idx-4]
+			if body["runId"] != want {
+				t.Fatalf("finished runId = %v, want %s", body["runId"], want)
+			}
+			return jsonResponse(200, map[string]any{"ok": true}), nil
+		default:
+			return nil, errors.New("unexpected request")
+		}
+	}
+
+	state, err := a.CreateSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-flash", tp)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	lease := channels.NewLease("sess-1", "acc-1", ID, "freebuff|deepseek/deepseek-v4-flash", state, func(channels.Verdict) {})
+	outA, err := a.PrepareOutbound(context.Background(), lease, &channels.InboundRequest{
+		ChannelID: ID,
+		Method:    http.MethodPost,
+		Path:      "/v1/chat/completions",
+		Headers:   http.Header{},
+		Body:      []byte(`{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"a"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("prepare outbound A: %v", err)
+	}
+	outB, err := a.PrepareOutbound(context.Background(), lease, &channels.InboundRequest{
+		ChannelID: ID,
+		Method:    http.MethodPost,
+		Path:      "/v1/chat/completions",
+		Headers:   http.Header{},
+		Body:      []byte(`{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"b"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("prepare outbound B: %v", err)
+	}
+	if err := a.Finalize(context.Background(), lease, channels.FinalizeOutcome{Request: outA, Status: 200, Class: channels.ClassOk}); err != nil {
+		t.Fatalf("finalize A: %v", err)
+	}
+	if err := a.Finalize(context.Background(), lease, channels.FinalizeOutcome{Request: outB, Status: 200, Class: channels.ClassOk}); err != nil {
+		t.Fatalf("finalize B: %v", err)
+	}
+}
+
 func TestPrepareStreamOutboundCreatesRunAndPreservesStream(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
@@ -257,6 +673,7 @@ func TestClassifyResponse(t *testing.T) {
 		{name: "ok", status: 200, want: channels.ClassOk},
 		{name: "auth", status: 401, want: channels.ClassAuthExpired},
 		{name: "rate", status: 429, want: channels.ClassRateLimited},
+		{name: "free mode short window limit", status: 400, body: `{"error":"free_mode_rate_limited"}`, want: channels.ClassRateLimited},
 		{name: "outside hours", status: 400, body: `{"code":"DEPLOYMENT_OUTSIDE_HOURS"}`, want: channels.ClassRetryable},
 		{name: "server", status: 502, want: channels.ClassRetryable},
 		{name: "bad request", status: 400, want: channels.ClassFatal},
@@ -267,6 +684,52 @@ func TestClassifyResponse(t *testing.T) {
 				t.Fatalf("class = %s, want %s", got.String(), tc.want.String())
 			}
 		})
+	}
+}
+
+func harRateLimits(recent float64) map[string]any {
+	return map[string]any{
+		"deepseek/deepseek-v4-pro": map[string]any{
+			"model":         "deepseek/deepseek-v4-pro",
+			"limit":         5,
+			"period":        "pacific_day",
+			"resetTimeZone": "America/Los_Angeles",
+			"resetAt":       "2026-05-16T07:00:00.000Z",
+			"windowHours":   24,
+			"recentCount":   recent,
+		},
+		"moonshotai/kimi-k2.6": map[string]any{
+			"model":         "moonshotai/kimi-k2.6",
+			"limit":         5,
+			"period":        "pacific_day",
+			"resetTimeZone": "America/Los_Angeles",
+			"resetAt":       "2026-05-16T07:00:00.000Z",
+			"windowHours":   24,
+			"recentCount":   recent,
+		},
+		"z-ai/glm-5.1": map[string]any{
+			"model":         "z-ai/glm-5.1",
+			"limit":         5,
+			"period":        "pacific_day",
+			"resetTimeZone": "America/Los_Angeles",
+			"resetAt":       "2026-05-16T07:00:00.000Z",
+			"windowHours":   24,
+			"recentCount":   recent,
+		},
+	}
+}
+
+func premiumRateLimits(model string, limit int, recent float64, resetAt time.Time) map[string]any {
+	return map[string]any{
+		model: map[string]any{
+			"model":         model,
+			"limit":         limit,
+			"period":        "pacific_day",
+			"resetTimeZone": "America/Los_Angeles",
+			"resetAt":       resetAt.UTC().Format(time.RFC3339Nano),
+			"windowHours":   24,
+			"recentCount":   recent,
+		},
 	}
 }
 

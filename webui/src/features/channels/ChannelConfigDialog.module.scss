@@ -1,0 +1,59 @@
+@use 'variables' as *;
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-lg;
+  width: 100%;
+  min-width: 0;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-md;
+  padding: $spacing-lg;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+}
+
+.sectionHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: $spacing-md;
+
+  strong {
+    color: var(--text);
+    font-size: 14px;
+  }
+
+  span {
+    max-width: 320px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.5;
+    text-align: right;
+  }
+}
+
+.toggleRow {
+  display: flex;
+  align-items: center;
+  min-height: 38px;
+}
+
+@media (max-width: $breakpoint-mobile) {
+  .section {
+    padding: $spacing-md;
+  }
+
+  .sectionHeader {
+    flex-direction: column;
+
+    span {
+      text-align: left;
+    }
+  }
+}

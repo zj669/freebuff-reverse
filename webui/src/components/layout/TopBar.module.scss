@@ -107,6 +107,29 @@
   box-shadow: var(--shadow-sm);
 }
 
+.logoutButton {
+  min-height: 28px;
+  padding: 4px 8px;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition:
+    color $transition-fast,
+    border-color $transition-fast,
+    background-color $transition-fast;
+
+  &:hover {
+    color: var(--text);
+    background: var(--hover);
+    border-color: var(--border-strong);
+  }
+}
+
 @media (max-width: $breakpoint-mobile) {
   .topbar {
     align-items: flex-start;

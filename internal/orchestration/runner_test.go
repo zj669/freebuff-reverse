@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,9 +117,10 @@ func (t fakeStreamTransport) DoStream(context.Context, *channels.OutboundRequest
 		status = 200
 	}
 	return &channels.OutboundStreamResponse{
-		Status:  status,
-		Headers: http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body:    io.NopCloser(bytes.NewReader(t.body)),
+		Status:      status,
+		Headers:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:        io.NopCloser(bytes.NewReader(t.body)),
+		BodyPreview: t.body,
 	}, nil
 }
 
@@ -195,14 +197,17 @@ func TestRunnerStreamUsesRewriterOnlyForOKResponses(t *testing.T) {
 	}
 	sink := &bufferStreamSink{}
 	outcome, err := execution.Pump(sink)
-	if err != nil {
-		t.Fatalf("pump: %v", err)
+	if err == nil {
+		t.Fatalf("expected non-ok stream response error")
 	}
 	if got, want := sink.String(), `{"error":"bad request"}`; got != want {
 		t.Fatalf("stream body = %q, want %q", got, want)
 	}
 	if outcome.Class != channels.ClassFatal {
 		t.Fatalf("class = %s, want fatal", outcome.Class.String())
+	}
+	if !strings.Contains(err.Error(), `{"error":"bad request"}`) {
+		t.Fatalf("error = %v, want upstream preview", err)
 	}
 	if adapter.rewrites != 0 {
 		t.Fatalf("rewriter was called for non-ok response")

@@ -76,6 +76,9 @@ The admin UI consumes only these endpoints — see `internal/api/router.go`:
 
 | Method | Path | Purpose |
 |--------|------|---------|
+| `POST` | `/api/admin/login` | create admin web session cookie |
+| `POST` | `/api/admin/logout` | clear admin web session cookie |
+| `GET` | `/api/admin/me` | read admin web session status |
 | `GET` | `/api/admin/channels` | list registered channels with active session counts |
 | `GET` | `/api/admin/accounts` | list accounts (optional `?channel=<id>`) |
 | `POST` | `/api/admin/accounts` | create account |
@@ -83,6 +86,13 @@ The admin UI consumes only these endpoints — see `internal/api/router.go`:
 | `DELETE` | `/api/admin/accounts/{id}` | delete account |
 | `GET` | `/api/admin/sessions` | snapshot of active sessions |
 | `GET` | `/api/admin/logs` | list request logs (`?channel`, `?account`, `?limit`) |
+| `GET` | `/api/admin/freebuff/models` | FreeBuff model catalog |
+| `GET` | `/api/admin/freebuff/accounts` | FreeBuff accounts enriched with upstream quota/session snapshots |
+| `POST` | `/api/admin/freebuff/accounts/{id}/refresh` | refresh one FreeBuff account state |
+| `POST` | `/api/admin/freebuff/accounts/refresh` | refresh all active FreeBuff account states |
+| `GET` | `/api/admin/auth-keys` | list redacted client auth keys |
+| `POST` | `/api/admin/auth-keys` | create one `sk-...` client auth key |
+| `DELETE` | `/api/admin/auth-keys/{id}` | delete one client auth key |
 
 Error response shape (every endpoint): `{ "error": "<message>" }`. Status codes are documented in `.trellis/spec/backend/error-handling.md`.
 

@@ -1,0 +1,112 @@
+@use '@/styles/variables' as *;
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-lg;
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: $spacing-lg;
+  padding: $spacing-lg;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+  box-shadow: var(--shadow-sm);
+
+  h1 {
+    margin: 0;
+    color: var(--text);
+    font-size: 24px;
+    line-height: 1.2;
+  }
+
+  p {
+    margin: $spacing-xs 0 0;
+    max-width: 760px;
+    color: var(--muted);
+  }
+}
+
+.createForm {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) auto;
+  gap: $spacing-md;
+  align-items: end;
+}
+
+.secretBox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $spacing-md;
+  margin-top: $spacing-md;
+  padding: $spacing-md;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+
+  div:first-child {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  span {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  code {
+    display: block;
+    max-width: 100%;
+    color: var(--text);
+    font-family: $font-mono;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+}
+
+.secretActions {
+  display: inline-flex;
+  gap: $spacing-xs;
+  flex: 0 0 auto;
+}
+
+.identity {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+
+  strong {
+    color: var(--text);
+  }
+}
+
+@media (max-width: $breakpoint-mobile) {
+  .header {
+    flex-direction: column;
+    padding: $spacing-md;
+  }
+
+  .createForm,
+  .secretBox {
+    grid-template-columns: 1fr;
+  }
+
+  .secretBox {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .secretActions {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+}

@@ -1,0 +1,124 @@
+package freebuffstate
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+
+	"any-reverse/internal/channels"
+	"any-reverse/internal/session"
+	"any-reverse/internal/storage"
+)
+
+func TestRecordSessionStatePersistsAccountQuotaAndSession(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "freebuffstate.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := NewRepo(db)
+	state := channels.State{
+		stateInstanceID:     "inst-pro",
+		stateModel:          "deepseek/deepseek-v4-pro",
+		stateAccessTier:     "limited",
+		stateAdmittedAtUnix: int64(1778913012),
+		stateExpiresAtUnix:  int64(1778916612),
+		stateRemainingMs:    int64(3599623),
+		stateRawSessionJSON: `{"status":"active","instanceId":"inst-pro"}`,
+		stateRateLimitsByModel: map[string]any{
+			"deepseek/deepseek-v4-pro": map[string]any{
+				"model":         "deepseek/deepseek-v4-pro",
+				"limit":         5,
+				"period":        "pacific_day",
+				"resetTimeZone": "America/Los_Angeles",
+				"resetAt":       "2026-05-16T07:00:00.000Z",
+				"windowHours":   24,
+				"recentCount":   2.5,
+			},
+			"moonshotai/kimi-k2.6": map[string]any{
+				"model":         "moonshotai/kimi-k2.6",
+				"limit":         5,
+				"period":        "pacific_day",
+				"resetTimeZone": "America/Los_Angeles",
+				"resetAt":       "2026-05-16T07:00:00.000Z",
+				"windowHours":   24,
+				"recentCount":   2.5,
+			},
+		},
+	}
+	err = repo.RecordSessionState(context.Background(), session.StateEvent{
+		ChannelID:      ChannelID,
+		AccountID:      "acc-1",
+		LocalSessionID: "sess-1",
+		SelectionKey:   "freebuff|deepseek/deepseek-v4-pro",
+		State:          state,
+	})
+	if err != nil {
+		t.Fatalf("record session state: %v", err)
+	}
+
+	accountState, err := repo.GetAccountState(context.Background(), "acc-1")
+	if err != nil {
+		t.Fatalf("get account state: %v", err)
+	}
+	if accountState.AccessTier != "limited" || accountState.RawJSON == "" {
+		t.Fatalf("account state = %+v, want access tier and raw json", accountState)
+	}
+
+	quotas, err := repo.ListQuotaSnapshots(context.Background(), "acc-1")
+	if err != nil {
+		t.Fatalf("list quota snapshots: %v", err)
+	}
+	if len(quotas) != 2 {
+		t.Fatalf("quota snapshot count = %d, want 2: %+v", len(quotas), quotas)
+	}
+	var pro QuotaSnapshot
+	for _, quota := range quotas {
+		if quota.Model == "deepseek/deepseek-v4-pro" {
+			pro = quota
+		}
+	}
+	if pro.QuotaGroup != QuotaGroupPremiumShared || pro.LimitCount != 5 || pro.RecentCount != 2.5 {
+		t.Fatalf("pro quota = %+v", pro)
+	}
+	if pro.ResetAt != parseProviderUnix("2026-05-16T07:00:00.000Z") {
+		t.Fatalf("reset unix = %d", pro.ResetAt)
+	}
+
+	upstream, err := repo.GetUpstreamSession(context.Background(), "inst-pro")
+	if err != nil {
+		t.Fatalf("get upstream session: %v", err)
+	}
+	if upstream.LocalSessionID != "sess-1" || upstream.Model != "deepseek/deepseek-v4-pro" {
+		t.Fatalf("upstream session = %+v", upstream)
+	}
+	if upstream.QuotaGroup != QuotaGroupPremiumShared || upstream.ExpiresAt != 1778916612 {
+		t.Fatalf("upstream quota/expiry = %+v", upstream)
+	}
+}
+
+func TestRecordSessionStateIgnoresOtherChannels(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "freebuffstate-ignore.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := NewRepo(db)
+	err = repo.RecordSessionState(context.Background(), session.StateEvent{
+		ChannelID:      "other",
+		AccountID:      "acc-1",
+		LocalSessionID: "sess-1",
+		State: channels.State{
+			stateInstanceID: "inst-1",
+			stateModel:      "deepseek/deepseek-v4-pro",
+		},
+	})
+	if err != nil {
+		t.Fatalf("record other channel: %v", err)
+	}
+	if _, err := repo.GetAccountState(context.Background(), "acc-1"); err != ErrNotFound {
+		t.Fatalf("get account state err = %v, want ErrNotFound", err)
+	}
+}

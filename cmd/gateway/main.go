@@ -12,11 +12,15 @@ import (
 
 	"any-reverse/internal/accounts"
 	"any-reverse/internal/api"
+	"any-reverse/internal/authkeys"
+	"any-reverse/internal/channelconfig"
 	"any-reverse/internal/channels"
 	_ "any-reverse/internal/channels/freebuff"
+	"any-reverse/internal/freebuffstate"
 	"any-reverse/internal/logs"
 	"any-reverse/internal/metrics"
 	"any-reverse/internal/orchestration"
+	"any-reverse/internal/runtimeconfig"
 	"any-reverse/internal/session"
 	"any-reverse/internal/storage"
 	"any-reverse/internal/transport"
@@ -26,6 +30,11 @@ import (
 
 func main() {
 	cfg := loadConfig()
+	if os.Getenv("ADMIN_PASSWORD") == "" {
+		log.Printf("gateway: ADMIN_PASSWORD not set; using default admin password")
+	} else if cfg.AdminPassword == "admin" {
+		log.Printf("gateway: using weak admin password value")
+	}
 
 	db, err := storage.Open(cfg.DBPath)
 	if err != nil {
@@ -40,6 +49,10 @@ func main() {
 
 	accountRepo := accounts.NewRepo(db)
 	pool := accounts.NewPool(accountRepo)
+	channelConfigRepo := channelconfig.NewRepo(db)
+	freebuffStateRepo := freebuffstate.NewRepo(db)
+	authKeyRepo := authkeys.NewRepo(db)
+	policyResolver := runtimeconfig.NewResolver(channelConfigRepo, accountRepo)
 
 	tp := transport.New(
 		transport.WithTimeout(60*time.Second),
@@ -47,8 +60,10 @@ func main() {
 	)
 
 	sm := session.NewManager(registry, pool, tp, session.Config{
-		WaitOnFull:   cfg.WaitOnFull,
-		ReapInterval: 30 * time.Second,
+		WaitOnFull:    cfg.WaitOnFull,
+		ReapInterval:  30 * time.Second,
+		Resolver:      policyResolver,
+		StateRecorder: freebuffStateRepo,
 	})
 
 	logRepo := logs.NewRepo(db)
@@ -56,10 +71,22 @@ func main() {
 	usageRecorder := usage.NewRecorder(logRepo, metricsAgg, pool)
 
 	runner := orchestration.NewRunner(registry, sm, tp, usageRecorder)
-	adminHandler := api.NewAdminHandler(registry, pool, sm, logRepo, metricsAgg, tp)
+	adminHandler := api.NewAdminHandler(
+		registry,
+		pool,
+		sm,
+		logRepo,
+		metricsAgg,
+		tp,
+		api.WithChannelConfigRepo(channelConfigRepo),
+		api.WithFreeBuffStateRepo(freebuffStateRepo),
+		api.WithAuthKeysRepo(authKeyRepo),
+	)
 	proxyHandler := api.NewProxyHandler(registry, runner)
+	adminAuth := api.NewAdminAuthenticator(cfg.AdminPassword, cfg.AdminSessionTTL)
+	apiKeyAuth := api.NewAPIKeyAuthenticator(authKeyRepo)
 
-	mux := api.BuildRouter(adminHandler, proxyHandler, web.FS)
+	mux := api.BuildRouter(adminHandler, proxyHandler, web.FS, adminAuth, apiKeyAuth)
 	server := &http.Server{
 		Addr:    cfg.ListenAddr,
 		Handler: withRequestLogger(mux),
@@ -86,16 +113,20 @@ func main() {
 }
 
 type config struct {
-	ListenAddr string
-	DBPath     string
-	WaitOnFull bool
+	ListenAddr      string
+	DBPath          string
+	WaitOnFull      bool
+	AdminPassword   string
+	AdminSessionTTL time.Duration
 }
 
 func loadConfig() config {
 	c := config{
-		ListenAddr: getenv("LISTEN_ADDR", ":8080"),
-		DBPath:     getenv("DB_PATH", "./any-reverse.db"),
-		WaitOnFull: getenv("SESSION_WAIT_ON_FULL", "false") == "true",
+		ListenAddr:      getenv("LISTEN_ADDR", ":8080"),
+		DBPath:          getenv("DB_PATH", "./any-reverse.db"),
+		WaitOnFull:      getenv("SESSION_WAIT_ON_FULL", "false") == "true",
+		AdminPassword:   getenv("ADMIN_PASSWORD", "admin"),
+		AdminSessionTTL: 12 * time.Hour,
 	}
 	return c
 }
@@ -124,4 +155,10 @@ type statusWriter struct {
 func (w *statusWriter) WriteHeader(code int) {
 	w.status = code
 	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Flush() {
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
 }

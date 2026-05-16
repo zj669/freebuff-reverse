@@ -26,10 +26,18 @@ const (
 
 	agentID = "base2-free"
 
-	stateInstanceID    = "freebuff_instance_id"
-	stateModel         = "freebuff_model"
-	stateExpiresAtUnix = "freebuff_expires_at_unix"
-	stateBaseURL       = "freebuff_base_url"
+	stateInstanceID        = "freebuff_instance_id"
+	stateModel             = "freebuff_model"
+	stateAccessTier        = "freebuff_access_tier"
+	stateAdmittedAtUnix    = "freebuff_admitted_at_unix"
+	stateExpiresAtUnix     = "freebuff_expires_at_unix"
+	stateRemainingMs       = "freebuff_remaining_ms"
+	stateRateLimit         = "freebuff_rate_limit"
+	stateRateLimitsByModel = "freebuff_rate_limits_by_model"
+	stateRawSessionJSON    = "freebuff_raw_session_json"
+	stateStatus            = "freebuff_status"
+	stateMessage           = "freebuff_message"
+	stateBaseURL           = "freebuff_base_url"
 
 	keyPrefix      = ID + "|"
 	keyInvalidJSON = ID + "|__invalid_json__"
@@ -65,7 +73,7 @@ func New(opts ...Option) *Adapter {
 	a := &Adapter{
 		baseURL:       defaultBaseURL,
 		authBaseURL:   defaultAuthBaseURL,
-		sessionTTL:    6 * time.Hour,
+		sessionTTL:    time.Hour,
 		runtimes:      make(map[string]runtime),
 		loginSessions: make(map[string]accountLoginSession),
 	}
@@ -136,7 +144,32 @@ func (a *Adapter) SessionTTL() time.Duration { return a.sessionTTL }
 
 func (a *Adapter) MaxSessionsPerAccount() int { return 1 }
 
-func (a *Adapter) MaxConcurrentPerSession() int { return 1 }
+func (a *Adapter) MaxConcurrentPerSession() int { return 2 }
+
+func (a *Adapter) SessionExpiresAt(state channels.State) (time.Time, bool) {
+	if state == nil {
+		return time.Time{}, false
+	}
+	switch v := state[stateExpiresAtUnix].(type) {
+	case int64:
+		if v > 0 {
+			return time.Unix(v, 0), true
+		}
+	case int:
+		if v > 0 {
+			return time.Unix(int64(v), 0), true
+		}
+	case float64:
+		if v > 0 {
+			return time.Unix(int64(v), 0), true
+		}
+	case json.Number:
+		if n, err := v.Int64(); err == nil && n > 0 {
+			return time.Unix(n, 0), true
+		}
+	}
+	return time.Time{}, false
+}
 
 func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key string, tp channels.Transport) (channels.State, error) {
 	model, err := modelFromKey(key)
@@ -152,13 +185,16 @@ func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key s
 	if err != nil {
 		return nil, err
 	}
-	if session.InstanceID != "" {
+	if session.Status == "active" && session.InstanceID != "" {
 		if session.Model == model {
 			state := sessionState(baseURL, session)
 			a.setRuntime(acc.ID, key, runtime{credential: acc.Credential, baseURL: baseURL, transport: tp})
 			return state, nil
 		}
-		return nil, fmt.Errorf("freebuff: active session model %q does not match requested %q", session.Model, model)
+		return nil, channels.AccountUnavailablef("freebuff: active session model %q does not match requested %q", session.Model, model)
+	}
+	if premiumQuotaExhausted(model, session, time.Now()) {
+		return nil, channels.AccountUnavailablef("freebuff: premium session quota exhausted for model %q", model)
 	}
 
 	created, err := a.joinSession(ctx, tp, baseURL, acc.Credential, model)
@@ -166,18 +202,34 @@ func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key s
 		return nil, err
 	}
 	if created.InstanceID == "" {
+		if created.Status != "" {
+			return nil, channels.AccountUnavailablef("freebuff: session status %q for requested model %q", created.Status, model)
+		}
 		return nil, fmt.Errorf("freebuff: session response missing instance id")
 	}
 	if created.Model != "" && created.Model != model {
-		return nil, fmt.Errorf("freebuff: assigned model %q does not match requested %q", created.Model, model)
+		return nil, channels.AccountUnavailablef("freebuff: assigned model %q does not match requested %q", created.Model, model)
 	}
 	if created.Model == "" {
 		created.Model = model
 	}
+	created.mergeQuotaFallback(session)
 
 	state := sessionState(baseURL, created)
 	a.setRuntime(acc.ID, key, runtime{credential: acc.Credential, baseURL: baseURL, transport: tp})
 	return state, nil
+}
+
+func (a *Adapter) RefreshAccountState(ctx context.Context, acc channels.Account, tp channels.Transport) (channels.State, error) {
+	if strings.TrimSpace(acc.Credential) == "" {
+		return nil, fmt.Errorf("freebuff: account %q has empty credential", acc.ID)
+	}
+	baseURL := a.baseURLFor(acc)
+	session, err := a.fetchActiveSession(ctx, tp, baseURL, acc.Credential, "")
+	if err != nil {
+		return nil, err
+	}
+	return sessionState(baseURL, session), nil
 }
 
 func (a *Adapter) ClassifySessionHealth(_ channels.State, c channels.ResponseClass) channels.Verdict {
@@ -215,7 +267,7 @@ func (a *Adapter) PrepareOutbound(ctx context.Context, lease *channels.Lease, in
 		return nil, fmt.Errorf("freebuff: runtime not found for session")
 	}
 
-	runID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential)
+	runID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model)
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +330,7 @@ func (a *Adapter) PrepareStreamOutbound(ctx context.Context, lease *channels.Lea
 		return nil, fmt.Errorf("freebuff: runtime not found for session")
 	}
 
-	runID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential)
+	runID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model)
 	if err != nil {
 		return nil, err
 	}
@@ -313,6 +365,9 @@ func (a *Adapter) ClassifyResponse(status int, _ http.Header, bodyPreview []byte
 	if strings.Contains(body, "deployment_outside_hours") {
 		return channels.ClassRetryable
 	}
+	if strings.Contains(body, "free_mode_rate_limited") {
+		return channels.ClassRateLimited
+	}
 	switch {
 	case status >= 200 && status < 300:
 		return channels.ClassOk
@@ -333,7 +388,10 @@ func (a *Adapter) Finalize(ctx context.Context, lease *channels.Lease, outcome c
 	if lease == nil || lease.State == nil {
 		return nil
 	}
-	runID := a.popRunID(lease.AccountID, lease.Key)
+	runID := runIDFromOutboundRequest(outcome.Request)
+	if runID == "" {
+		runID = a.popRunID(lease.AccountID, lease.Key)
+	}
 	if runID == "" {
 		return nil
 	}
@@ -439,6 +497,10 @@ func modelFromKey(key string) (string, error) {
 	model := strings.TrimPrefix(key, keyPrefix)
 	if model == "" {
 		return "", fmt.Errorf("freebuff: empty model")
+	}
+	profile, ok := ModelProfileFor(model)
+	if !ok || !profile.Enabled {
+		return "", fmt.Errorf("freebuff: unsupported model %q", model)
 	}
 	return model, nil
 }

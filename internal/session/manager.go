@@ -21,8 +21,33 @@ var (
 )
 
 type Config struct {
-	WaitOnFull   bool
-	ReapInterval time.Duration
+	WaitOnFull    bool
+	ReapInterval  time.Duration
+	Resolver      RuntimePolicyResolver
+	StateRecorder StateRecorder
+}
+
+type RuntimePolicy struct {
+	MaxConcurrentPerSession int
+	WaitOnFull              bool
+}
+
+type RuntimePolicyResolver interface {
+	ResolveSessionPolicy(channelID, accountID string, fallback RuntimePolicy) RuntimePolicy
+}
+
+type StateEvent struct {
+	ChannelID      string
+	AccountID      string
+	LocalSessionID string
+	SelectionKey   string
+	State          channels.State
+	CreatedAtUnix  int64
+	ExpiresAtUnix  int64
+}
+
+type StateRecorder interface {
+	RecordSessionState(ctx context.Context, event StateEvent) error
 }
 
 type Manager struct {
@@ -62,7 +87,6 @@ func (m *Manager) Acquire(ctx context.Context, channelID string, in *channels.In
 		return nil, fmt.Errorf("session: channel %q has nil policy", channelID)
 	}
 	key := policy.SelectionKey(in)
-	maxConc := policy.MaxConcurrentPerSession()
 
 	if s, ok := m.tryLeaseExisting(channelID, key); ok {
 		if err := m.ensureQuotaAvailable(s); err != nil {
@@ -78,7 +102,7 @@ func (m *Manager) Acquire(ctx context.Context, channelID string, in *channels.In
 		if s, ok := m.tryLeaseExisting(channelID, key); ok {
 			return s, nil
 		}
-		return m.createAndRegister(ctx, adapter, policy, channelID, key, maxConc)
+		return m.createAndRegister(ctx, adapter, policy, channelID, key)
 	})
 	if err != nil {
 		return nil, err
@@ -122,7 +146,7 @@ func (m *Manager) tryLeaseExisting(channelID, key string) (*Session, bool) {
 }
 
 func (m *Manager) takeSlot(ctx context.Context, s *Session) bool {
-	if m.cfg.WaitOnFull {
+	if s.waitOnFullEnabled() {
 		return s.acquireCtx(ctx) == nil
 	}
 	return s.tryAcquire()
@@ -133,39 +157,76 @@ func (m *Manager) createAndRegister(
 	adapter channels.ChannelAdapter,
 	policy channels.SessionPolicy,
 	channelID, key string,
-	maxConc int,
 ) (*Session, error) {
 	if m.pool == nil {
 		return nil, ErrAccountPool
 	}
-	acc, releaseSlot, err := m.pool.ReserveSlot(channelID, policy.MaxSessionsPerAccount())
-	if err != nil {
-		return nil, err
-	}
+	excluded := map[string]struct{}{}
+	var lastUnavailable error
+	for {
+		acc, releaseSlot, err := m.pool.ReserveSlotExcluding(channelID, policy.MaxSessionsPerAccount(), excluded)
+		if err != nil {
+			if lastUnavailable != nil && errors.Is(err, accounts.ErrNoEligibleAccount) {
+				return nil, fmt.Errorf("%w: %w", accounts.ErrNoEligibleAccount, lastUnavailable)
+			}
+			return nil, err
+		}
 
-	if flow := adapter.AuthFlow(); flow != nil {
-		if flow.CredentialExpired(&acc) {
-			if err := flow.EnsureAuthenticated(ctx, &acc); err != nil {
-				releaseSlot()
-				return nil, fmt.Errorf("session: auth flow: %w", err)
+		if flow := adapter.AuthFlow(); flow != nil {
+			if flow.CredentialExpired(&acc) {
+				if err := flow.EnsureAuthenticated(ctx, &acc); err != nil {
+					releaseSlot()
+					return nil, fmt.Errorf("session: auth flow: %w", err)
+				}
 			}
 		}
+
+		state, err := policy.CreateSession(ctx, acc, key, m.transport)
+		if err != nil {
+			releaseSlot()
+			err = fmt.Errorf("session: create: %w", err)
+			if errors.Is(err, channels.ErrAccountUnavailable) {
+				excluded[acc.ID] = struct{}{}
+				lastUnavailable = err
+				continue
+			}
+			return nil, err
+		}
+
+		id := idgen.New()
+		runtimePolicy := m.resolveRuntimePolicy(channelID, acc.ID, policy)
+		ttl, err := m.effectiveSessionTTL(policy, state)
+		if err != nil {
+			releaseSlot()
+			return nil, err
+		}
+		s := newSession(id, channelID, acc.ID, key, state, ttl, runtimePolicy.MaxConcurrentPerSession, runtimePolicy.WaitOnFull, releaseSlot)
+		if err := m.recordSessionState(ctx, s); err != nil {
+			releaseSlot()
+			return nil, err
+		}
+
+		m.mu.Lock()
+		m.byKey[key] = append(m.byKey[key], s)
+		m.byID[id] = s
+		m.mu.Unlock()
+		return s, nil
 	}
+}
 
-	state, err := policy.CreateSession(ctx, acc, key, m.transport)
-	if err != nil {
-		releaseSlot()
-		return nil, fmt.Errorf("session: create: %w", err)
+func (m *Manager) recordSessionState(ctx context.Context, s *Session) error {
+	if m.cfg.StateRecorder == nil || s == nil {
+		return nil
 	}
-
-	id := idgen.New()
-	s := newSession(id, channelID, acc.ID, key, state, policy.SessionTTL(), maxConc, releaseSlot)
-
-	m.mu.Lock()
-	m.byKey[key] = append(m.byKey[key], s)
-	m.byID[id] = s
-	m.mu.Unlock()
-	return s, nil
+	return m.cfg.StateRecorder.RecordSessionState(ctx, StateEvent{
+		ChannelID:      s.ChannelID,
+		AccountID:      s.AccountID,
+		LocalSessionID: s.ID,
+		SelectionKey:   s.Key,
+		State:          s.State,
+		CreatedAtUnix:  s.CreatedAt.Unix(),
+		ExpiresAtUnix:  s.ExpiresAt.Unix(),
+	})
 }
 
 func (m *Manager) makeLease(s *Session) *channels.Lease {
@@ -254,4 +315,91 @@ func (m *Manager) CountByChannel() map[string]int {
 		out[s.ChannelID]++
 	}
 	return out
+}
+
+func (m *Manager) RefreshChannelPolicy(channelID string) {
+	if m == nil || channelID == "" {
+		return
+	}
+	sessions := m.sessionsBy(func(s *Session) bool { return s.ChannelID == channelID })
+	m.refreshPolicies(sessions)
+}
+
+func (m *Manager) RefreshAccountPolicy(accountID string) {
+	if m == nil || accountID == "" {
+		return
+	}
+	sessions := m.sessionsBy(func(s *Session) bool { return s.AccountID == accountID })
+	m.refreshPolicies(sessions)
+}
+
+func (m *Manager) DefaultWaitOnFull() bool {
+	if m == nil {
+		return false
+	}
+	return m.cfg.WaitOnFull
+}
+
+func (m *Manager) sessionsBy(match func(*Session) bool) []*Session {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*Session, 0)
+	for _, s := range m.byID {
+		if match(s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (m *Manager) refreshPolicies(sessions []*Session) {
+	for _, s := range sessions {
+		adapter, ok := m.registry.Get(s.ChannelID)
+		if !ok {
+			continue
+		}
+		policy := adapter.SessionPolicy()
+		if policy == nil {
+			continue
+		}
+		s.applyRuntimePolicy(m.resolveRuntimePolicy(s.ChannelID, s.AccountID, policy))
+	}
+}
+
+func (m *Manager) resolveRuntimePolicy(channelID, accountID string, policy channels.SessionPolicy) RuntimePolicy {
+	fallback := RuntimePolicy{
+		MaxConcurrentPerSession: policy.MaxConcurrentPerSession(),
+		WaitOnFull:              m.cfg.WaitOnFull,
+	}
+	fallback = normalizeRuntimePolicy(fallback)
+	if m.cfg.Resolver == nil {
+		return fallback
+	}
+	return normalizeRuntimePolicy(m.cfg.Resolver.ResolveSessionPolicy(channelID, accountID, fallback))
+}
+
+func (m *Manager) effectiveSessionTTL(policy channels.SessionPolicy, state channels.State) (time.Duration, error) {
+	ttl := policy.SessionTTL()
+	if expiryPolicy, ok := policy.(channels.SessionExpiryPolicy); ok {
+		if expiresAt, ok := expiryPolicy.SessionExpiresAt(state); ok {
+			until := time.Until(expiresAt)
+			if until <= 0 {
+				return 0, fmt.Errorf("session: provider expiry is in the past")
+			}
+			if ttl <= 0 || until < ttl {
+				ttl = until
+			}
+		}
+	}
+	if ttl <= 0 {
+		return 0, fmt.Errorf("session: non-positive ttl")
+	}
+	return ttl, nil
+}
+
+func normalizeRuntimePolicy(p RuntimePolicy) RuntimePolicy {
+	if p.MaxConcurrentPerSession < 1 {
+		p.MaxConcurrentPerSession = 1
+	}
+	return p
 }

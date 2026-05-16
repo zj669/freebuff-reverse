@@ -5,31 +5,127 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"any-reverse/internal/channels"
 )
 
 const defaultModel = "minimax/minimax-m2.7"
 
-var modelAliases = map[string]string{
-	"":                         defaultModel,
-	"default":                  defaultModel,
-	"minimax-m2.7":             "minimax/minimax-m2.7",
-	"minimax/minimax-m2.7":     "minimax/minimax-m2.7",
-	"minmax2.7":                "minimax/minimax-m2.7",
-	"deepseekv4pro":            "deepseek/deepseek-v4-pro",
-	"deepseek-v4-pro":          "deepseek/deepseek-v4-pro",
-	"deepseek/deepseek-v4-pro": "deepseek/deepseek-v4-pro",
-	"kimik2.6":                 "moonshotai/kimi-k2.6",
-	"kimi-k2.6":                "moonshotai/kimi-k2.6",
-	"moonshotai/kimi-k2.6":     "moonshotai/kimi-k2.6",
+const (
+	QuotaGroupUnlimited     = "unlimited"
+	QuotaGroupPremiumShared = "premium_shared"
+)
+
+type ModelProfile struct {
+	Canonical  string
+	Aliases    []string
+	AgentID    string
+	QuotaGroup string
+	Enabled    bool
 }
 
+var modelCatalog = []ModelProfile{
+	{
+		Canonical:  "minimax/minimax-m2.7",
+		Aliases:    []string{"default", "minimax-m2.7", "minmax2.7"},
+		AgentID:    agentID,
+		QuotaGroup: QuotaGroupUnlimited,
+		Enabled:    true,
+	},
+	{
+		Canonical:  "deepseek/deepseek-v4-flash",
+		Aliases:    []string{"deepseekv4flash", "deepseek-v4-flash"},
+		AgentID:    "base2-free-deepseek-flash",
+		QuotaGroup: QuotaGroupUnlimited,
+		Enabled:    true,
+	},
+	{
+		Canonical:  "moonshotai/kimi-k2.6",
+		Aliases:    []string{"kimik2.6", "kimi-k2.6"},
+		AgentID:    "base2-free-kimi",
+		QuotaGroup: QuotaGroupPremiumShared,
+		Enabled:    true,
+	},
+	{
+		Canonical:  "deepseek/deepseek-v4-pro",
+		Aliases:    []string{"deepseekv4pro", "deepseek-v4-pro"},
+		AgentID:    "base2-free-deepseek",
+		QuotaGroup: QuotaGroupPremiumShared,
+		Enabled:    true,
+	},
+	{
+		Canonical:  "z-ai/glm-5.1",
+		Aliases:    []string{"glm-5.1", "glm5.1", "zai-glm-5.1"},
+		AgentID:    agentID,
+		QuotaGroup: QuotaGroupPremiumShared,
+		Enabled:    false,
+	},
+}
+
+var (
+	modelAliases  = buildModelAliases(modelCatalog)
+	modelProfiles = buildModelProfiles(modelCatalog)
+)
+
 func CanonicalModel(requested string) string {
-	if mapped, ok := modelAliases[requested]; ok {
+	key := modelAliasKey(requested)
+	if mapped, ok := modelAliases[key]; ok {
 		return mapped
 	}
-	return requested
+	return strings.TrimSpace(requested)
+}
+
+func AgentIDForModel(requested string) (string, error) {
+	profile, ok := ModelProfileFor(requested)
+	if !ok || !profile.Enabled {
+		return "", fmt.Errorf("freebuff: unsupported model %q", requested)
+	}
+	return profile.AgentID, nil
+}
+
+func ModelProfileFor(requested string) (ModelProfile, bool) {
+	canonical := CanonicalModel(requested)
+	profile, ok := modelProfiles[canonical]
+	return profile, ok
+}
+
+func (a *Adapter) ModelCatalog() []channels.ModelInfo {
+	out := make([]channels.ModelInfo, 0, len(modelCatalog))
+	for _, profile := range modelCatalog {
+		aliases := append([]string(nil), profile.Aliases...)
+		out = append(out, channels.ModelInfo{
+			ID:         profile.Canonical,
+			Aliases:    aliases,
+			AgentID:    profile.AgentID,
+			QuotaGroup: profile.QuotaGroup,
+			Enabled:    profile.Enabled,
+		})
+	}
+	return out
+}
+
+func buildModelAliases(catalog []ModelProfile) map[string]string {
+	out := map[string]string{"": defaultModel}
+	for _, profile := range catalog {
+		out[modelAliasKey(profile.Canonical)] = profile.Canonical
+		for _, alias := range profile.Aliases {
+			out[modelAliasKey(alias)] = profile.Canonical
+		}
+	}
+	return out
+}
+
+func buildModelProfiles(catalog []ModelProfile) map[string]ModelProfile {
+	out := make(map[string]ModelProfile, len(catalog))
+	for _, profile := range catalog {
+		out[profile.Canonical] = profile
+	}
+	return out
+}
+
+func modelAliasKey(model string) string {
+	return strings.ToLower(strings.TrimSpace(model))
 }
 
 func decodeChatBody(raw []byte) (map[string]any, string, bool, error) {
@@ -87,12 +183,55 @@ func numberInt(n json.Number) (int, bool) {
 
 func sessionState(baseURL string, session upstreamSession) channels.State {
 	state := channels.State{
-		stateInstanceID: session.InstanceID,
-		stateModel:      CanonicalModel(session.Model),
-		stateBaseURL:    baseURL,
+		stateBaseURL: baseURL,
+	}
+	if session.Status != "" {
+		state[stateStatus] = session.Status
+	}
+	if session.Message != "" {
+		state[stateMessage] = session.Message
+	}
+	if session.InstanceID != "" {
+		state[stateInstanceID] = session.InstanceID
+	}
+	if session.Model != "" {
+		state[stateModel] = CanonicalModel(session.Model)
+	}
+	if session.AccessTier != "" {
+		state[stateAccessTier] = session.AccessTier
+	}
+	if admitted := parseExpiresAtUnix(session.AdmittedAt); admitted > 0 {
+		state[stateAdmittedAtUnix] = admitted
 	}
 	if expires := parseExpiresAtUnix(session.ExpiresAt); expires > 0 {
 		state[stateExpiresAtUnix] = expires
 	}
+	if session.RemainingMs > 0 {
+		state[stateRemainingMs] = session.RemainingMs
+	}
+	if session.RateLimit != nil {
+		state[stateRateLimit] = *session.RateLimit
+	}
+	if len(session.RateLimitsByModel) > 0 {
+		state[stateRateLimitsByModel] = session.RateLimitsByModel
+	}
+	if session.RawJSON != "" {
+		state[stateRawSessionJSON] = session.RawJSON
+	}
 	return state
+}
+
+func runIDFromOutboundRequest(req *channels.OutboundRequest) string {
+	if req == nil || len(req.Body) == 0 {
+		return ""
+	}
+	var decoded struct {
+		Metadata struct {
+			RunID string `json:"run_id"`
+		} `json:"codebuff_metadata"`
+	}
+	if err := json.Unmarshal(req.Body, &decoded); err != nil {
+		return ""
+	}
+	return decoded.Metadata.RunID
 }
