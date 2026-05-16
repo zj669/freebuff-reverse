@@ -151,3 +151,36 @@ Refactored channel management and account onboarding toward an Aether-style acco
 ### Next Steps
 
 - None - task complete
+
+
+## Session 4: FreeBuffReverse session quota redesign
+
+**Date**: 2026-05-16
+**Task**: FreeBuffReverse session quota redesign
+**Branch**: `main`
+
+### Summary
+
+重构 FreeBuffReverse 会话额度调度、管理认证、模型接口、账号导入脚本和 Anthropic thinking 流式兼容，并完成后端/前端验证。
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `24d9c1f` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
