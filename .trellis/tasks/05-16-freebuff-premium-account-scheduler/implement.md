@@ -15,7 +15,7 @@
 5. Implement premium burn-down account selection.
 6. Implement low-tier pool and unlimited overflow borrowing.
 7. Implement borrowed unlimited reclaim for admitted premium.
-8. Add quota reset refresh and near-expiry premium TTL gate.
+8. Add quota reset refresh and small-account-pool defaults.
 9. Add reason-code logging/state exposure.
 10. Add tests for all admission, pool transition, selection, and failure-classification paths.
 11. Verify with targeted tests and `go test ./...`.
@@ -27,3 +27,4 @@
 - Low-tier traffic can still start when premium demand reaches max.
 - Capacity rejection is explicit `429`.
 - Scheduler decisions are explainable from logs/admin state.
+- Session remaining lifetime is reported for visibility but does not block active matching premium session reuse.

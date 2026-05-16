@@ -67,4 +67,11 @@ Each decision should have a reason code and sanitized state snapshot. Do not log
 
 - Refresh quota snapshots near and after reset boundaries.
 - Promote depleted accounts after confirmed reset.
-- Avoid assigning new work to premium sessions under `premium_min_remaining_ms`.
+- Expose session expiry and remaining lifetime in scheduler state for diagnostics.
+- Do not reject or deprioritize active matching premium session reuse solely because remaining lifetime is low; upstream is expected to finish the last accepted request.
+
+## Small Account Pools
+
+- One active account: premium may use the only account when premium is enabled, but scheduler/admin state must warn `no_unlimited_reserve`.
+- Two active accounts: default to at most one premium-active account and one unlimited fallback.
+- Three or more active accounts: apply ratio-based core/max/reserve calculations while preserving `unlimited_min_reserve_accounts`.

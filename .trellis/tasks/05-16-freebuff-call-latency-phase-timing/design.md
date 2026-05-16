@@ -314,7 +314,7 @@ Recommended config shape:
     "premium_max_account_ratio": 0.60,
     "premium_queue_create_threshold": 2,
     "premium_queue_timeout_ms": 30000,
-    "unlimited_reserve_account_ratio": 0.40,
+    "unlimited_reserve_account_ratio": 0.25,
     "unlimited_min_reserve_accounts": 1
   }
 }
@@ -326,7 +326,9 @@ Effective limits:
 - `core_premium_accounts = max(1, floor(active_accounts * premium_core_account_ratio))` when premium is enabled.
 - `reserve_accounts = max(unlimited_min_reserve_accounts, ceil(active_accounts * unlimited_reserve_account_ratio))`.
 - `max_premium_accounts = min(floor(active_accounts * premium_max_account_ratio), active_accounts - reserve_accounts)`.
-- For very small account pools, config may need an explicit override because reserving one unlimited account can otherwise make premium capacity zero.
+- For a one-account pool, premium may use the only account when premium is enabled, but the scheduler must expose a `no_unlimited_reserve` warning because no low-tier fallback remains.
+- For a two-account pool, default to at most one premium-active account and one unlimited fallback.
+- For pools with three or more active accounts, apply ratios while preserving `unlimited_min_reserve_accounts`.
 
 Counting rules:
 
@@ -395,16 +397,15 @@ Unlimited overflow score should favor:
 
 The score formula should be logged in debug/trace form only; normal process logs should keep compact reason codes to avoid noise.
 
-### Queue Fairness And TTL Gates
+### Queue Fairness
 
 Premium capacity is global by account, but sessions are model-bound. The burst decision should consider queue pressure per premium model while preventing starvation:
 
 - use oldest-wait age as a tie-break between premium model queues;
 - prefer a queued request that can reuse an active matching premium session before creating a different model session;
-- do not admit new long-running requests into a premium session whose remaining lifetime is below a configured floor, for example `premium_min_remaining_ms`;
-- treat near-expiry premium sessions as reusable only for short queue waits or requests already attached to them.
+- keep session remaining lifetime and expiry visible for diagnostics, but do not use near-expiry state as an admission gate.
 
-This avoids wasting scarce premium starts on sessions likely to expire mid-request and prevents one premium model from consuming every burst slot.
+This prevents one premium model from consuming every burst slot while preserving reuse of active matching premium sessions. Upstream is expected to finish the last accepted request even when the session expires during that request, so the scheduler should not reject matching-session reuse solely because remaining lifetime is low.
 
 ### Small Account Pool Overrides
 

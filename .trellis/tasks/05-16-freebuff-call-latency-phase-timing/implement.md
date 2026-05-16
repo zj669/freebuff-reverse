@@ -62,6 +62,8 @@
 9. Add FreeBuff premium admission controls.
    - Add config fields for `premium_core_account_ratio`, `premium_max_account_ratio`, queue expansion threshold, queue timeout, and unlimited reserve capacity.
    - Add optional small-pool overrides such as `premium_core_min_accounts`, `premium_max_min_accounts`, and `premium_max_accounts_override`.
+   - Default one-account pools to allow premium with a `no_unlimited_reserve` warning.
+   - Default two-account pools to at most one premium-active account and one unlimited fallback.
    - Enforce the premium cap globally by account across all `premium_shared` models, not per model.
    - Track queue pressure per premium selection key/model.
    - Create premium sessions immediately below core.
@@ -76,7 +78,7 @@
    - Prefer known quota snapshots over unknown quota snapshots.
    - Demote accounts to the low-tier pool when premium quota is exhausted.
    - Refresh quota snapshots around reset boundaries so accounts do not remain incorrectly depleted or ready.
-   - Add a configured minimum remaining lifetime gate before admitting new work onto near-expiry premium sessions.
+   - Record session remaining lifetime for diagnostics, but do not reject or deprioritize matching premium sessions only because they are near expiry.
    - Preserve fresh premium-ready accounts until pressure requires them.
    - Add tests that premium starts concentrate on partially spent accounts rather than spreading across all accounts.
 
@@ -149,7 +151,7 @@
 - Premium and unlimited overflow selection use opposite account-ordering preferences based on current-window premium history.
 - Scheduler logs/admin state explain why an account was selected, queued, reclaimed, or rejected.
 - Premium model queues do not starve each other when global premium capacity is exhausted or near max.
-- Near-expiry premium sessions are not selected for new long-running requests beyond the configured minimum remaining lifetime.
+- Near-expiry premium sessions remain reusable when they match the requested premium model; remaining lifetime is diagnostic, not an admission gate.
 - Quota reset refresh promotes depleted accounts back to premium-ready after reset.
 - Async queues remain bounded and expose queue depth/drop/retry/oldest-age diagnostics.
 

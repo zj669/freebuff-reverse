@@ -40,10 +40,14 @@ Out of scope:
   - queue threshold for burst creation;
   - queue timeout;
   - small account pool overrides.
+- Small account pool defaults:
+  - a one-account pool may use the only account for premium when premium is enabled, but must expose a `no_unlimited_reserve` warning;
+  - a two-account pool should default to at most one premium-active account and one unlimited fallback;
+  - pools with three or more active accounts should apply configured ratios while preserving the minimum unlimited reserve.
 - Requests rejected by local premium capacity policy must return HTTP `429`, not generic `502`.
 - Scheduler decisions must emit sanitized reason codes and state data.
 - Quota reset must promote depleted accounts when refreshed capacity is available.
-- Near-expiry premium sessions should not accept new long-running work below configured remaining-lifetime floor.
+- Session remaining lifetime should be exposed for diagnostics, but should not block or deprioritize reuse of an active matching premium session. Upstream is expected to finish the last accepted request even if the session expires during that request.
 
 ## Acceptance Criteria
 
@@ -55,8 +59,10 @@ Out of scope:
 - [ ] Borrowed unlimited sessions can be reclaimed by admitted premium requests.
 - [ ] Active premium sessions are never reclaimed for unlimited requests.
 - [ ] Quota exhaustion demotes accounts and quota reset can promote them back.
+- [ ] One-account and two-account pools follow the default reserve/warning behavior.
+- [ ] Session remaining lifetime is visible in scheduler state but is not an admission gate.
 - [ ] Scheduler state/reason codes explain reuse, creation, queueing, burst, borrow, reclaim, and reject decisions.
-- [ ] Tests cover core, burst, max rejection, low-tier reserve, current-window history, reset, TTL gate, and failure classification.
+- [ ] Tests cover core, burst, max rejection, low-tier reserve, current-window history, reset, small-pool defaults, and failure classification.
 
 ## Notes
 

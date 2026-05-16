@@ -50,6 +50,7 @@ These specs describe the **target architecture**. New UI work should follow them
 | [Tech Stack & Build](./tech-stack.md) | Vite config, TS strict flags, lint/format, scripts | Filled |
 | [Component Conventions](./component-conventions.md) | Props shape, variants, file co-location, accessibility | Filled |
 | [State & API Layer](./state-and-api.md) | Zustand stores + axios `apiClient` + `*Api` service objects | Filled |
+| [FreeBuffReverse Operations Console](./freebuffreverse-operations-console.md) | FreeBuff-only navigation, no legacy compatibility, account/session/traffic console contracts | Filled |
 | [Styling & Theming](./styling-and-theming.md) | SCSS variables, CSS-vars theming, dark/light, BEM-ish class names | Filled |
 | [Quality Guidelines](./quality-guidelines.md) | Strict TS rules, ESLint, a11y, review checklist | Filled |
 
@@ -62,6 +63,7 @@ These specs describe the **target architecture**. New UI work should follow them
 | Bootstrap the React project | [Tech Stack & Build](./tech-stack.md) → "Project Bootstrap" + "Single-Artifact Build Contract" |
 | Add a new page | [Directory Structure](./directory-structure.md) → "Pages" + `MainRoutes.tsx` pattern |
 | Add an API call | [State & API Layer](./state-and-api.md) → "Service object shape" + the `any-reverse` endpoint table |
+| Change FreeBuffReverse navigation, admin pages, account pools, sessions, traffic, or settings | [FreeBuffReverse Operations Console](./freebuffreverse-operations-console.md) |
 | Add a Zustand store | [State & API Layer](./state-and-api.md) → "Store conventions" |
 | Add a UI primitive | [Component Conventions](./component-conventions.md) → "Props shape" + "Variants" |
 | Change a color / spacing | [Styling & Theming](./styling-and-theming.md) → "Token table" |

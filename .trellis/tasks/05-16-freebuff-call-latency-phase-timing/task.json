@@ -23,7 +23,8 @@
     "05-16-freebuff-async-side-effects",
     "05-16-freebuff-session-saturation-acquisition",
     "05-16-freebuff-premium-account-scheduler",
-    "05-16-freebuff-transport-simulation-tuning"
+    "05-16-freebuff-transport-simulation-tuning",
+    "05-16-freebuff-frontend-account-pools-dashboard"
   ],
   "parent": null,
   "relatedFiles": [],

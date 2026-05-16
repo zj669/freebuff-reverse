@@ -14,13 +14,13 @@ This is the parent roadmap task. Implementation is split into child tasks so eac
    - Add request phase timing storage, admin API exposure, generic timing trace, and first real content timing.
    - This phase must land first because every later optimization needs before/after evidence.
 
-2. `05-16-freebuff-async-side-effects`
-   - Move ADS and safe FreeBuff side effects off the critical path.
-   - Make finalization non-blocking or strictly bounded while keeping accounting visible.
-
-3. `05-16-freebuff-session-saturation-acquisition`
+2. `05-16-freebuff-session-saturation-acquisition`
    - Fix the current behavior where session acquisition may wait behind a single full session even when another account/session could serve the request.
    - This is the smallest direct fix for "session 满载时不必要等待单个 session".
+
+3. `05-16-freebuff-async-side-effects`
+   - Move ADS and safe FreeBuff side effects off the critical path.
+   - Make finalization non-blocking or strictly bounded while keeping accounting visible.
 
 4. `05-16-freebuff-premium-account-scheduler`
    - Introduce the FreeBuff-first premium/unlimited scheduler.
@@ -30,19 +30,24 @@ This is the parent roadmap task. Implementation is split into child tasks so eac
    - Evaluate request-scoped or profile-keyed transport reuse.
    - Add scheduler simulation/offline replay and tuning outputs before aggressive production defaults.
 
+6. `05-16-freebuff-frontend-account-pools-dashboard`
+   - Refactor the whole admin frontend into a FreeBuffReverse-native operations console now that channel routing is no longer the product model.
+   - Consolidate duplicate account/session/monitoring/log views and display account pools, account scores, scheduler decisions, selected account per session, RPM/TPM, and traffic diagnostics.
+
 ## Phase Order
 
 Implementation order should be:
 
 ```text
 observability
-  -> async side effects
   -> session saturation acquisition
+  -> async side effects
   -> premium scheduler
   -> transport reuse / simulation / tuning
+  -> frontend operations console refactor
 ```
 
-The premium scheduler may be started after session saturation if the phase timing and decision logs are already present. Transport reuse should not block the scheduler unless measured timing shows repeated TLS setup dominates control-plane latency.
+The session saturation acquisition fix is the next implementation phase because it directly targets the current bottleneck where requests can wait behind a full single session instead of using another eligible account/session. Async side effects should follow it. The premium scheduler may be started after session saturation if the phase timing and decision logs are already present. Transport reuse should not block the scheduler unless measured timing shows repeated TLS setup dominates control-plane latency. The frontend operations console should start after the backend scheduler state, account-score, and enriched session/metrics response contracts are stable enough to render without misleading browser-side inference.
 
 ## User Value
 
@@ -54,7 +59,8 @@ The premium scheduler may be started after session saturation if the phase timin
 
 - Current request logs show `deepseek/deepseek-v4-pro` `/v1/messages` stream success rows averaging about `23s` total latency, with about `4.5s` average first response latency. The remaining time is mostly stream generation/pump and tail work.
 - `first_response_ms` currently measures time until upstream response headers are available, not first real assistant content. A synthetic Anthropic `message_start` may be flushed before meaningful content.
-- The product direction is now FreeBuff-only; future work may simplify or bypass multi-channel abstractions when they block a better FreeBuff scheduler, though compatibility churn should still be staged.
+- The product direction is now FreeBuff-only; future work may remove multi-channel abstractions when they block a better FreeBuff scheduler or admin contract.
+- The FreeBuffReverse rewrite has no legacy compatibility requirement while the project is still in active development. Prefer clean FreeBuff-specific frontend/backend contracts over old channel-first routes, duplicated pages, compatibility shims, or preserved response shapes.
 - Premium history for scheduling means "created a premium session inside the current premium quota window", not all-time history. All-time history is only a fallback tie-break when current-window data is unavailable.
 - FreeBuff stream preparation currently performs several synchronous upstream calls before the main chat request:
   - ADS with the user message.
@@ -93,6 +99,7 @@ The premium scheduler may be started after session saturation if the phase timin
 - Improve session selection so a full preferred session does not unnecessarily serialize requests when another eligible account/session can serve the same selection key.
 - Add a FreeBuff premium-session admission policy that balances premium model latency against scarce daily premium session starts and reserved account capacity for unlimited models.
 - Replace the previous purely generic session scheduling model with a FreeBuff-first scheduler if needed. The scheduler should own account lifecycle, premium/unlimited pool assignment, quota-aware account selection, and model-bound session admission.
+- Do not preserve legacy frontend/backend compatibility for old channel-first abstractions when implementing FreeBuffReverse scheduler/admin contracts. Update consumers and tests to the new contract instead of adding dual shapes or compatibility adapters.
 - Maintain two logical account pools:
   - premium-capable pool: accounts with premium session-start quota remaining or active matching premium sessions;
   - unlimited/low-tier pool: accounts whose premium quota is exhausted until reset, accounts explicitly reserved for low-tier cold starts, and accounts otherwise not eligible for new premium starts.
@@ -108,7 +115,12 @@ The premium scheduler may be started after session saturation if the phase timin
   - after the maximum ratio is reached, requests that cannot acquire capacity within the configured limit must fail as HTTP `429` with a clear log classification.
 - Premium admission and account selection must be explainable. Logs or admin/debug data should show pool state, current-window premium history, queue pressure, selected account/session reason, and rejection reason without exposing credentials.
 - Small account pools must have explicit safeguards or overrides so ratio rounding does not accidentally make premium capacity or unlimited fallback capacity unusable.
-- Premium session selection must account for session remaining lifetime. Near-expiry premium sessions should not receive new long-running requests beyond a configured minimum remaining lifetime.
+- Premium session remaining lifetime is diagnostic only. Do not block or deprioritize a matching premium session only because it is near expiry; upstream is expected to finish the last accepted request before disconnecting. Continue exposing `session_remaining_ms` and `session_expires_at` for operator visibility.
+- Small account pool defaults are:
+  - keep `unlimited_min_reserve_accounts = 1` whenever at least two active accounts exist;
+  - allow the only account in a one-account pool to serve premium when premium is enabled, but emit a clear `no_unlimited_reserve` warning;
+  - for two-account pools, default to at most one premium-active account and one unlimited fallback;
+  - for pools with three or more active accounts, apply the configured ratio while still preserving the minimum unlimited reserve.
 - Quota reset boundaries must refresh account state so `premium_depleted` accounts can return to premium-ready after reset and stale quota snapshots do not permanently skew scheduling.
 - Unlimited models must remain able to create/reclaim sessions freely on non-premium-reserved capacity and must not be starved because all accounts were occupied by premium sessions.
 - Unlimited-model scheduling must first use the unlimited/low-tier pool; only if that pool lacks capacity may it borrow from premium-capable accounts, and borrowed unlimited sessions must remain reclaimable by admitted premium requests.
@@ -132,13 +144,14 @@ The premium scheduler may be started after session saturation if the phase timin
 - [ ] Accounts transition between premium-capable and unlimited/low-tier pools based on premium quota exhaustion/reset and active premium session expiry.
 - [ ] Quota reset refresh can promote previously depleted accounts back to premium-ready.
 - [ ] Premium account selection uses a quota burn-down strategy that prefers partially spent premium accounts over fresh premium-ready accounts when creating new premium sessions.
-- [ ] Near-expiry premium sessions are skipped or deprioritized for new work according to a configured minimum remaining lifetime.
+- [ ] Premium session remaining lifetime is exposed for diagnostics but is not used as an admission gate.
 - [ ] Scheduler decisions emit sanitized reason codes for reuse, creation, queueing, burst expansion, borrowing, reclaim, and rejection.
 - [ ] Unlimited model calls use the unlimited/low-tier pool first and borrow premium-capable accounts only when the low-tier pool is insufficient.
 - [ ] Low-tier overflow borrowing prefers premium-capable accounts with no premium session history in the current quota window before accounts that have already created premium sessions.
 - [ ] Borrowed unlimited sessions are marked as reclaimable and can be reclaimed by admitted premium requests without touching active premium sessions.
 - [ ] Unlimited model calls still have reserved account capacity when premium demand reaches the configured maximum.
 - [ ] Premium capacity rejection returns HTTP `429`, records a request log entry, and process-logs the admission reason without credentials.
+- [ ] Admin UI is FreeBuffReverse-native and exposes premium-capable pool size, low-tier pool size, account scores, admission ratios/effective limits, queue pressure, selected account per session, borrowed unlimited sessions, RPM/TPM, and reason-coded scheduling decisions.
 - [ ] Tests cover phase timing persistence, admin event serialization, async ADS behavior, async finalization behavior, stream first-content measurement, and session acquisition under full-session conditions.
 - [ ] Tests cover premium admission below core, queued between core and max, expansion after queue threshold, rejection at max, and unlimited fallback preservation.
 - [ ] Existing token accounting and quota updates still happen exactly once for streaming and buffered success paths.
@@ -149,9 +162,9 @@ The premium scheduler may be started after session saturation if the phase timin
 - Replacing FreeBuff/Codebuff with a direct official provider API.
 - Removing provider run/session semantics that are required for upstream acceptance.
 - Implementing provider retries or fallback routing beyond the session selection changes needed for latency.
-- Large frontend redesign. Small admin usage event display support is in scope only if needed to expose backend phase data clearly.
+- Generic marketing-style frontend redesign. FreeBuffReverse operational frontend consolidation is tracked in `05-16-freebuff-frontend-account-pools-dashboard`.
 
 ## Open Questions
 
-- Should the first implementation expose phase timings only through backend admin APIs/log rows, or also add UI rendering in the monitoring/events table?
-- What default low-tier cold-start reserve should be used for small account pools where a ratio can round to either zero or too much capacity?
+- Resolved: phase timings stay backend/API-first until the FreeBuffReverse `Traffic` page renders them. Do not add one-off rendering to the old Monitoring UI.
+- Resolved: small account pools keep one unlimited fallback when possible; a one-account pool may serve premium but must expose a `no_unlimited_reserve` warning.
