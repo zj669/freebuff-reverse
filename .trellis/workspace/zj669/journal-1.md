@@ -419,6 +419,7 @@ Completed the final frontend child task and closed the parent latency/phase-timi
 | Hash | Message |
 |------|---------|
 | `effa0b7` | feat: add FreeBuff operations console |
+| `29c7f2f` | test: add FreeBuff service smoke verification |
 
 ### Testing
 
@@ -427,6 +428,9 @@ Completed the final frontend child task and closed the parent latency/phase-timi
 - [OK] `cd webui && npm run build`
 - [OK] `git diff --check`
 - [OK] `go test ./...`
+- [OK] `SERVICE_BASE=http://127.0.0.1:30081 ADMIN_PASSWORD=admin python3 scripts/verify_freebuff_service.py`
+- [OK] Chrome DevTools verified Dashboard and Account Pools at `http://127.0.0.1:30081`; screenshot saved to `/tmp/freebuff-account-pools.png`
+- [OK] Account scheduling verified through `/api/admin/freebuff/scheduler`; created accounts appeared with pool/state/eligibility fields.
 - [OK] GitNexus detect changes reviewed; final risk was `HIGH` from the expected frontend IA rewrite.
 
 ### Status
