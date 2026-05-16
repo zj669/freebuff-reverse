@@ -87,54 +87,35 @@ $font-mono:   ui-monospace, "JetBrains Mono", Consolas, monospace;
 
 ## CSS Variables (Runtime, Themed)
 
-`webui/src/styles/themes.scss` — defines tokens on `:root` (default = dark, matching the existing UI's mood) and on `[data-theme='light']`.
+`webui/src/styles/themes.scss` — defines light tokens on `:root` and `[data-theme='light']`, and dark tokens on `[data-theme='dark']`.
 
 ```scss
-// Dark (default) — matches the current web/index.html palette
-:root {
-  --bg:         #0f1115;
-  --panel:      #161922;
-  --panel-2:    #1d212c;
-  --border:     #262b38;
-  --text:       #e6e8ec;
-  --muted:      #8a93a6;
-
-  --accent:     #cc7154;
-  --accent-hover: #d88468;
-
-  --ok:    #4ade80;
-  --warn:  #fbbf24;
-  --bad:   #f87171;
-  --info:  #60a5fa;
-
-  --badge-ok-bg:    rgba(74, 222, 128, 0.15);
-  --badge-warn-bg:  rgba(251, 191, 36, 0.15);
-  --badge-bad-bg:   rgba(248, 113, 113, 0.15);
-  --badge-info-bg:  rgba(96, 165, 250, 0.15);
-  --badge-muted-bg: rgba(138, 147, 166, 0.15);
-
-  --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.4);
-  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.5);
+// Light is the default first-run theme.
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f5f7fb;
+  --panel: #ffffff;
+  --panel-2: #f1f5f9;
+  --border: #d7dfeb;
+  --text: #162033;
+  --muted: #637083;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --on-accent: #ffffff;
 }
 
-[data-theme='light'] {
-  --bg:         #faf9f5;
-  --panel:      #ffffff;
-  --panel-2:    #f3f1ea;
-  --border:     #e3e1db;
-  --text:       #2d2a26;
-  --muted:      #6d6760;
-
-  --accent:       #c65746;
-  --accent-hover: #b04a3b;
-
-  --ok:    #10b981;
-  --warn:  #e0aa14;
-  --bad:   #c65746;
-  --info:  #6b7280;
-
-  --shadow-md: 0 1px 2px 0 rgb(0 0 0 / 0.08);
-  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.12);
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #111318;
+  --panel: #181b22;
+  --panel-2: #20242d;
+  --border: #313745;
+  --text: #eef2f7;
+  --muted: #9aa4b5;
+  --accent: #7aa2ff;
+  --accent-hover: #9ab8ff;
+  --on-accent: #0b1020;
 }
 ```
 
@@ -142,11 +123,15 @@ $font-mono:   ui-monospace, "JetBrains Mono", Consolas, monospace;
 
 ```ts
 // webui/src/stores/useThemeStore.ts (sketch)
+const DEFAULT_THEME: 'light' | 'dark' = 'light';
+
 const setTheme = (theme: 'dark' | 'light') => {
   document.documentElement.setAttribute('data-theme', theme);
   localStorage.setItem(STORAGE_KEY_THEME, theme);
 };
 ```
+
+First-time visitors default to light mode. A visible toggle in the shared top bar must switch between light and dark mode, apply `data-theme` to `<html>`, and persist the explicit choice with `STORAGE_KEY_THEME`.
 
 Always read color/shadow/border tokens via `var(--token-name)`. Never hardcode `#hex` in component styles.
 

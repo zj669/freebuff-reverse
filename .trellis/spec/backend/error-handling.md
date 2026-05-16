@@ -140,6 +140,8 @@ Use `w.WriteHeader(http.StatusNoContent)` and return (e.g., `DELETE`). Do not se
 
 Use `writeJSON(w, status, v)` from `api/admin_handler.go:220`. Sets `Content-Type: application/json; charset=utf-8` and encodes with `json.NewEncoder`.
 
+List endpoints must encode an empty JSON array (`[]`), never `null`. In Go, a nil slice encodes as `null`, so initialize empty list values with `[]T{}` or `make([]T, 0)` before passing them to `writeJSON`. This keeps frontend table/list consumers from treating an empty response as a non-array.
+
 ---
 
 ## Validation & Error Matrix

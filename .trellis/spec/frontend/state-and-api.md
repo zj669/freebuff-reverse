@@ -208,11 +208,79 @@ export const logsApi = {
 | `delete(id)` | DELETE | returns `void` (backend sends 204) |
 | `<verb>Raw(...)` | any | only when the consumer needs the raw `AxiosResponse` (e.g., downloads) |
 
+For `list(...)` services, normalize legacy or buggy `null` responses to `[]` at the service boundary before data reaches stores or table components. Stores may keep an additional `Array.isArray(...)` guard when an older browser session could already hold bad runtime state.
+
 Service modules **must not**:
 - Hold state.
 - Cache responses (caching is the store's job).
 - Call other service modules.
 - Read from Zustand or React contexts.
+
+### Channel Account Onboarding APIs
+
+When a channel supports more than one account setup method, follow the Aether-style separation:
+
+- The channel list response exposes method metadata after channel selection.
+- Feature components render those methods generically.
+- HTTP calls stay inside `webui/src/services/api/*`.
+- Long-lived UI state such as polling timers stays in the feature component or a feature-specific store action, not in service modules.
+- Provider-specific details such as FreeBuff GitHub fingerprint fields must not be hardcoded into page-level components.
+- Credential import methods are still generic UI: if method metadata declares `kind='credential'` plus `credential_input_mode='import'`, create mode renders only file/text import controls and one credential JSON/token textarea. The page must not ask for account name, raw metadata JSON, priority, RPM, active toggle, or quota in that onboarding surface; the provider importer/backend derives name and non-secret metadata.
+
+Recommended service shape:
+
+```ts
+export interface AccountAuthMethod {
+  id: string;
+  label: string;
+  description?: string;
+  kind: 'credential' | 'external_link';
+  completion_mode?: 'poll' | 'manual_callback';
+  requires_credential: boolean;
+  callback_placeholder?: string;
+  credential_input_mode?: 'import';
+  credential_placeholder?: string;
+  credential_import_hint?: string;
+  credential_drop_title?: string;
+  credential_drop_hint?: string;
+}
+
+export interface AccountLoginStartInput {
+  method_id: string;
+  name?: string;
+  priority?: number;
+  rpm_limit?: number;
+  quota_total?: number;
+  quota_period?: string | null;
+  is_active?: boolean;
+  metadata?: Record<string, unknown> | null;
+}
+
+export interface AccountLoginCompleteInput {
+  callback_url?: string;
+}
+
+export const channelAccountLoginsApi = {
+  start: (channelId: string, input: AccountLoginStartInput) =>
+    apiClient.post<AccountLoginStartResult>(
+      `/api/admin/channels/${encodeURIComponent(channelId)}/account-logins`,
+      input,
+    ),
+  poll: (channelId: string, sessionId: string) =>
+    apiClient.get<AccountLoginPollResult>(
+      `/api/admin/channels/${encodeURIComponent(channelId)}/account-logins/${encodeURIComponent(sessionId)}`,
+    ),
+  complete: (channelId: string, sessionId: string, input: AccountLoginCompleteInput) =>
+    apiClient.post<AccountLoginPollResult>(
+      `/api/admin/channels/${encodeURIComponent(channelId)}/account-logins/${encodeURIComponent(sessionId)}/complete`,
+      input,
+    ),
+};
+```
+
+The UI must not parse provider callback params such as `code` or `state`; it only captures the full pasted callback URL for manual callback methods and sends it to the service layer. The UI must not receive or render provider auth tokens from external login polling or completion responses. Successful polling/completion should return the created account and non-secret identity metadata.
+
+External login forms must not ask for raw account metadata JSON, and should not ask for account names when the provider can return an identity. For those flows, omit `name` from `AccountLoginStartInput`; the backend should derive the final account name from provider identity fields, preferring user display name, then email, then provider user ID.
 
 The single index barrel re-exports everything:
 

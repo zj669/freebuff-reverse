@@ -186,6 +186,32 @@ Use one of these instead:
 
 Stable provider session fields such as `freebuff_instance_id`, canonical model, expiry, and base URL are acceptable in `Session.State` if they contain no credentials.
 
+### 5b. Admin account onboarding stays channel-owned
+
+Aether separates "select provider" from "select auth method" and keeps provider-specific auth mechanics behind provider-owned endpoints. Use the same boundary for `any-reverse` account setup.
+
+Rules:
+
+- The admin API may expose generic account onboarding methods for a channel, such as `credential`, `external_link`, or future `device_code`.
+- External account onboarding methods must declare how they complete, such as provider-status polling or manual callback URL completion.
+- The admin API may coordinate durable account creation and encrypted credential storage.
+- Concrete provider login grammar belongs in `internal/channels/<provider>/`, including authorization URLs, fingerprint/device payloads, polling endpoints, token response parsing, and provider user metadata mapping.
+- For manual callback methods, the generic admin API may accept a pasted `callback_url`, but provider-owned code must parse and validate callback parameters such as `code`, `state`, and provider-specific query fields.
+- For external account login, do not require operator-supplied account names when the provider returns identity metadata. The admin API should derive the durable account name from provider identity fields in this order: display name, email, user ID, then a deterministic channel/method fallback.
+- Frontend account forms should render method metadata after channel selection instead of hardcoding provider IDs in the page.
+- Credential methods can declare an import-oriented input mode with `credential_input_mode="import"`. In that mode the UI submits one raw credential blob (JSON file/text or raw token), and the provider adapter must implement `AccountCredentialImporter` to normalize it into `{Name, Credential, Metadata}` before account storage.
+- The generic admin account create endpoint must not parse provider credential JSON itself. It may call `AccountCredentialImporter` when the selected adapter implements it, then store only the normalized credential and non-secret metadata. If a channel has no importer, direct credential creation still requires the operator-supplied account name.
+- The generic proxy runtime chain must not change because of onboarding. A completed onboarding flow creates the same durable account shape consumed by `accounts.Pool` and `session.Manager`.
+- Runtime `AuthFlow` is not the account-onboarding contract. Add a small optional channel capability when a provider needs admin-side login methods.
+
+For FreeBuff specifically:
+
+- Expose direct credential and GitHub login as account onboarding methods.
+- Keep FreeBuff CLI login endpoints and response parsing in the FreeBuff adapter package.
+- Do not return provider auth tokens from polling responses when the backend can create the account itself.
+- Use provider-status polling for the current FreeBuff GitHub method unless FreeBuff's upstream API proves that a caller-controlled callback/redirect exchange is supported.
+- Preserve FreeBuff runtime constraints through `SessionPolicy`; onboarding must not special-case one-account/one-session/one-model limits in generic API code.
+
 ### 6. Retry/candidate fallback is generic
 
 Account/session fallback belongs in the generic session/account orchestration layer, not in handlers. If a provider can retry with another eligible account after a retryable session-creation or upstream-selection failure, expose that as a generic candidate loop:
