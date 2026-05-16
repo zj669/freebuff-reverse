@@ -52,6 +52,90 @@ export interface FreeBuffAccount extends Account {
   upstream_sessions: FreeBuffUpstreamSession[];
 }
 
+export interface FreeBuffSchedulerConfig {
+  premium_core_ratio: number;
+  premium_max_ratio: number;
+  unlimited_reserve_ratio: number;
+  unlimited_min_reserve_accounts: number;
+  premium_burst_queue_threshold: number;
+  premium_queue_timeout_ms: number;
+}
+
+export interface FreeBuffSchedulerLimits {
+  total_active_accounts: number;
+  core_premium_accounts: number;
+  max_premium_accounts: number;
+  unlimited_reserve_accounts: number;
+  premium_active_accounts: number;
+  warnings: string[];
+}
+
+export interface FreeBuffSchedulerQueue {
+  premium_depth: number;
+  timeout_ms: number;
+}
+
+export interface FreeBuffSchedulerAccount {
+  account_id: string;
+  name?: string;
+  pool: string;
+  state: string;
+  eligible: boolean;
+  blocked_reason?: string;
+  session_count: number;
+  last_decision_reason?: string;
+  premium_window_touched: boolean;
+  ever_premium_touched: boolean;
+  premium_depleted: boolean;
+  premium_remaining?: number | null;
+  premium_reset_at_unix?: number;
+  borrowed_unlimited: boolean;
+  score?: number | null;
+  score_band?: string;
+  score_status?: string;
+  score_reasons: string[];
+  rpm_1h?: number;
+  tpm_1h?: number;
+}
+
+export interface FreeBuffSchedulerSession {
+  id: string;
+  account_id: string;
+  account_display_name?: string;
+  selection_key: string;
+  model?: string;
+  quota_group?: FreeBuffQuotaGroup;
+  pool?: string;
+  account_state?: string;
+  selection_score?: number | null;
+  selection_reason?: string;
+  state: string;
+  in_flight: number;
+  max_concurrency: number;
+  remaining_life_ms: number;
+  borrowed_unlimited?: boolean;
+  reclaimable?: boolean;
+}
+
+export interface FreeBuffSchedulerSnapshot {
+  status?: 'ok';
+  config: FreeBuffSchedulerConfig;
+  limits: FreeBuffSchedulerLimits;
+  queue: FreeBuffSchedulerQueue;
+  warnings: string[];
+  accounts: FreeBuffSchedulerAccount[];
+  sessions: FreeBuffSchedulerSession[];
+}
+
+export interface FreeBuffSchedulerUnavailable {
+  status: 'unavailable';
+  reason?: string;
+}
+
+export type FreeBuffSchedulerResponse = FreeBuffSchedulerSnapshot | FreeBuffSchedulerUnavailable;
+
+export type FreeBuffSchedulerStatus = FreeBuffSchedulerResponse | null;
+
 export interface FreeBuffRefreshError {
   account_id: string;
   error: string;

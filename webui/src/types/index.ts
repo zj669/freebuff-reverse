@@ -44,6 +44,15 @@ export type {
   FreeBuffQuotaGroup,
   FreeBuffQuotaSnapshot,
   FreeBuffRefreshError,
+  FreeBuffSchedulerAccount,
+  FreeBuffSchedulerConfig,
+  FreeBuffSchedulerLimits,
+  FreeBuffSchedulerQueue,
+  FreeBuffSchedulerResponse,
+  FreeBuffSchedulerSession,
+  FreeBuffSchedulerSnapshot,
+  FreeBuffSchedulerStatus,
+  FreeBuffSchedulerUnavailable,
   FreeBuffUpstreamSession,
 } from './freebuff';
 export type { UsageAccount, UsageEvent, UsageQuery, UsageRange, UsageSummary } from './usage';

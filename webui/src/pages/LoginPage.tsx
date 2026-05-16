@@ -41,11 +41,12 @@ export function LoginPage() {
   }
 
   if (authenticated) {
-    return <Navigate to="/freebuff" replace />;
+    return <Navigate to="/dashboard" replace />;
   }
 
   const state = location.state as LoginLocationState | null;
-  const target = state?.from?.pathname && state.from.pathname !== '/login' ? state.from.pathname : '/freebuff';
+  const target =
+    state?.from?.pathname && state.from.pathname !== '/login' ? state.from.pathname : '/dashboard';
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -76,7 +77,13 @@ export function LoginPage() {
           error={error ?? undefined}
           onChange={(event) => setPassword(event.target.value)}
         />
-        <Button type="submit" variant="primary" full loading={loggingIn} disabled={!password.trim()}>
+        <Button
+          type="submit"
+          variant="primary"
+          full
+          loading={loggingIn}
+          disabled={!password.trim()}
+        >
           {t('auth.login')}
         </Button>
       </form>

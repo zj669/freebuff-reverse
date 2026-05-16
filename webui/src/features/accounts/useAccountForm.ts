@@ -25,10 +25,10 @@ export type MetadataParseResult =
   | { ok: true; value: Record<string, unknown> | null }
   | { ok: false; error: string };
 
-function makeInitial(editing?: Account): FormValues {
+function makeInitial(editing?: Account, defaultChannelId = ''): FormValues {
   if (!editing) {
     return {
-      channel_id: '',
+      channel_id: defaultChannelId,
       name: '',
       credential: '',
       priority: '50',
@@ -98,16 +98,19 @@ export interface UseAccountFormResult {
   toUpdateInput: () => Partial<AccountInput>;
 }
 
-export function useAccountForm(editing?: Account): UseAccountFormResult {
-  const [values, setValues] = useState<FormValues>(() => makeInitial(editing));
+export function useAccountForm(editing?: Account, defaultChannelId = ''): UseAccountFormResult {
+  const [values, setValues] = useState<FormValues>(() => makeInitial(editing, defaultChannelId));
 
   const setField = useCallback(<K extends keyof FormValues>(key: K, value: FormValues[K]) => {
     setValues((prev) => ({ ...prev, [key]: value }));
   }, []);
 
-  const reset = useCallback((next?: Account) => {
-    setValues(makeInitial(next));
-  }, []);
+  const reset = useCallback(
+    (next?: Account) => {
+      setValues(makeInitial(next, defaultChannelId));
+    },
+    [defaultChannelId]
+  );
 
   const parsedMetadata = useMemo(() => parseMetadata(values.metadata), [values.metadata]);
 

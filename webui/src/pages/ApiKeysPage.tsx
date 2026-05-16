@@ -1,14 +1,15 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
 import { Table, type TableColumn } from '@/components/ui/Table';
-import { useAuthKeysStore, useNotificationsStore } from '@/stores';
+import { schedulerSnapshot } from '@/features/freebuffOperations';
+import { useAuthKeysStore, useFreeBuffStore, useNotificationsStore } from '@/stores';
 import { fmtTime } from '@/utils/format';
 import type { AuthKey } from '@/types';
-import styles from './ApiKeysPage.module.scss';
+import styles from './OperationsConsole.module.scss';
 
 export function ApiKeysPage() {
   const { t } = useTranslation();
@@ -17,20 +18,32 @@ export function ApiKeysPage() {
   const loading = useAuthKeysStore((s) => s.loading);
   const creating = useAuthKeysStore((s) => s.creating);
   const deletingID = useAuthKeysStore((s) => s.deletingID);
-  const fetch = useAuthKeysStore((s) => s.fetch);
+  const fetchKeys = useAuthKeysStore((s) => s.fetch);
   const create = useAuthKeysStore((s) => s.create);
   const deleteKey = useAuthKeysStore((s) => s.delete);
   const clearCreatedKey = useAuthKeysStore((s) => s.clearCreatedKey);
+  const schedulerRaw = useFreeBuffStore((s) => s.scheduler);
+  const fetchFreeBuff = useFreeBuffStore((s) => s.fetch);
   const [name, setName] = useState('');
 
+  const scheduler = schedulerSnapshot(schedulerRaw);
+  const warningRows = useMemo(
+    () => [...(scheduler?.warnings ?? []), ...(scheduler?.limits.warnings ?? [])],
+    [scheduler]
+  );
+
   useEffect(() => {
-    fetch().catch((err: unknown) => {
-      useNotificationsStore.getState().notify({
-        kind: 'error',
-        message: err instanceof Error ? err.message : t('apiKeys.notify.fetchError'),
-      });
+    Promise.allSettled([fetchKeys(), fetchFreeBuff()]).then((results) => {
+      const failed = results.find(
+        (item): item is PromiseRejectedResult => item.status === 'rejected'
+      );
+      if (failed) {
+        const message =
+          failed.reason instanceof Error ? failed.reason.message : t('common.error.generic');
+        useNotificationsStore.getState().notify({ kind: 'error', message });
+      }
     });
-  }, [fetch, t]);
+  }, [fetchFreeBuff, fetchKeys, t]);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -131,24 +144,106 @@ export function ApiKeysPage() {
     <div className={styles.page}>
       <section className={styles.header}>
         <div>
-          <h1>{t('apiKeys.title')}</h1>
-          <p>{t('apiKeys.subtitle')}</p>
+          <h1>{t('settings.title')}</h1>
+          <p>{t('settings.subtitle')}</p>
         </div>
-        <Button
-          size="sm"
-          loading={loading}
-          onClick={() => {
-            fetch().catch((err: unknown) => {
-              useNotificationsStore.getState().notify({
-                kind: 'error',
-                message: err instanceof Error ? err.message : t('apiKeys.notify.fetchError'),
+        <div className={styles.headerActions}>
+          <Button
+            size="sm"
+            loading={loading}
+            onClick={() => {
+              Promise.allSettled([fetchKeys(), fetchFreeBuff()]).then((results) => {
+                const failed = results.find(
+                  (item): item is PromiseRejectedResult => item.status === 'rejected'
+                );
+                if (failed) {
+                  const message =
+                    failed.reason instanceof Error
+                      ? failed.reason.message
+                      : t('common.error.generic');
+                  useNotificationsStore.getState().notify({ kind: 'error', message });
+                }
               });
-            });
-          }}
-        >
-          {t('common.refresh')}
-        </Button>
+            }}
+          >
+            {t('common.refresh')}
+          </Button>
+        </div>
       </section>
+
+      <section className={styles.gridTwo}>
+        <Card title={t('settings.scheduler.title')}>
+          {scheduler ? (
+            <div className={styles.stateGrid}>
+              <span className={styles.stateItem}>
+                {t('settings.scheduler.coreRatio')}
+                <strong>{scheduler.config.premium_core_ratio}</strong>
+              </span>
+              <span className={styles.stateItem}>
+                {t('settings.scheduler.maxRatio')}
+                <strong>{scheduler.config.premium_max_ratio}</strong>
+              </span>
+              <span className={styles.stateItem}>
+                {t('settings.scheduler.reserveRatio')}
+                <strong>{scheduler.config.unlimited_reserve_ratio}</strong>
+              </span>
+              <span className={styles.stateItem}>
+                {t('settings.scheduler.reserveMin')}
+                <strong>{scheduler.config.unlimited_min_reserve_accounts}</strong>
+              </span>
+              <span className={styles.stateItem}>
+                {t('settings.scheduler.queueThreshold')}
+                <strong>{scheduler.config.premium_burst_queue_threshold}</strong>
+              </span>
+              <span className={styles.stateItem}>
+                {t('settings.scheduler.queueTimeout')}
+                <strong>{`${scheduler.config.premium_queue_timeout_ms}ms`}</strong>
+              </span>
+            </div>
+          ) : (
+            <div className="empty">{t('settings.scheduler.unavailable')}</div>
+          )}
+        </Card>
+        <Card title={t('settings.scheduler.effectiveTitle')}>
+          {scheduler ? (
+            <div className={styles.stateGrid}>
+              <span className={styles.stateItem}>
+                {t('settings.scheduler.activeAccounts')}
+                <strong>{scheduler.limits.total_active_accounts}</strong>
+              </span>
+              <span className={styles.stateItem}>
+                {t('settings.scheduler.coreAccounts')}
+                <strong>{scheduler.limits.core_premium_accounts}</strong>
+              </span>
+              <span className={styles.stateItem}>
+                {t('settings.scheduler.maxAccounts')}
+                <strong>{scheduler.limits.max_premium_accounts}</strong>
+              </span>
+              <span className={styles.stateItem}>
+                {t('settings.scheduler.reserveAccounts')}
+                <strong>{scheduler.limits.unlimited_reserve_accounts}</strong>
+              </span>
+              <span className={styles.stateItem}>
+                {t('settings.scheduler.premiumActive')}
+                <strong>{scheduler.limits.premium_active_accounts}</strong>
+              </span>
+              <span className={styles.stateItem}>
+                {t('settings.scheduler.queueDepth')}
+                <strong>{scheduler.queue.premium_depth}</strong>
+              </span>
+            </div>
+          ) : (
+            <div className="empty">{t('settings.scheduler.unavailable')}</div>
+          )}
+        </Card>
+      </section>
+
+      {warningRows.length > 0 && (
+        <section className={styles.notice}>
+          <Badge variant="warn">{t('settings.scheduler.warnings')}</Badge>
+          <span>{warningRows.join(' · ')}</span>
+        </section>
+      )}
 
       <Card title={t('apiKeys.create.title')}>
         <form className={styles.createForm} onSubmit={(event) => void submit(event)}>
@@ -168,7 +263,7 @@ export function ApiKeysPage() {
               <span>{t('apiKeys.created.label')}</span>
               <code>{createdKey.key}</code>
             </div>
-            <div className={styles.secretActions}>
+            <div className={styles.actionsCell}>
               <Button size="sm" onClick={() => void copyCreatedKey()}>
                 {t('apiKeys.created.copy')}
               </Button>

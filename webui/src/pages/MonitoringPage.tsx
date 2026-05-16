@@ -6,37 +6,26 @@ import { Card } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { Table, type TableColumn } from '@/components/ui/Table';
-import { useChannelsStore, useNotificationsStore, useUsageStore } from '@/stores';
+import {
+  fmtCompact,
+  fmtLatencyCompact,
+  fmtNumber,
+  FREEBUFF_CHANNEL_ID,
+} from '@/features/freebuffOperations';
+import { useLogsStore, useMetricsStore, useNotificationsStore, useUsageStore } from '@/stores';
+import { LOG_DEFAULT_LIMIT, LOG_MAX_LIMIT, LOG_MIN_LIMIT } from '@/utils/constants';
 import { fmtShortId, fmtTime } from '@/utils/format';
-import type { ResponseClass, UsageAccount, UsageEvent, UsageQuery, UsageRange } from '@/types';
-import styles from './MonitoringPage.module.scss';
+import type {
+  LogEntry,
+  MetricsRow,
+  ResponseClass,
+  UsageEvent,
+  UsageQuery,
+  UsageRange,
+} from '@/types';
+import styles from './OperationsConsole.module.scss';
 
-type ViewMode = 'table' | 'cards';
-
-const accountLimit = 120;
 const eventLimit = 150;
-
-function fmtNumber(value: number | null | undefined): string {
-  return Math.max(0, Number(value ?? 0)).toLocaleString('zh-CN');
-}
-
-function fmtCompact(value: number | null | undefined): string {
-  const n = Math.max(0, Number(value ?? 0));
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(n);
-}
-
-function fmtPercent(value: number | null | undefined): string {
-  return `${Math.max(0, Number(value ?? 0)).toFixed(1)}%`;
-}
-
-function fmtLatency(ms: number | null | undefined): string {
-  const value = Number(ms ?? 0);
-  if (value <= 0) return '-';
-  if (value < 1000) return `${value.toFixed(0)}ms`;
-  return `${(value / 1000).toFixed(2)}s`;
-}
 
 function responseClassVariant(cls: ResponseClass): 'ok' | 'warn' | 'bad' | 'muted' {
   if (cls === 'ok') return 'ok';
@@ -57,8 +46,9 @@ function responseClassVariant(cls: ResponseClass): 'ok' | 'warn' | 'bad' | 'mute
     cls === 'not_found' ||
     cls === 'transport_error' ||
     cls === 'stream_transport_error'
-  )
+  ) {
     return 'bad';
+  }
   return 'muted';
 }
 
@@ -68,204 +58,163 @@ function statusVariant(status: number): 'ok' | 'warn' | 'bad' {
   return 'ok';
 }
 
-function accountTone(row: UsageAccount): 'ok' | 'warn' | 'bad' | 'muted' {
-  if (!row.is_active) return 'muted';
-  if (row.on_cooldown) return 'warn';
-  if (row.failure_count > row.success_count && row.total_requests > 0) return 'bad';
-  return 'ok';
-}
-
-function quotaLabel(row: UsageAccount): string {
-  if (!row.quota_total || row.quota_total <= 0) return '-';
-  const pct = Math.min(100, (row.quota_used / row.quota_total) * 100);
-  return `${fmtCompact(row.quota_used)} / ${fmtCompact(row.quota_total)} (${pct.toFixed(0)}%)`;
-}
-
-function runtimeLabel(row: UsageAccount): string {
-  const runtime = row.runtime;
-  if (!runtime) return '-';
-  return `${runtime.session_count} / ${runtime.consecutive_failures}`;
+function clampLimit(raw: number): number {
+  if (!Number.isFinite(raw)) return LOG_DEFAULT_LIMIT;
+  const n = Math.floor(raw);
+  if (n < LOG_MIN_LIMIT) return LOG_MIN_LIMIT;
+  if (n > LOG_MAX_LIMIT) return LOG_MAX_LIMIT;
+  return n;
 }
 
 export function MonitoringPage() {
   const { t } = useTranslation();
   const [range, setRange] = useState<UsageRange>('today');
-  const [channelFilter, setChannelFilter] = useState('');
-  const [searchText, setSearchText] = useState('');
-  const [viewMode, setViewMode] = useState<ViewMode>('table');
-  const [autoRefresh, setAutoRefresh] = useState('10');
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [limitInput, setLimitInput] = useState(String(LOG_DEFAULT_LIMIT));
 
   const summary = useUsageStore((s) => s.summary);
-  const accounts = useUsageStore((s) => s.accounts);
+  const usageAccounts = useUsageStore((s) => s.accounts);
   const events = useUsageStore((s) => s.events);
-  const loading = useUsageStore((s) => s.loading);
+  const usageLoading = useUsageStore((s) => s.loading);
   const fetchUsage = useUsageStore((s) => s.fetch);
-  const channels = useChannelsStore((s) => s.list);
-  const fetchChannels = useChannelsStore((s) => s.fetch);
+  const logs = useLogsStore((s) => s.list ?? []);
+  const logsLoading = useLogsStore((s) => s.loading);
+  const fetchLogs = useLogsStore((s) => s.fetch);
+  const metrics = useMetricsStore((s) => s.list);
+  const metricsSeries = useMetricsStore((s) => s.series);
+  const fetchMetrics = useMetricsStore((s) => s.fetch);
 
   const query = useMemo<UsageQuery>(
     () => ({
       range,
-      channel: channelFilter || undefined,
-      search: searchText.trim() || undefined,
-      limit: Math.max(accountLimit, eventLimit),
+      channel: FREEBUFF_CHANNEL_ID,
+      search: search.trim() || undefined,
+      limit: eventLimit,
     }),
-    [channelFilter, range, searchText]
+    [range, search]
   );
 
-  const loadUsage = useCallback(() => {
-    return fetchUsage(query).catch((err: unknown) => {
-      const message = err instanceof Error ? err.message : t('common.error.generic');
-      useNotificationsStore.getState().notify({ kind: 'error', message });
+  const loadTraffic = useCallback(() => {
+    const limit = clampLimit(Number(limitInput));
+    return Promise.allSettled([
+      fetchUsage(query),
+      fetchLogs({ channel: FREEBUFF_CHANNEL_ID, limit }),
+      fetchMetrics('1h'),
+    ]).then((results) => {
+      const failed = results.find(
+        (item): item is PromiseRejectedResult => item.status === 'rejected'
+      );
+      if (failed) {
+        const message =
+          failed.reason instanceof Error ? failed.reason.message : t('common.error.generic');
+        useNotificationsStore.getState().notify({ kind: 'error', message });
+      }
     });
-  }, [fetchUsage, query, t]);
+  }, [fetchLogs, fetchMetrics, fetchUsage, limitInput, query, t]);
 
   useEffect(() => {
-    fetchChannels().catch(() => {
-      // Channels page owns detailed channel load errors.
-    });
-  }, [fetchChannels]);
-
-  useEffect(() => {
-    void loadUsage();
-  }, [loadUsage]);
-
-  useEffect(() => {
-    const seconds = Number(autoRefresh);
-    if (!Number.isFinite(seconds) || seconds <= 0) return undefined;
-    const id = window.setInterval(() => {
-      void loadUsage();
-    }, seconds * 1000);
-    return () => window.clearInterval(id);
-  }, [autoRefresh, loadUsage]);
+    void loadTraffic();
+  }, [loadTraffic]);
 
   const rangeOptions = [
-    { value: 'today', label: t('monitoring.range.today') },
-    { value: '7d', label: t('monitoring.range.7d') },
-    { value: '14d', label: t('monitoring.range.14d') },
-    { value: '30d', label: t('monitoring.range.30d') },
-    { value: 'all', label: t('monitoring.range.all') },
+    { value: 'today', label: t('traffic.range.today') },
+    { value: '7d', label: t('traffic.range.7d') },
+    { value: '14d', label: t('traffic.range.14d') },
+    { value: '30d', label: t('traffic.range.30d') },
+    { value: 'all', label: t('traffic.range.all') },
   ];
-  const autoRefreshOptions = [
-    { value: '0', label: t('monitoring.autoRefresh.off') },
-    { value: '5', label: t('monitoring.autoRefresh.5s') },
-    { value: '10', label: t('monitoring.autoRefresh.10s') },
-    { value: '30', label: t('monitoring.autoRefresh.30s') },
-  ];
-  const channelOptions = [
+  const statusOptions = [
     { value: '', label: t('common.all') },
-    ...channels.map((channel) => ({ value: channel.id, label: channel.id })),
+    { value: 'ok', label: t('logs.class.ok') },
+    { value: 'warn', label: t('traffic.status.warn') },
+    { value: 'bad', label: t('traffic.status.bad') },
   ];
+
+  const filteredEvents = useMemo(() => {
+    if (!statusFilter) return events;
+    return events.filter((event) => responseClassVariant(event.response_class) === statusFilter);
+  }, [events, statusFilter]);
+
+  const filteredLogs = useMemo(() => {
+    if (!statusFilter) return logs;
+    return logs.filter((log) => responseClassVariant(log.response_class) === statusFilter);
+  }, [logs, statusFilter]);
 
   const successRate =
     summary && summary.total_requests > 0
       ? (summary.success_count / summary.total_requests) * 100
       : 0;
+  const totalRPM = metrics.reduce((sum, row) => sum + row.rpm, 0);
+  const totalTPM = metrics.reduce((sum, row) => sum + row.tpm, 0);
+  const trend = (metricsSeries?.points ?? []).slice(-12);
+  const maxTrend = Math.max(1, ...trend.map((point) => Math.max(point.requests, point.tokens)));
+  const usageAccountNames = useMemo(
+    () => new Map(usageAccounts.map((account) => [account.account_id, account.account_name])),
+    [usageAccounts]
+  );
 
-  const accountColumns: TableColumn<UsageAccount>[] = [
+  const accountColumns: TableColumn<MetricsRow>[] = [
     {
       key: 'account',
-      header: t('monitoring.account.col.account'),
+      header: t('traffic.metrics.col.account'),
       render: (row) => (
-        <div className={styles.accountCell}>
-          <strong>{row.account_name || fmtShortId(row.account_id) || '-'}</strong>
-          <span className="dim">{row.channel_id}</span>
-        </div>
-      ),
-    },
-    {
-      key: 'status',
-      header: t('monitoring.account.col.status'),
-      render: (row) => (
-        <Badge variant={accountTone(row)}>
-          {row.on_cooldown
-            ? t('monitoring.account.status.cooldown')
-            : row.is_active
-              ? t('monitoring.account.status.active')
-              : t('monitoring.account.status.inactive')}
-        </Badge>
-      ),
-    },
-    {
-      key: 'requests',
-      header: t('monitoring.account.col.requests'),
-      render: (row) => (
-        <span className="mono">
-          {fmtNumber(row.total_requests)}
-          <span className="dim"> / {fmtNumber(row.failure_count)}</span>
+        <span className={styles.identity}>
+          <strong>{usageAccountNames.get(row.account_id) || fmtShortId(row.account_id, 12)}</strong>
+          <span className="dim">{row.window}</span>
         </span>
       ),
     },
     {
-      key: 'success_rate',
-      header: t('monitoring.account.col.successRate'),
-      render: (row) => <span className={styles.rate}>{fmtPercent(row.success_rate)}</span>,
+      key: 'rpm',
+      header: t('traffic.metrics.col.rpm'),
+      render: (row) => <span className="mono">{row.rpm}</span>,
     },
     {
-      key: 'tokens',
-      header: t('monitoring.account.col.tokens'),
-      render: (row) => <span className="mono">{fmtCompact(row.total_tokens)}</span>,
-    },
-    {
-      key: 'quota',
-      header: t('monitoring.account.col.quota'),
-      render: (row) => <span className="dim">{quotaLabel(row)}</span>,
-    },
-    {
-      key: 'runtime',
-      header: t('monitoring.account.col.runtime'),
-      render: (row) => <span className="mono">{runtimeLabel(row)}</span>,
-    },
-    {
-      key: 'top_model',
-      header: t('monitoring.account.col.model'),
-      render: (row) => <span className="mono dim">{row.top_model || '-'}</span>,
-    },
-    {
-      key: 'last_request_at',
-      header: t('monitoring.account.col.lastRequest'),
-      render: (row) => <span className="dim">{fmtTime(row.last_request_at)}</span>,
+      key: 'tpm',
+      header: t('traffic.metrics.col.tpm'),
+      render: (row) => <span className="mono">{fmtCompact(row.tpm)}</span>,
     },
   ];
 
   const eventColumns: TableColumn<UsageEvent>[] = [
     {
-      key: 'created_at',
-      header: t('monitoring.events.col.time'),
+      key: 'time',
+      header: t('traffic.events.col.time'),
       render: (row) => <span className="dim">{fmtTime(row.created_at)}</span>,
     },
     {
       key: 'account',
-      header: t('monitoring.events.col.account'),
+      header: t('traffic.events.col.account'),
       render: (row) => (
-        <div className={styles.accountCell}>
+        <span className={styles.identity}>
           <strong>{row.account_name || fmtShortId(row.account_id)}</strong>
-          <span className="dim">{row.channel_id}</span>
-        </div>
+          <span className="mono dim">{fmtShortId(row.session_id, 12) || '-'}</span>
+        </span>
       ),
     },
     {
       key: 'route',
-      header: t('monitoring.events.col.route'),
+      header: t('traffic.events.col.route'),
       render: (row) => (
-        <span className="mono dim" title={row.path}>
+        <span className={styles.monoClip} title={row.path}>
           {row.method} {row.path}
         </span>
       ),
     },
     {
       key: 'model',
-      header: t('monitoring.events.col.model'),
+      header: t('traffic.events.col.model'),
       render: (row) => <span className="mono">{row.model || '-'}</span>,
     },
     {
       key: 'status',
-      header: t('monitoring.events.col.status'),
+      header: t('traffic.events.col.status'),
       render: (row) => <Badge variant={statusVariant(row.status)}>{row.status}</Badge>,
     },
     {
       key: 'class',
-      header: t('monitoring.events.col.class'),
+      header: t('traffic.events.col.class'),
       render: (row) => (
         <Badge variant={responseClassVariant(row.response_class)}>
           {t(`logs.class.${row.response_class}`)}
@@ -274,18 +223,69 @@ export function MonitoringPage() {
     },
     {
       key: 'latency',
-      header: t('monitoring.events.col.latency'),
-      render: (row) => <span className="mono">{fmtLatency(row.latency_ms)}</span>,
-    },
-    {
-      key: 'first_response',
-      header: t('monitoring.events.col.firstResponse'),
-      render: (row) => <span className="mono">{fmtLatency(row.first_response_ms)}</span>,
+      header: t('traffic.events.col.latency'),
+      render: (row) => (
+        <span className={styles.metricStack}>
+          <strong>{fmtLatencyCompact(row.latency_ms)}</strong>
+          <span className="dim">{fmtLatencyCompact(row.first_response_ms)}</span>
+        </span>
+      ),
     },
     {
       key: 'tokens',
-      header: t('monitoring.events.col.tokens'),
+      header: t('traffic.events.col.tokens'),
       render: (row) => <span className="mono">{fmtCompact(row.tokens_total)}</span>,
+    },
+  ];
+
+  const logColumns: TableColumn<LogEntry>[] = [
+    {
+      key: 'time',
+      header: t('logs.col.time'),
+      render: (row) => <span className="dim">{fmtTime(row.created_at)}</span>,
+    },
+    {
+      key: 'route',
+      header: t('logs.col.path'),
+      render: (row) => (
+        <span className={styles.monoClip} title={row.path}>
+          {row.method} {row.path}
+        </span>
+      ),
+    },
+    {
+      key: 'status',
+      header: t('logs.col.status'),
+      render: (row) => <Badge variant={statusVariant(row.status)}>{row.status}</Badge>,
+    },
+    {
+      key: 'class',
+      header: t('logs.col.class'),
+      render: (row) => (
+        <Badge variant={responseClassVariant(row.response_class)}>
+          {t(`logs.class.${row.response_class}`)}
+        </Badge>
+      ),
+    },
+    {
+      key: 'latency',
+      header: t('logs.col.latency'),
+      render: (row) => (
+        <span className={styles.metricStack}>
+          <strong>{fmtLatencyCompact(row.latency_ms)}</strong>
+          <span className="dim">{fmtLatencyCompact(row.first_response_ms)}</span>
+        </span>
+      ),
+    },
+    {
+      key: 'account',
+      header: t('logs.col.account'),
+      render: (row) => <span className="mono dim">{fmtShortId(row.account_id, 12) || '-'}</span>,
+    },
+    {
+      key: 'error',
+      header: t('logs.col.error'),
+      render: (row) => row.error || <span className="dim">-</span>,
     },
   ];
 
@@ -293,164 +293,135 @@ export function MonitoringPage() {
     <div className={styles.page}>
       <section className={styles.header}>
         <div>
-          <h1>{t('monitoring.title')}</h1>
-          <p>{t('monitoring.subtitle')}</p>
+          <h1>{t('traffic.title')}</h1>
+          <p>{t('traffic.subtitle')}</p>
         </div>
         <div className={styles.headerActions}>
-          <Button size="sm" onClick={loadUsage} loading={loading}>
+          <Button
+            size="sm"
+            onClick={() => void loadTraffic()}
+            loading={usageLoading || logsLoading}
+          >
             {t('common.refresh')}
           </Button>
-          <div className={styles.segmented} aria-label={t('monitoring.viewMode.label')}>
-            <button
-              type="button"
-              className={viewMode === 'table' ? styles.segmentActive : styles.segment}
-              onClick={() => setViewMode('table')}
-            >
-              {t('monitoring.viewMode.table')}
-            </button>
-            <button
-              type="button"
-              className={viewMode === 'cards' ? styles.segmentActive : styles.segment}
-              onClick={() => setViewMode('cards')}
-            >
-              {t('monitoring.viewMode.cards')}
-            </button>
-          </div>
         </div>
       </section>
 
       <section className={styles.filters}>
-        <Select
-          label={t('monitoring.filter.range')}
-          value={range}
-          options={rangeOptions}
-          onChange={(event) => setRange(event.target.value as UsageRange)}
-        />
-        <Select
-          label={t('monitoring.filter.channel')}
-          value={channelFilter}
-          options={channelOptions}
-          onChange={(event) => setChannelFilter(event.target.value)}
-        />
-        <Input
-          label={t('monitoring.filter.search')}
-          value={searchText}
-          placeholder={t('monitoring.filter.searchPlaceholder')}
-          onChange={(event) => setSearchText(event.target.value)}
-        />
-        <Select
-          label={t('monitoring.filter.autoRefresh')}
-          value={autoRefresh}
-          options={autoRefreshOptions}
-          onChange={(event) => setAutoRefresh(event.target.value)}
-        />
+        <div className={styles.filterNarrow}>
+          <Select
+            label={t('traffic.filter.range')}
+            value={range}
+            options={rangeOptions}
+            onChange={(event) => setRange(event.target.value as UsageRange)}
+          />
+        </div>
+        <div className={styles.filterNarrow}>
+          <Select
+            label={t('traffic.filter.status')}
+            value={statusFilter}
+            options={statusOptions}
+            onChange={(event) => setStatusFilter(event.target.value)}
+          />
+        </div>
+        <div className={styles.filterWide}>
+          <Input
+            label={t('traffic.filter.search')}
+            value={search}
+            placeholder={t('traffic.filter.searchPlaceholder')}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </div>
+        <div className={styles.filterNarrow}>
+          <Input
+            type="number"
+            label={t('logs.filter.limit')}
+            value={limitInput}
+            min={LOG_MIN_LIMIT}
+            max={LOG_MAX_LIMIT}
+            onChange={(event) => setLimitInput(event.target.value)}
+          />
+        </div>
       </section>
 
-      <section className={styles.kpis}>
+      <section className={styles.kpiGrid}>
         <div className={styles.kpi}>
-          <span>{t('monitoring.kpi.requests')}</span>
+          <span>{t('traffic.kpi.requests')}</span>
           <strong>{fmtNumber(summary?.total_requests)}</strong>
-          <em>{t('monitoring.kpi.failures', { count: fmtNumber(summary?.failure_count) })}</em>
+          <em>{t('traffic.kpi.failures', { count: fmtNumber(summary?.failure_count) })}</em>
         </div>
         <div className={styles.kpi}>
-          <span>{t('monitoring.kpi.successRate')}</span>
-          <strong>{fmtPercent(successRate)}</strong>
-          <em>{t('monitoring.kpi.successes', { count: fmtNumber(summary?.success_count) })}</em>
+          <span>{t('traffic.kpi.successRate')}</span>
+          <strong>{`${successRate.toFixed(1)}%`}</strong>
+          <em>{t('traffic.kpi.successes', { count: fmtNumber(summary?.success_count) })}</em>
         </div>
         <div className={styles.kpi}>
-          <span>{t('monitoring.kpi.tokens')}</span>
+          <span>{t('traffic.kpi.tokens')}</span>
           <strong>{fmtCompact(summary?.total_tokens)}</strong>
           <em>
-            {t('monitoring.kpi.tokenSplit', {
+            {t('traffic.kpi.tokenSplit', {
               input: fmtCompact(summary?.tokens_in),
               output: fmtCompact(summary?.tokens_out),
             })}
           </em>
         </div>
         <div className={styles.kpi}>
-          <span>{t('monitoring.kpi.latency')}</span>
-          <strong>{fmtLatency(summary?.avg_latency_ms)}</strong>
-          <em>{t('monitoring.kpi.window', { range: t(`monitoring.range.${range}`) })}</em>
+          <span>{t('traffic.kpi.rate')}</span>
+          <strong>{fmtCompact(totalRPM)}</strong>
+          <em>{t('traffic.kpi.tpm', { count: fmtCompact(totalTPM) })}</em>
         </div>
       </section>
 
-      <Card title={t('monitoring.account.title')}>
-        {viewMode === 'table' ? (
-          <Table
-            columns={accountColumns}
-            rows={accounts}
-            getRowKey={(row) => `${row.channel_id}:${row.account_id}`}
-            empty={<div className="empty">{t('monitoring.account.empty')}</div>}
-          />
-        ) : (
-          <div className={styles.accountGrid}>
-            {accounts.length === 0 && <div className="empty">{t('monitoring.account.empty')}</div>}
-            {accounts.map((account) => (
-              <article
-                key={`${account.channel_id}:${account.account_id}`}
-                className={styles.accountCard}
-              >
-                <header>
-                  <div>
-                    <strong>{account.account_name || fmtShortId(account.account_id) || '-'}</strong>
-                    <span>{account.channel_id}</span>
-                  </div>
-                  <Badge variant={accountTone(account)}>
-                    {account.on_cooldown
-                      ? t('monitoring.account.status.cooldown')
-                      : account.is_active
-                        ? t('monitoring.account.status.active')
-                        : t('monitoring.account.status.inactive')}
-                  </Badge>
-                </header>
-                <div className={styles.healthStrip} aria-hidden="true">
-                  {Array.from({ length: 18 }).map((_, index) => (
-                    <span
-                      key={index}
-                      className={
-                        index < Math.round(account.success_rate / 6)
-                          ? styles.healthGood
-                          : account.failure_count > 0 && index % 5 === 0
-                            ? styles.healthBad
-                            : styles.healthIdle
-                      }
-                    />
-                  ))}
-                </div>
-                <div className={styles.cardMetrics}>
-                  <span>
-                    {t('monitoring.account.metric.requests')}
-                    <strong>{fmtNumber(account.total_requests)}</strong>
-                  </span>
-                  <span>
-                    {t('monitoring.account.metric.success')}
-                    <strong>{fmtPercent(account.success_rate)}</strong>
-                  </span>
-                  <span>
-                    {t('monitoring.account.metric.tokens')}
-                    <strong>{fmtCompact(account.total_tokens)}</strong>
-                  </span>
-                  <span>
-                    {t('monitoring.account.metric.quota')}
-                    <strong>{quotaLabel(account)}</strong>
-                  </span>
-                </div>
-                <footer>
-                  <span className="mono">{account.top_model || '-'}</span>
-                  <span>{fmtTime(account.last_request_at)}</span>
-                </footer>
-              </article>
+      <section className={styles.gridTwo}>
+        <Card title={t('traffic.trend.title')}>
+          <div className={styles.trendBars}>
+            {trend.length === 0 && <div className="empty">{t('traffic.trend.empty')}</div>}
+            {trend.map((point) => (
+              <div key={point.timestamp} className={styles.trendBar}>
+                <span>
+                  {new Date(point.timestamp * 1000).toLocaleTimeString('zh-CN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    hour12: false,
+                  })}
+                </span>
+                <span className={styles.barTrack}>
+                  <span
+                    style={{
+                      width: `${Math.min(100, (Math.max(point.requests, point.tokens) / maxTrend) * 100)}%`,
+                    }}
+                  />
+                </span>
+                <span className="mono">{`${point.requests}/${fmtCompact(point.tokens)}`}</span>
+              </div>
             ))}
           </div>
-        )}
-      </Card>
+        </Card>
+        <Card title={t('traffic.metrics.title')}>
+          <Table
+            columns={accountColumns}
+            rows={metrics.filter((row) => row.channel_id === FREEBUFF_CHANNEL_ID).slice(0, 10)}
+            getRowKey={(row) => `${row.window}:${row.account_id}`}
+            empty={<div className="empty">{t('traffic.metrics.empty')}</div>}
+          />
+        </Card>
+      </section>
 
-      <Card title={t('monitoring.events.title')}>
+      <Card title={t('traffic.events.title')}>
         <Table
           columns={eventColumns}
-          rows={events}
+          rows={filteredEvents}
           getRowKey={(row) => row.id}
-          empty={<div className="empty">{t('monitoring.events.empty')}</div>}
+          empty={<div className="empty">{t('traffic.events.empty')}</div>}
+        />
+      </Card>
+
+      <Card title={t('traffic.logs.title')}>
+        <Table
+          columns={logColumns}
+          rows={filteredLogs}
+          getRowKey={(row) => row.id}
+          empty={<div className="empty">{t('logs.empty')}</div>}
         />
       </Card>
     </div>

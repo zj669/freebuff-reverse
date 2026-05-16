@@ -4,77 +4,101 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Table, type TableColumn } from '@/components/ui/Table';
-import { useFreeBuffStore, useNotificationsStore } from '@/stores';
+import {
+  useFreeBuffStore,
+  useLogsStore,
+  useMetricsStore,
+  useNotificationsStore,
+  useSessionsStore,
+  useUsageStore,
+} from '@/stores';
+import {
+  activeUpstreamSession,
+  fmtCompact,
+  fmtLatencyCompact,
+  fmtNumber,
+  fmtPercent,
+  poolTone,
+  premiumQuota,
+  quotaRemaining,
+  schedulerSnapshot,
+  schedulerTotals,
+  schedulerUnavailableReason,
+  stateTone,
+} from '@/features/freebuffOperations';
 import { POLL_SLOW_MS } from '@/utils/constants';
 import { fmtShortId, fmtTime } from '@/utils/format';
 import type {
-  FreeBuffAccount,
-  FreeBuffModelInfo,
-  FreeBuffQuotaSnapshot,
-  FreeBuffUpstreamSession,
+  FreeBuffSchedulerAccount,
+  FreeBuffSchedulerSession,
+  MetricsSeriesPoint,
+  UsageEvent,
 } from '@/types';
-import styles from './FreeBuffPage.module.scss';
+import styles from './OperationsConsole.module.scss';
 
-function fmtNumber(value: number | null | undefined): string {
-  return Math.max(0, Number(value ?? 0)).toLocaleString('zh-CN');
+function modelQueueRows(snapshot: ReturnType<typeof schedulerSnapshot>) {
+  if (!snapshot) return [];
+  return [
+    {
+      model: 'premium_shared',
+      waiting: snapshot.queue.premium_depth,
+      active: snapshot.limits.premium_active_accounts,
+      core: snapshot.limits.core_premium_accounts,
+      max: snapshot.limits.max_premium_accounts,
+      timeout: snapshot.queue.timeout_ms,
+      warning: snapshot.warnings[0] || snapshot.limits.warnings[0] || '',
+    },
+  ];
 }
 
-function activeSession(
-  account: FreeBuffAccount,
-  nowUnix: number
-): FreeBuffUpstreamSession | undefined {
-  return account.upstream_sessions
-    .filter((session) => {
-      if (session.status !== 'active' || session.ended_at > 0) return false;
-      return !session.expires_at || !nowUnix || session.expires_at > nowUnix;
-    })
-    .sort((a, b) => b.updated_at - a.updated_at)[0];
-}
-
-function premiumQuota(account: FreeBuffAccount): FreeBuffQuotaSnapshot | undefined {
-  return account.quota_snapshots
-    .filter((quota) => quota.quota_group === 'premium_shared')
-    .sort((a, b) => b.updated_at - a.updated_at)[0];
-}
-
-function quotaRemaining(quota: FreeBuffQuotaSnapshot | undefined): number {
-  if (!quota || quota.limit_count <= 0) return 0;
-  return Math.max(0, quota.limit_count - quota.recent_count);
-}
-
-function modelTone(model: FreeBuffModelInfo): 'ok' | 'warn' | 'muted' {
-  if (!model.enabled) return 'muted';
-  return model.quota_group === 'premium_shared' ? 'warn' : 'ok';
-}
-
-function accountTone(account: FreeBuffAccount): 'ok' | 'warn' | 'muted' {
-  if (!account.is_active) return 'muted';
-  if (account.runtime?.on_cooldown) return 'warn';
-  return 'ok';
+function latestTrend(points: MetricsSeriesPoint[]): MetricsSeriesPoint[] {
+  return points.slice(-12);
 }
 
 export function FreeBuffPage() {
   const { t } = useTranslation();
-  const models = useFreeBuffStore((s) => s.models);
   const accounts = useFreeBuffStore((s) => s.accounts);
+  const schedulerRaw = useFreeBuffStore((s) => s.scheduler);
   const loading = useFreeBuffStore((s) => s.loading);
-  const refreshing = useFreeBuffStore((s) => s.refreshing);
-  const fetch = useFreeBuffStore((s) => s.fetch);
-  const refreshAccount = useFreeBuffStore((s) => s.refreshAccount);
-  const refreshAccounts = useFreeBuffStore((s) => s.refreshAccounts);
+  const fetchFreeBuff = useFreeBuffStore((s) => s.fetch);
+  const sessions = useSessionsStore((s) => s.list);
+  const fetchSessions = useSessionsStore((s) => s.fetch);
+  const metrics = useMetricsStore((s) => s.list);
+  const metricsSeries = useMetricsStore((s) => s.series);
+  const fetchMetrics = useMetricsStore((s) => s.fetch);
+  const usageSummary = useUsageStore((s) => s.summary);
+  const usageEvents = useUsageStore((s) => s.events);
+  const fetchUsage = useUsageStore((s) => s.fetch);
+  const logs = useLogsStore((s) => s.list ?? []);
+  const fetchLogs = useLogsStore((s) => s.fetch);
   const [nowUnix, setNowUnix] = useState(0);
 
+  const scheduler = schedulerSnapshot(schedulerRaw);
+  const unavailableReason = schedulerUnavailableReason(schedulerRaw);
+
   useEffect(() => {
-    const safeFetch = () => {
-      fetch().catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : t('common.error.generic');
-        useNotificationsStore.getState().notify({ kind: 'error', message });
+    const load = () => {
+      Promise.allSettled([
+        fetchFreeBuff(),
+        fetchSessions(),
+        fetchMetrics('1h'),
+        fetchUsage({ range: 'today', limit: 80 }),
+        fetchLogs({ limit: 80 }),
+      ]).then((results) => {
+        const failed = results.find(
+          (item): item is PromiseRejectedResult => item.status === 'rejected'
+        );
+        if (failed) {
+          const message =
+            failed.reason instanceof Error ? failed.reason.message : t('common.error.generic');
+          useNotificationsStore.getState().notify({ kind: 'error', message });
+        }
       });
     };
-    safeFetch();
-    const id = window.setInterval(safeFetch, POLL_SLOW_MS);
+    load();
+    const id = window.setInterval(load, POLL_SLOW_MS);
     return () => window.clearInterval(id);
-  }, [fetch, t]);
+  }, [fetchFreeBuff, fetchLogs, fetchMetrics, fetchSessions, fetchUsage, t]);
 
   useEffect(() => {
     const tick = () => setNowUnix(Math.floor(Date.now() / 1000));
@@ -83,139 +107,161 @@ export function FreeBuffPage() {
     return () => window.clearInterval(id);
   }, []);
 
-  const stats = useMemo(() => {
-    const activeAccounts = accounts.filter((account) => account.is_active).length;
-    const sessions = accounts
-      .map((account) => activeSession(account, nowUnix))
-      .filter(Boolean).length;
-    const premiumAccounts = accounts
-      .map(premiumQuota)
-      .filter((quota): quota is FreeBuffQuotaSnapshot => Boolean(quota));
-    const premiumRemaining = premiumAccounts.reduce((sum, quota) => sum + quotaRemaining(quota), 0);
-    const expiringSoon = accounts
-      .map((account) => activeSession(account, nowUnix))
-      .filter((session): session is FreeBuffUpstreamSession => Boolean(session))
-      .filter((session) => session.expires_at > 0 && session.expires_at - nowUnix < 900).length;
-    return {
-      totalAccounts: accounts.length,
-      activeAccounts,
-      sessions,
-      premiumRemaining,
-      expiringSoon,
-    };
-  }, [accounts, nowUnix]);
+  const totals = useMemo(() => schedulerTotals(scheduler), [scheduler]);
+  const activeUpstreamSessions = useMemo(
+    () => accounts.map((account) => activeUpstreamSession(account, nowUnix)).filter(Boolean).length,
+    [accounts, nowUnix]
+  );
+  const premiumRemaining = useMemo(
+    () => accounts.reduce((sum, account) => sum + quotaRemaining(premiumQuota(account)), 0),
+    [accounts]
+  );
+  const totalRPM = metrics.reduce((sum, row) => sum + row.rpm, 0);
+  const totalTPM = metrics.reduce((sum, row) => sum + row.tpm, 0);
+  const successRate =
+    usageSummary && usageSummary.total_requests > 0
+      ? usageSummary.success_count / usageSummary.total_requests
+      : 0;
+  const trend = latestTrend(metricsSeries?.points ?? []);
+  const maxTrend = Math.max(1, ...trend.map((point) => Math.max(point.requests, point.tokens)));
 
-  const refreshOne = async (account: FreeBuffAccount) => {
-    const notify = useNotificationsStore.getState().notify;
-    try {
-      await refreshAccount(account.id);
-      notify({ kind: 'success', message: t('freebuff.notify.refreshed') });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : t('freebuff.notify.refreshError');
-      notify({ kind: 'error', message });
-    }
-  };
-
-  const refreshAll = async () => {
-    const notify = useNotificationsStore.getState().notify;
-    try {
-      const result = await refreshAccounts();
-      notify({
-        kind: result.failed > 0 ? 'warn' : 'success',
-        message: t('freebuff.notify.batchRefreshed', {
-          refreshed: fmtNumber(result.refreshed),
-          failed: fmtNumber(result.failed),
-        }),
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : t('freebuff.notify.refreshError');
-      notify({ kind: 'error', message });
-    }
-  };
-
-  const accountColumns: TableColumn<FreeBuffAccount>[] = [
+  const queueColumns: TableColumn<ReturnType<typeof modelQueueRows>[number]>[] = [
     {
-      key: 'name',
-      header: t('freebuff.accounts.col.account'),
+      key: 'model',
+      header: t('dashboard.queue.col.model'),
+      render: (row) => <span className="mono">{row.model}</span>,
+    },
+    {
+      key: 'waiting',
+      header: t('dashboard.queue.col.waiting'),
+      render: (row) => <Badge variant={row.waiting > 0 ? 'warn' : 'ok'}>{row.waiting}</Badge>,
+    },
+    {
+      key: 'active',
+      header: t('dashboard.queue.col.active'),
+      render: (row) => <span className="mono">{`${row.active}/${row.core}/${row.max}`}</span>,
+    },
+    {
+      key: 'timeout',
+      header: t('dashboard.queue.col.timeout'),
+      render: (row) => <span className="mono">{`${row.timeout}ms`}</span>,
+    },
+    {
+      key: 'warning',
+      header: t('dashboard.queue.col.warning'),
+      render: (row) => row.warning || <span className="dim">-</span>,
+    },
+  ];
+
+  const accountColumns: TableColumn<FreeBuffSchedulerAccount>[] = [
+    {
+      key: 'account',
+      header: t('dashboard.accounts.col.account'),
       render: (row) => (
         <span className={styles.identity}>
-          <strong>{row.name || fmtShortId(row.id)}</strong>
-          <span className="mono dim">{fmtShortId(row.id, 12)}</span>
+          <strong>{row.name || fmtShortId(row.account_id)}</strong>
+          <span className="mono dim">{fmtShortId(row.account_id, 12)}</span>
         </span>
       ),
     },
     {
-      key: 'status',
-      header: t('freebuff.accounts.col.status'),
+      key: 'pool',
+      header: t('dashboard.accounts.col.pool'),
       render: (row) => (
-        <Badge variant={accountTone(row)}>
-          {row.runtime?.on_cooldown
-            ? t('accounts.status.cooldown')
-            : row.is_active
-              ? t('accounts.status.active')
-              : t('accounts.status.inactive')}
+        <Badge variant={poolTone(row.pool)}>
+          {t(`scheduler.pool.${row.pool}`, { defaultValue: row.pool })}
         </Badge>
       ),
     },
     {
-      key: 'session',
-      header: t('freebuff.accounts.col.session'),
-      render: (row) => {
-        const session = activeSession(row, nowUnix);
-        return session ? (
-          <span className={styles.stack}>
-            <strong>{session.model}</strong>
-            <span className="mono dim">{fmtShortId(session.instance_id, 12)}</span>
-          </span>
-        ) : (
-          <span className="dim">-</span>
-        );
-      },
-    },
-    {
-      key: 'expires',
-      header: t('freebuff.accounts.col.expires'),
+      key: 'state',
+      header: t('dashboard.accounts.col.state'),
       render: (row) => (
-        <span className="dim">{fmtTime(activeSession(row, nowUnix)?.expires_at)}</span>
+        <Badge variant={stateTone(row.state)}>
+          {t(`scheduler.state.${row.state}`, { defaultValue: row.state })}
+        </Badge>
       ),
     },
     {
-      key: 'premium',
-      header: t('freebuff.accounts.col.premium'),
-      render: (row) => {
-        const quota = premiumQuota(row);
-        return quota ? (
-          <span className={styles.stack}>
-            <strong>{`${quota.recent_count} / ${quota.limit_count}`}</strong>
-            <span className="dim">{fmtTime(quota.reset_at)}</span>
-          </span>
-        ) : (
-          <span className="dim">-</span>
-        );
-      },
+      key: 'reason',
+      header: t('dashboard.accounts.col.reason'),
+      render: (row) => (
+        <span className={styles.metricStack}>
+          <strong>{row.last_decision_reason || '-'}</strong>
+          <span className="dim">{row.score_reasons.slice(0, 2).join(' · ') || '-'}</span>
+        </span>
+      ),
+    },
+  ];
+
+  const eventColumns: TableColumn<UsageEvent>[] = [
+    {
+      key: 'time',
+      header: t('dashboard.events.col.time'),
+      render: (row) => <span className="dim">{fmtTime(row.created_at)}</span>,
     },
     {
-      key: 'runtime',
-      header: t('freebuff.accounts.col.runtime'),
+      key: 'account',
+      header: t('dashboard.events.col.account'),
       render: (row) => (
-        <span className="mono">{`${row.runtime?.session_count ?? 0} / ${
-          row.runtime?.consecutive_failures ?? 0
-        }`}</span>
+        <span className={styles.identity}>
+          <strong>{row.account_name || fmtShortId(row.account_id)}</strong>
+          <span className="mono dim">{fmtShortId(row.session_id, 12) || '-'}</span>
+        </span>
       ),
     },
     {
-      key: 'last_sync',
-      header: t('freebuff.accounts.col.lastSync'),
-      render: (row) => <span className="dim">{fmtTime(row.upstream_state?.last_sync_at)}</span>,
+      key: 'model',
+      header: t('dashboard.events.col.model'),
+      render: (row) => <span className="mono">{row.model || '-'}</span>,
     },
     {
-      key: 'actions',
-      header: t('common.actions'),
+      key: 'latency',
+      header: t('dashboard.events.col.latency'),
       render: (row) => (
-        <Button size="sm" loading={refreshing} onClick={() => void refreshOne(row)}>
-          {t('common.refresh')}
-        </Button>
+        <span className="mono">{fmtLatencyCompact(row.first_response_ms || row.latency_ms)}</span>
       ),
+    },
+    {
+      key: 'status',
+      header: t('dashboard.events.col.status'),
+      render: (row) => (
+        <Badge
+          variant={
+            row.status >= 500 || row.status === 0 ? 'bad' : row.status >= 400 ? 'warn' : 'ok'
+          }
+        >
+          {row.status}
+        </Badge>
+      ),
+    },
+  ];
+
+  const shortRemainingSessions = (scheduler?.sessions ?? [])
+    .filter((session) => session.remaining_life_ms > 0)
+    .sort((a, b) => a.remaining_life_ms - b.remaining_life_ms)
+    .slice(0, 5);
+
+  const sessionColumns: TableColumn<FreeBuffSchedulerSession>[] = [
+    {
+      key: 'id',
+      header: t('dashboard.sessions.col.id'),
+      render: (row) => <span className="mono">{fmtShortId(row.id, 12)}</span>,
+    },
+    {
+      key: 'account',
+      header: t('dashboard.sessions.col.account'),
+      render: (row) => <span className="mono">{fmtShortId(row.account_id, 12)}</span>,
+    },
+    {
+      key: 'model',
+      header: t('dashboard.sessions.col.model'),
+      render: (row) => <span className="mono">{row.model || '-'}</span>,
+    },
+    {
+      key: 'remaining',
+      header: t('dashboard.sessions.col.remaining'),
+      render: (row) => <span className="mono">{Math.ceil(row.remaining_life_ms / 60000)}m</span>,
     },
   ];
 
@@ -223,101 +269,178 @@ export function FreeBuffPage() {
     <div className={styles.page}>
       <section className={styles.header}>
         <div>
-          <h1>{t('freebuff.title')}</h1>
-          <p>{t('freebuff.subtitle')}</p>
+          <h1>{t('dashboard.title')}</h1>
+          <p>{t('dashboard.subtitle')}</p>
         </div>
         <div className={styles.headerActions}>
-          <Button
-            size="sm"
-            onClick={() => {
-              fetch().catch((err: unknown) => {
-                const message = err instanceof Error ? err.message : t('common.error.generic');
-                useNotificationsStore.getState().notify({ kind: 'error', message });
-              });
-            }}
-            loading={loading}
-          >
+          <Button size="sm" onClick={() => void fetchFreeBuff()} loading={loading}>
             {t('common.refresh')}
-          </Button>
-          <Button
-            size="sm"
-            variant="primary"
-            loading={refreshing}
-            onClick={() => void refreshAll()}
-          >
-            {t('freebuff.actions.refreshAll')}
           </Button>
         </div>
       </section>
 
-      <section className={styles.stats}>
-        <div className={styles.stat}>
-          <span>{t('freebuff.kpi.accounts')}</span>
-          <strong>{fmtNumber(stats.totalAccounts)}</strong>
-          <em>{t('freebuff.kpi.activeAccounts', { count: fmtNumber(stats.activeAccounts) })}</em>
-        </div>
-        <div className={styles.stat}>
-          <span>{t('freebuff.kpi.sessions')}</span>
-          <strong>{fmtNumber(stats.sessions)}</strong>
-          <em>{t('freebuff.kpi.expiringSoon', { count: fmtNumber(stats.expiringSoon) })}</em>
-        </div>
-        <div className={styles.stat}>
-          <span>{t('freebuff.kpi.premiumRemaining')}</span>
-          <strong>{fmtNumber(stats.premiumRemaining)}</strong>
-          <em>{t('freebuff.kpi.premiumShared')}</em>
-        </div>
-        <div className={styles.stat}>
-          <span>{t('freebuff.kpi.models')}</span>
-          <strong>{fmtNumber(models.length)}</strong>
+      {!scheduler && (
+        <section className={styles.notice}>
+          <Badge variant="warn">{t('dashboard.schedulerUnavailable')}</Badge>
+          <span>{unavailableReason || t('dashboard.schedulerUnavailableHint')}</span>
+        </section>
+      )}
+
+      <section className={styles.kpiGrid}>
+        <div className={styles.kpi}>
+          <span>{t('dashboard.kpi.accounts')}</span>
+          <strong>{fmtNumber(accounts.length)}</strong>
           <em>
-            {t('freebuff.kpi.enabledModels', {
-              count: fmtNumber(models.filter((m) => m.enabled).length),
+            {t('dashboard.kpi.activeAccounts', {
+              count: fmtNumber(accounts.filter((a) => a.is_active).length),
+            })}
+          </em>
+        </div>
+        <div className={styles.kpi}>
+          <span>{t('dashboard.kpi.premium')}</span>
+          <strong>{fmtNumber(premiumRemaining)}</strong>
+          <em>
+            {t('dashboard.kpi.premiumStates', {
+              hot: totals.premiumHot,
+              ready: totals.premiumReady,
+              fresh: totals.premiumFresh,
+            })}
+          </em>
+        </div>
+        <div className={styles.kpi}>
+          <span>{t('dashboard.kpi.sessions')}</span>
+          <strong>{fmtNumber(sessions.length || activeUpstreamSessions)}</strong>
+          <em>
+            {t('dashboard.kpi.upstreamSessions', { count: fmtNumber(activeUpstreamSessions) })}
+          </em>
+        </div>
+        <div className={styles.kpi}>
+          <span>{t('dashboard.kpi.traffic')}</span>
+          <strong>{fmtCompact(totalRPM)}</strong>
+          <em>
+            {t('dashboard.kpi.tokens', {
+              tokens: fmtCompact(totalTPM),
+              success: fmtPercent(successRate),
             })}
           </em>
         </div>
       </section>
 
-      <section className={styles.modelGrid}>
-        {models.map((model) => {
-          const activeCount = accounts
-            .map((account) => activeSession(account, nowUnix))
-            .filter((session) => session?.model === model.id).length;
-          return (
-            <article key={model.id} className={styles.modelTile}>
-              <header>
-                <strong>{model.id}</strong>
-                <Badge variant={modelTone(model)}>
-                  {model.quota_group === 'unlimited'
-                    ? t('freebuff.quotaGroup.unlimited')
-                    : model.quota_group === 'premium_shared'
-                      ? t('freebuff.quotaGroup.premium_shared')
-                      : model.quota_group}
-                </Badge>
-              </header>
-              <div className={styles.modelMeta}>
+      <section className={styles.gridThree}>
+        <Card title={t('dashboard.pool.title')}>
+          <div className={styles.stateGrid}>
+            <span className={styles.stateItem}>
+              {t('dashboard.pool.premiumHot')}
+              <strong>{totals.premiumHot}</strong>
+            </span>
+            <span className={styles.stateItem}>
+              {t('dashboard.pool.premiumReady')}
+              <strong>{totals.premiumReady}</strong>
+            </span>
+            <span className={styles.stateItem}>
+              {t('dashboard.pool.premiumDepleted')}
+              <strong>{totals.premiumDepleted}</strong>
+            </span>
+            <span className={styles.stateItem}>
+              {t('dashboard.pool.lowTier')}
+              <strong>{totals.lowTier}</strong>
+            </span>
+            <span className={styles.stateItem}>
+              {t('dashboard.pool.borrowed')}
+              <strong>{totals.borrowedUnlimited}</strong>
+            </span>
+            <span className={styles.stateItem}>
+              {t('dashboard.pool.blocked')}
+              <strong>{totals.blocked}</strong>
+            </span>
+          </div>
+        </Card>
+
+        <Card title={t('dashboard.admission.title')}>
+          <div className={styles.stateGrid}>
+            <span className={styles.stateItem}>
+              {t('dashboard.admission.core')}
+              <strong>{scheduler ? `${scheduler.limits.core_premium_accounts}` : '-'}</strong>
+            </span>
+            <span className={styles.stateItem}>
+              {t('dashboard.admission.max')}
+              <strong>{scheduler ? `${scheduler.limits.max_premium_accounts}` : '-'}</strong>
+            </span>
+            <span className={styles.stateItem}>
+              {t('dashboard.admission.reserve')}
+              <strong>{scheduler ? `${scheduler.limits.unlimited_reserve_accounts}` : '-'}</strong>
+            </span>
+            <span className={styles.stateItem}>
+              {t('dashboard.admission.queue')}
+              <strong>{scheduler ? scheduler.queue.premium_depth : '-'}</strong>
+            </span>
+          </div>
+        </Card>
+
+        <Card title={t('dashboard.trend.title')}>
+          <div className={styles.trendBars}>
+            {trend.length === 0 && <div className="empty">{t('dashboard.trend.empty')}</div>}
+            {trend.map((point) => (
+              <div key={point.timestamp} className={styles.trendBar}>
                 <span>
-                  {t('freebuff.models.agent')}
-                  <strong className="mono">{model.agent_id || '-'}</strong>
+                  {new Date(point.timestamp * 1000).toLocaleTimeString('zh-CN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    hour12: false,
+                  })}
                 </span>
-                <span>
-                  {t('freebuff.models.sessions')}
-                  <strong>{fmtNumber(activeCount)}</strong>
+                <span className={styles.barTrack}>
+                  <span
+                    style={{
+                      width: `${Math.min(100, (Math.max(point.requests, point.tokens) / maxTrend) * 100)}%`,
+                    }}
+                  />
                 </span>
+                <span className="mono">{`${point.requests}/${fmtCompact(point.tokens)}`}</span>
               </div>
-              {model.aliases.length > 0 && (
-                <p className={styles.aliases}>{model.aliases.join(' · ')}</p>
-              )}
-            </article>
-          );
-        })}
+            ))}
+          </div>
+        </Card>
       </section>
 
-      <Card title={t('freebuff.accounts.title')}>
+      <section className={styles.gridTwo}>
+        <Card title={t('dashboard.queue.title')}>
+          <Table
+            columns={queueColumns}
+            rows={modelQueueRows(scheduler)}
+            getRowKey={(row) => row.model}
+            empty={<div className="empty">{t('dashboard.queue.empty')}</div>}
+          />
+        </Card>
+        <Card title={t('dashboard.sessions.title')}>
+          <Table
+            columns={sessionColumns}
+            rows={shortRemainingSessions}
+            getRowKey={(row) => row.id}
+            empty={<div className="empty">{t('dashboard.sessions.empty')}</div>}
+          />
+        </Card>
+      </section>
+
+      <Card title={t('dashboard.accounts.title')}>
         <Table
           columns={accountColumns}
-          rows={accounts}
+          rows={(scheduler?.accounts ?? []).slice(0, 8)}
+          getRowKey={(row) => row.account_id}
+          empty={<div className="empty">{t('dashboard.accounts.empty')}</div>}
+        />
+      </Card>
+
+      <Card title={t('dashboard.events.title')}>
+        <Table
+          columns={eventColumns}
+          rows={usageEvents.slice(0, 12)}
           getRowKey={(row) => row.id}
-          empty={<div className="empty">{t('common.empty')}</div>}
+          empty={
+            <div className="empty">
+              {logs.length > 0 ? t('dashboard.events.usageEmpty') : t('dashboard.events.empty')}
+            </div>
+          }
         />
       </Card>
     </div>

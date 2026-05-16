@@ -1,19 +1,41 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button } from '@/components/ui/Button';
+import { confirm } from '@/components/common/confirmation';
 import { Badge } from '@/components/ui/Badge';
+import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { Table, type TableColumn } from '@/components/ui/Table';
-import { confirm } from '@/components/common/ConfirmationModal';
 import { AccountFormDialog } from '@/features/accounts';
-import { useAccountsStore, useChannelsStore, useNotificationsStore } from '@/stores';
+import {
+  accountHealthTone,
+  accountScoreLabel,
+  activeUpstreamSession,
+  FREEBUFF_CHANNEL_ID,
+  fmtCompact,
+  fmtNumber,
+  metricMap,
+  poolTone,
+  premiumQuota,
+  quotaRemaining,
+  schedulerAccountMap,
+  schedulerSnapshot,
+  stateTone,
+  usageAccountMap,
+} from '@/features/freebuffOperations';
+import {
+  useAccountsStore,
+  useChannelsStore,
+  useFreeBuffStore,
+  useMetricsStore,
+  useNotificationsStore,
+  useUsageStore,
+} from '@/stores';
 import { POLL_SLOW_MS } from '@/utils/constants';
-import { fmtShortId, fmtTime, periodEndUnix } from '@/utils/format';
-import type { Account, BatchAccountPatch, ConfiguredQuotaPeriod } from '@/types';
-import styles from './AccountsPage.module.scss';
+import { fmtShortId, fmtTime } from '@/utils/format';
+import type { Account, BatchAccountPatch, ConfiguredQuotaPeriod, FreeBuffAccount } from '@/types';
+import styles from './OperationsConsole.module.scss';
 
-type ViewMode = 'table' | 'cards';
 type BatchAction =
   | 'enable'
   | 'disable'
@@ -25,59 +47,50 @@ type BatchAction =
   | 'sessionConcurrency'
   | 'clearSessionConcurrency';
 
-function fmtNumber(value: number | null | undefined): string {
-  return Math.max(0, Number(value ?? 0)).toLocaleString('zh-CN');
+function asFreeBuffAccount(account: Account, freebuff?: FreeBuffAccount): FreeBuffAccount {
+  return (
+    freebuff ?? {
+      ...account,
+      quota_snapshots: [],
+      upstream_sessions: [],
+    }
+  );
 }
 
-function fmtCompact(value: number | null | undefined): string {
-  const n = Math.max(0, Number(value ?? 0));
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(n);
-}
-
-function quotaPercent(row: Account): number {
-  if (!row.quota_total || row.quota_total <= 0) return 0;
-  return Math.min(100, Math.max(0, (row.quota_used / row.quota_total) * 100));
-}
-
-function accountTone(row: Account): 'ok' | 'warn' | 'muted' {
-  if (!row.is_active) return 'muted';
-  if (row.runtime?.on_cooldown) return 'warn';
-  return 'ok';
-}
-
-function accountSearchText(row: Account): string {
+function searchText(account: FreeBuffAccount, schedulerState = ''): string {
   return [
-    row.id,
-    row.name,
-    row.channel_id,
-    row.priority,
-    row.rpm_limit,
-    row.session_config?.max_concurrent_per_session ?? '',
-    row.quota_period,
-    row.is_active ? 'active' : 'inactive',
+    account.id,
+    account.name,
+    account.is_active ? 'active' : 'inactive',
+    account.runtime?.on_cooldown ? 'cooldown' : '',
+    schedulerState,
   ]
     .join(' ')
     .toLowerCase();
 }
 
-function accountSessionConcurrency(row: Account): number | null {
-  const value = row.session_config?.max_concurrent_per_session;
-  return typeof value === 'number' && value > 0 ? value : null;
-}
-
 export function AccountsPage() {
   const { t } = useTranslation();
+  const freebuffAccounts = useFreeBuffStore((s) => s.accounts);
+  const schedulerRaw = useFreeBuffStore((s) => s.scheduler);
+  const loading = useFreeBuffStore((s) => s.loading);
+  const refreshing = useFreeBuffStore((s) => s.refreshing);
+  const fetchFreeBuff = useFreeBuffStore((s) => s.fetch);
+  const refreshAccount = useFreeBuffStore((s) => s.refreshAccount);
+  const refreshAccounts = useFreeBuffStore((s) => s.refreshAccounts);
   const accounts = useAccountsStore((s) => s.list);
-  const loading = useAccountsStore((s) => s.loading);
   const fetchAccounts = useAccountsStore((s) => s.fetch);
   const channels = useChannelsStore((s) => s.list);
   const fetchChannels = useChannelsStore((s) => s.fetch);
+  const metrics = useMetricsStore((s) => s.list);
+  const fetchMetrics = useMetricsStore((s) => s.fetch);
+  const usageAccounts = useUsageStore((s) => s.accounts);
+  const fetchUsage = useUsageStore((s) => s.fetch);
 
-  const [channelFilter, setChannelFilter] = useState<string>('');
-  const [searchText, setSearchText] = useState('');
-  const [viewMode, setViewMode] = useState<ViewMode>('table');
+  const [nowUnix, setNowUnix] = useState(0);
+  const [search, setSearch] = useState('');
+  const [poolFilter, setPoolFilter] = useState('');
+  const [stateFilter, setStateFilter] = useState('');
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Account | undefined>(undefined);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -89,91 +102,106 @@ export function AccountsPage() {
   const [batchSessionConcurrency, setBatchSessionConcurrency] = useState('2');
   const [batchSaving, setBatchSaving] = useState(false);
 
-  useEffect(() => {
-    fetchChannels().catch(() => {
-      // Channels page surfaces this error; ignore here.
-    });
-  }, [fetchChannels]);
+  const scheduler = schedulerSnapshot(schedulerRaw);
+  const schedulerByAccount = useMemo(() => schedulerAccountMap(scheduler), [scheduler]);
+  const metricsByAccount = useMemo(() => metricMap(metrics), [metrics]);
+  const usageByAccount = useMemo(() => usageAccountMap(usageAccounts), [usageAccounts]);
 
-  useEffect(() => {
-    const safeFetch = () => {
-      fetchAccounts(channelFilter || undefined).catch((err: unknown) => {
-        const message = err instanceof Error ? err.message : t('accounts.notify.fetchError');
+  const reload = useCallback(() => {
+    return Promise.allSettled([
+      fetchChannels(),
+      fetchAccounts(FREEBUFF_CHANNEL_ID),
+      fetchFreeBuff(),
+      fetchMetrics('1h'),
+      fetchUsage({ range: 'today', limit: 120 }),
+    ]).then((results) => {
+      const failed = results.find(
+        (item): item is PromiseRejectedResult => item.status === 'rejected'
+      );
+      if (failed) {
+        const message =
+          failed.reason instanceof Error ? failed.reason.message : t('common.error.generic');
         useNotificationsStore.getState().notify({ kind: 'error', message });
-      });
-    };
-    safeFetch();
-    const id = window.setInterval(safeFetch, POLL_SLOW_MS);
-    return () => {
-      window.clearInterval(id);
-    };
-  }, [fetchAccounts, channelFilter, t]);
+      }
+    });
+  }, [fetchAccounts, fetchChannels, fetchFreeBuff, fetchMetrics, fetchUsage, t]);
 
-  const channelOptions = [
-    { value: '', label: t('common.all') },
-    ...channels.map((c) => ({ value: c.id, label: c.id })),
-  ];
-  const batchActionOptions = [
-    { value: 'enable', label: t('accounts.batch.action.enable') },
-    { value: 'disable', label: t('accounts.batch.action.disable') },
-    { value: 'priority', label: t('accounts.batch.action.priority') },
-    { value: 'rpm', label: t('accounts.batch.action.rpm') },
-    { value: 'quota', label: t('accounts.batch.action.quota') },
-    { value: 'clearQuota', label: t('accounts.batch.action.clearQuota') },
-    { value: 'resetQuota', label: t('accounts.batch.action.resetQuota') },
-    { value: 'sessionConcurrency', label: t('accounts.batch.action.sessionConcurrency') },
-    {
-      value: 'clearSessionConcurrency',
-      label: t('accounts.batch.action.clearSessionConcurrency'),
-    },
-  ];
-  const batchQuotaPeriodOptions = [
-    { value: 'day', label: t('accounts.form.period.day') },
-    { value: 'week', label: t('accounts.form.period.week') },
-    { value: 'month', label: t('accounts.form.period.month') },
-  ];
+  useEffect(() => {
+    void reload();
+    const id = window.setInterval(() => void reload(), POLL_SLOW_MS);
+    return () => window.clearInterval(id);
+  }, [reload]);
 
-  const filteredAccounts = useMemo(() => {
-    const needle = searchText.trim().toLowerCase();
-    if (!needle) return accounts;
-    return accounts.filter((row) => accountSearchText(row).includes(needle));
-  }, [accounts, searchText]);
+  useEffect(() => {
+    const tick = () => setNowUnix(Math.floor(Date.now() / 1000));
+    tick();
+    const id = window.setInterval(tick, 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const freebuffByID = useMemo(
+    () => new Map(freebuffAccounts.map((account) => [account.id, account])),
+    [freebuffAccounts]
+  );
+  const rows = useMemo(() => {
+    const base = accounts.length > 0 ? accounts : freebuffAccounts;
+    return base
+      .filter((account) => account.channel_id === FREEBUFF_CHANNEL_ID)
+      .map((account) => asFreeBuffAccount(account, freebuffByID.get(account.id)));
+  }, [accounts, freebuffAccounts, freebuffByID]);
+
+  const filteredRows = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return rows.filter((account) => {
+      const schedulerAccount = schedulerByAccount.get(account.id);
+      const pool = schedulerAccount?.pool || 'unknown';
+      const state = schedulerAccount?.state || 'unknown';
+      if (poolFilter && pool !== poolFilter) return false;
+      if (stateFilter && state !== stateFilter) return false;
+      if (!needle) return true;
+      return searchText(
+        account,
+        `${pool} ${state} ${schedulerAccount?.score_reasons.join(' ')}`
+      ).includes(needle);
+    });
+  }, [poolFilter, rows, schedulerByAccount, search, stateFilter]);
 
   const stats = useMemo(() => {
-    return filteredAccounts.reduce(
-      (acc, row) => {
+    return filteredRows.reduce(
+      (acc, account) => {
+        const schedulerAccount = schedulerByAccount.get(account.id);
         acc.total += 1;
-        if (row.is_active) acc.active += 1;
-        if (row.runtime?.on_cooldown) acc.cooldown += 1;
-        acc.sessions += row.runtime?.session_count ?? 0;
-        if (row.quota_total > 0) {
-          acc.quotaUsed += row.quota_used;
-          acc.quotaTotal += row.quota_total;
-        }
+        if (account.is_active) acc.active += 1;
+        if (account.runtime?.on_cooldown || schedulerAccount?.blocked_reason) acc.cooldown += 1;
+        if (schedulerAccount?.pool === 'premium_capable') acc.premium += 1;
+        if (schedulerAccount?.pool === 'low_tier') acc.lowTier += 1;
+        acc.sessions += schedulerAccount?.session_count ?? account.runtime?.session_count ?? 0;
+        acc.premiumRemaining += quotaRemaining(premiumQuota(account));
         return acc;
       },
-      {
-        total: 0,
-        active: 0,
-        cooldown: 0,
-        sessions: 0,
-        quotaUsed: 0,
-        quotaTotal: 0,
-      }
+      { total: 0, active: 0, cooldown: 0, premium: 0, lowTier: 0, sessions: 0, premiumRemaining: 0 }
     );
-  }, [filteredAccounts]);
+  }, [filteredRows, schedulerByAccount]);
 
-  const visibleIdSet = useMemo(
-    () => new Set(filteredAccounts.map((row) => row.id)),
-    [filteredAccounts]
-  );
+  const visibleIdSet = useMemo(() => new Set(filteredRows.map((row) => row.id)), [filteredRows]);
   const visibleSelectedIds = useMemo(
     () => selectedIds.filter((id) => visibleIdSet.has(id)),
     [selectedIds, visibleIdSet]
   );
   const selectedIdSet = useMemo(() => new Set(visibleSelectedIds), [visibleSelectedIds]);
   const allVisibleSelected =
-    filteredAccounts.length > 0 && filteredAccounts.every((row) => selectedIdSet.has(row.id));
+    filteredRows.length > 0 && filteredRows.every((row) => selectedIdSet.has(row.id));
+
+  const setAccountSelected = (id: string, selected: boolean) => {
+    setSelectedIds((prev) => {
+      if (selected) return prev.includes(id) ? prev : [...prev, id];
+      return prev.filter((item) => item !== id);
+    });
+  };
+
+  const setVisibleSelected = (selected: boolean) => {
+    setSelectedIds(selected ? filteredRows.map((row) => row.id) : []);
+  };
 
   const openCreate = () => {
     setEditing(undefined);
@@ -183,19 +211,6 @@ export function AccountsPage() {
   const openEdit = (row: Account) => {
     setEditing(row);
     setDialogOpen(true);
-  };
-
-  const setAccountSelected = (id: string, selected: boolean) => {
-    setSelectedIds((prev) => {
-      if (selected) {
-        return prev.includes(id) ? prev : [...prev, id];
-      }
-      return prev.filter((item) => item !== id);
-    });
-  };
-
-  const setVisibleSelected = (selected: boolean) => {
-    setSelectedIds(selected ? filteredAccounts.map((row) => row.id) : []);
   };
 
   const buildBatchPatch = (): BatchAccountPatch | null => {
@@ -256,15 +271,14 @@ export function AccountsPage() {
         account_ids: visibleSelectedIds,
         patch,
       });
-      await fetchAccounts(channelFilter || undefined);
+      await reload();
       setSelectedIds([]);
       notify({
         kind: 'success',
         message: t('accounts.batch.notify.updated', { count: fmtNumber(result.affected) }),
       });
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : t('accounts.batch.notify.updateError');
+      const message = err instanceof Error ? err.message : t('accounts.batch.notify.updateError');
       notify({ kind: 'error', message });
     } finally {
       setBatchSaving(false);
@@ -283,6 +297,7 @@ export function AccountsPage() {
     const notify = useNotificationsStore.getState().notify;
     try {
       await useAccountsStore.getState().remove(row.id);
+      await reload();
       notify({ kind: 'success', message: t('accounts.notify.deleted') });
     } catch (err) {
       const message = err instanceof Error ? err.message : t('accounts.notify.deleteError');
@@ -290,7 +305,70 @@ export function AccountsPage() {
     }
   };
 
-  const columns: TableColumn<Account>[] = [
+  const refreshOne = async (account: FreeBuffAccount) => {
+    const notify = useNotificationsStore.getState().notify;
+    try {
+      await refreshAccount(account.id);
+      notify({ kind: 'success', message: t('freebuff.notify.refreshed') });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : t('freebuff.notify.refreshError');
+      notify({ kind: 'error', message });
+    }
+  };
+
+  const refreshAll = async () => {
+    const notify = useNotificationsStore.getState().notify;
+    try {
+      const result = await refreshAccounts();
+      notify({
+        kind: result.failed > 0 ? 'warn' : 'success',
+        message: t('freebuff.notify.batchRefreshed', {
+          refreshed: fmtNumber(result.refreshed),
+          failed: fmtNumber(result.failed),
+        }),
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : t('freebuff.notify.refreshError');
+      notify({ kind: 'error', message });
+    }
+  };
+
+  const batchActionOptions = [
+    { value: 'enable', label: t('accounts.batch.action.enable') },
+    { value: 'disable', label: t('accounts.batch.action.disable') },
+    { value: 'priority', label: t('accounts.batch.action.priority') },
+    { value: 'rpm', label: t('accounts.batch.action.rpm') },
+    { value: 'quota', label: t('accounts.batch.action.quota') },
+    { value: 'clearQuota', label: t('accounts.batch.action.clearQuota') },
+    { value: 'resetQuota', label: t('accounts.batch.action.resetQuota') },
+    { value: 'sessionConcurrency', label: t('accounts.batch.action.sessionConcurrency') },
+    { value: 'clearSessionConcurrency', label: t('accounts.batch.action.clearSessionConcurrency') },
+  ];
+  const batchQuotaPeriodOptions = [
+    { value: 'day', label: t('accounts.form.period.day') },
+    { value: 'week', label: t('accounts.form.period.week') },
+    { value: 'month', label: t('accounts.form.period.month') },
+  ];
+  const poolOptions = [
+    { value: '', label: t('common.all') },
+    ...Array.from(new Set((scheduler?.accounts ?? []).map((account) => account.pool))).map(
+      (pool) => ({
+        value: pool,
+        label: t(`scheduler.pool.${pool}`, { defaultValue: pool }),
+      })
+    ),
+  ];
+  const stateOptions = [
+    { value: '', label: t('common.all') },
+    ...Array.from(new Set((scheduler?.accounts ?? []).map((account) => account.state))).map(
+      (state) => ({
+        value: state,
+        label: t(`scheduler.state.${state}`, { defaultValue: state }),
+      })
+    ),
+  ];
+
+  const columns: TableColumn<FreeBuffAccount>[] = [
     {
       key: 'select',
       header: (
@@ -314,105 +392,149 @@ export function AccountsPage() {
       ),
     },
     {
-      key: 'name',
-      header: t('accounts.col.name'),
+      key: 'account',
+      header: t('accountPools.col.account'),
       render: (row) => (
-        <div className={styles.accountIdentity}>
+        <span className={styles.identity}>
           <strong>{row.name || fmtShortId(row.id)}</strong>
-          <span className="dim mono">{fmtShortId(row.id, 12)}</span>
-        </div>
+          <span className="mono dim">{fmtShortId(row.id, 12)}</span>
+        </span>
       ),
     },
     {
-      key: 'channel_id',
-      header: t('accounts.col.channel'),
-      render: (row) => <span className="mono">{row.channel_id}</span>,
-    },
-    {
-      key: 'priority',
-      header: t('accounts.col.priority'),
-      render: (row) => row.priority,
-    },
-    {
-      key: 'rpm',
-      header: t('accounts.col.rpm'),
-      render: (row) => <span className="mono">{row.rpm_limit || '-'}</span>,
-    },
-    {
-      key: 'session_concurrency',
-      header: t('accounts.col.sessionConcurrency'),
+      key: 'status',
+      header: t('accountPools.col.status'),
       render: (row) => {
-        const custom = accountSessionConcurrency(row);
-        return custom ? (
-          <span className="mono">{custom}</span>
-        ) : (
-          <span className="dim">{t('accounts.sessionConcurrency.inherit')}</span>
+        const schedulerAccount = schedulerByAccount.get(row.id);
+        return (
+          <Badge variant={accountHealthTone(row, schedulerAccount)}>
+            {row.runtime?.on_cooldown
+              ? t('accounts.status.cooldown')
+              : row.is_active
+                ? t('accounts.status.active')
+                : t('accounts.status.inactive')}
+          </Badge>
         );
       },
     },
     {
-      key: 'quota',
-      header: t('accounts.col.quota'),
-      render: (row) =>
-        row.quota_total > 0 ? (
-          <span className={styles.quotaCell}>
-            <span className={styles.quotaTrack} aria-hidden="true">
-              <span style={{ width: `${quotaPercent(row)}%` }} />
-            </span>
-            <span className="mono">{`${row.quota_used} / ${row.quota_total}`}</span>
-            <span className={styles.quotaMeta}>
-              {`${t('accounts.quota.until')} ${fmtTime(
-                periodEndUnix(row.quota_period_start, row.quota_period)
-              )}`}
-            </span>
+      key: 'pool',
+      header: t('accountPools.col.pool'),
+      render: (row) => {
+        const schedulerAccount = schedulerByAccount.get(row.id);
+        return (
+          <span className={styles.inlineList}>
+            <Badge variant={poolTone(schedulerAccount?.pool)}>
+              {t(`scheduler.pool.${schedulerAccount?.pool || 'unknown'}`, {
+                defaultValue: schedulerAccount?.pool || t('common.unknown'),
+              })}
+            </Badge>
+            <Badge variant={stateTone(schedulerAccount?.state)}>
+              {t(`scheduler.state.${schedulerAccount?.state || 'unknown'}`, {
+                defaultValue: schedulerAccount?.state || t('common.unknown'),
+              })}
+            </Badge>
           </span>
-        ) : (
-          <span className="dim">{t('accounts.quota.empty')}</span>
-        ),
+        );
+      },
     },
     {
-      key: 'status',
-      header: t('accounts.col.status'),
-      render: (row) => (
-        <Badge variant={accountTone(row)}>
-          {row.runtime?.on_cooldown
-            ? t('accounts.status.cooldown')
-            : row.is_active
-              ? t('accounts.status.active')
-              : t('accounts.status.inactive')}
-        </Badge>
-      ),
+      key: 'score',
+      header: t('accountPools.col.score'),
+      render: (row) => {
+        const schedulerAccount = schedulerByAccount.get(row.id);
+        return (
+          <span className={styles.metricStack}>
+            <strong>{accountScoreLabel(schedulerAccount)}</strong>
+            <span className="dim">
+              {schedulerAccount?.score_reasons.join(' · ') || t('accountPools.scoreUnavailable')}
+            </span>
+          </span>
+        );
+      },
+    },
+    {
+      key: 'premium',
+      header: t('accountPools.col.premium'),
+      render: (row) => {
+        const quota = premiumQuota(row);
+        const schedulerAccount = schedulerByAccount.get(row.id);
+        return (
+          <span className={styles.metricStack}>
+            <strong>
+              {quota
+                ? `${quota.recent_count}/${quota.limit_count}`
+                : (schedulerAccount?.premium_remaining ?? '-')}
+            </strong>
+            <span className="dim">
+              {fmtTime(quota?.reset_at || schedulerAccount?.premium_reset_at_unix)}
+            </span>
+          </span>
+        );
+      },
     },
     {
       key: 'sessions',
-      header: t('accounts.col.sessions'),
-      render: (row) => row.runtime?.session_count ?? 0,
+      header: t('accountPools.col.sessions'),
+      render: (row) => {
+        const schedulerAccount = schedulerByAccount.get(row.id);
+        const active = activeUpstreamSession(row, nowUnix);
+        return (
+          <span className={styles.metricStack}>
+            <strong>{schedulerAccount?.session_count ?? row.runtime?.session_count ?? 0}</strong>
+            <span className="mono dim">{active?.model || '-'}</span>
+          </span>
+        );
+      },
     },
     {
-      key: 'cooldown',
-      header: t('accounts.col.cooldown'),
-      render: (row) =>
-        row.runtime?.on_cooldown ? (
-          <Badge variant="warn">{t('accounts.cooldown')}</Badge>
-        ) : (
-          <span className="dim">-</span>
-        ),
+      key: 'traffic',
+      header: t('accountPools.col.traffic'),
+      render: (row) => {
+        const metric = metricsByAccount.get(row.id);
+        const usage = usageByAccount.get(row.id);
+        return (
+          <span className={styles.metricStack}>
+            <strong>{`${fmtCompact(metric?.rpm ?? usage?.total_requests)}/${fmtCompact(metric?.tpm ?? usage?.total_tokens)}`}</strong>
+            <span className="dim">{t('accountPools.rpmTpm')}</span>
+          </span>
+        );
+      },
     },
     {
-      key: 'failures',
-      header: t('accounts.col.failures'),
-      render: (row) => row.runtime?.consecutive_failures ?? 0,
+      key: 'config',
+      header: t('accountPools.col.config'),
+      render: (row) => (
+        <span className={styles.metricStack}>
+          <strong>{`P${row.priority} / RPM ${row.rpm_limit || '-'}`}</strong>
+          <span className="dim">
+            {t('accountPools.sessionConcurrency', {
+              count: row.session_config?.max_concurrent_per_session ?? '-',
+            })}
+          </span>
+        </span>
+      ),
     },
     {
-      key: 'updated_at',
-      header: t('accounts.col.updated'),
-      render: (row) => <span className="dim">{fmtTime(row.updated_at)}</span>,
+      key: 'decision',
+      header: t('accountPools.col.decision'),
+      render: (row) => (
+        <span className={styles.metricStack}>
+          <strong>{schedulerByAccount.get(row.id)?.last_decision_reason || '-'}</strong>
+          <span className="dim">
+            {fmtTime(row.runtime?.last_used_at_unix || row.upstream_state?.last_sync_at)}
+          </span>
+        </span>
+      ),
     },
     {
       key: 'actions',
       header: t('common.actions'),
       render: (row) => (
         <span className={styles.actionsCell}>
+          <Button size="sm" onClick={() => void refreshOne(row)} loading={refreshing}>
+            {t('common.refresh')}
+          </Button>
           <Button size="sm" onClick={() => openEdit(row)}>
             {t('common.edit')}
           </Button>
@@ -428,92 +550,79 @@ export function AccountsPage() {
     <div className={styles.page}>
       <section className={styles.header}>
         <div>
-          <h1>{t('accounts.title')}</h1>
-          <p>{t('accounts.subtitle')}</p>
+          <h1>{t('accountPools.title')}</h1>
+          <p>{t('accountPools.subtitle')}</p>
         </div>
         <div className={styles.headerActions}>
-          <Button
-            size="sm"
-            onClick={() => {
-              fetchAccounts(channelFilter || undefined).catch((err: unknown) => {
-                const message =
-                  err instanceof Error ? err.message : t('accounts.notify.fetchError');
-                useNotificationsStore.getState().notify({ kind: 'error', message });
-              });
-            }}
-            loading={loading}
-          >
+          <Button size="sm" onClick={() => void reload()} loading={loading}>
             {t('common.refresh')}
           </Button>
-          <div className={styles.segmented} aria-label={t('accounts.viewMode.label')}>
-            <button
-              type="button"
-              className={viewMode === 'table' ? styles.segmentActive : styles.segment}
-              onClick={() => setViewMode('table')}
-            >
-              {t('accounts.viewMode.table')}
-            </button>
-            <button
-              type="button"
-              className={viewMode === 'cards' ? styles.segmentActive : styles.segment}
-              onClick={() => setViewMode('cards')}
-            >
-              {t('accounts.viewMode.cards')}
-            </button>
-          </div>
+          <Button size="sm" onClick={() => void refreshAll()} loading={refreshing}>
+            {t('freebuff.actions.refreshAll')}
+          </Button>
+          <Button variant="primary" onClick={openCreate}>
+            {t('accounts.create')}
+          </Button>
         </div>
       </section>
 
-      <section className={styles.stats}>
-        <div className={styles.stat}>
-          <span>{t('accounts.kpi.total')}</span>
+      <section className={styles.kpiGrid}>
+        <div className={styles.kpi}>
+          <span>{t('accountPools.kpi.total')}</span>
           <strong>{fmtNumber(stats.total)}</strong>
-          <em>{t('accounts.kpi.active', { count: fmtNumber(stats.active) })}</em>
+          <em>{t('accountPools.kpi.active', { count: fmtNumber(stats.active) })}</em>
         </div>
-        <div className={styles.stat}>
-          <span>{t('accounts.kpi.sessions')}</span>
+        <div className={styles.kpi}>
+          <span>{t('accountPools.kpi.premium')}</span>
+          <strong>{fmtNumber(stats.premium)}</strong>
+          <em>{t('accountPools.kpi.remaining', { count: fmtNumber(stats.premiumRemaining) })}</em>
+        </div>
+        <div className={styles.kpi}>
+          <span>{t('accountPools.kpi.lowTier')}</span>
+          <strong>{fmtNumber(stats.lowTier)}</strong>
+          <em>{t('accountPools.kpi.cooldown', { count: fmtNumber(stats.cooldown) })}</em>
+        </div>
+        <div className={styles.kpi}>
+          <span>{t('accountPools.kpi.sessions')}</span>
           <strong>{fmtNumber(stats.sessions)}</strong>
-          <em>{t('accounts.kpi.cooldown', { count: fmtNumber(stats.cooldown) })}</em>
-        </div>
-        <div className={styles.stat}>
-          <span>{t('accounts.kpi.quotaUsed')}</span>
-          <strong>{fmtCompact(stats.quotaUsed)}</strong>
-          <em>{t('accounts.kpi.quotaTotal', { count: fmtCompact(stats.quotaTotal) })}</em>
-        </div>
-        <div className={styles.stat}>
-          <span>{t('accounts.kpi.channels')}</span>
-          <strong>{fmtNumber(new Set(filteredAccounts.map((row) => row.channel_id)).size)}</strong>
-          <em>{channelFilter || t('common.all')}</em>
+          <em>{t('accountPools.kpi.visible', { count: fmtNumber(filteredRows.length) })}</em>
         </div>
       </section>
 
-      <section className={styles.toolbar}>
-        <div className={styles.filterChannel}>
+      <section className={styles.filters}>
+        <div className={styles.filterNarrow}>
           <Select
-            label={t('accounts.filter.channel')}
-            value={channelFilter}
-            options={channelOptions}
+            label={t('accountPools.filter.pool')}
+            value={poolFilter}
+            options={poolOptions}
             onChange={(e) => {
-              setChannelFilter(e.target.value);
+              setPoolFilter(e.target.value);
               setSelectedIds([]);
             }}
           />
         </div>
-        <div className={styles.search}>
+        <div className={styles.filterNarrow}>
+          <Select
+            label={t('accountPools.filter.state')}
+            value={stateFilter}
+            options={stateOptions}
+            onChange={(e) => {
+              setStateFilter(e.target.value);
+              setSelectedIds([]);
+            }}
+          />
+        </div>
+        <div className={styles.filterWide}>
           <Input
-            label={t('accounts.filter.search')}
-            value={searchText}
-            placeholder={t('accounts.filter.searchPlaceholder')}
+            label={t('accountPools.filter.search')}
+            value={search}
+            placeholder={t('accountPools.filter.searchPlaceholder')}
             onChange={(e) => {
-              setSearchText(e.target.value);
+              setSearch(e.target.value);
               setSelectedIds([]);
             }}
           />
         </div>
-        <div className={styles.spacer} />
-        <Button variant="primary" onClick={openCreate}>
-          {t('accounts.create')}
-        </Button>
       </section>
 
       <section className={styles.batchPanel}>
@@ -521,7 +630,7 @@ export function AccountsPage() {
           <strong>
             {t('accounts.batch.selected', { count: fmtNumber(visibleSelectedIds.length) })}
           </strong>
-          <span>{t('accounts.batch.hint')}</span>
+          <span>{t('accountPools.batch.hint')}</span>
         </div>
         <div className={styles.batchControls}>
           <div className={styles.batchAction}>
@@ -610,103 +719,23 @@ export function AccountsPage() {
         </div>
       </section>
 
-      {viewMode === 'table' ? (
-        <section className={styles.panel}>
-          <Table
-            columns={columns}
-            rows={filteredAccounts}
-            getRowKey={(row) => row.id}
-            empty={<div className="empty">{t('common.empty')}</div>}
-          />
-        </section>
-      ) : (
-        <section className={styles.accountGrid}>
-          {filteredAccounts.length === 0 && <div className="empty">{t('common.empty')}</div>}
-          {filteredAccounts.map((account) => (
-            <article key={account.id} className={styles.accountCard}>
-              <header>
-                <div className={styles.cardTitle}>
-                  <input
-                    type="checkbox"
-                    className={styles.checkbox}
-                    aria-label={t('accounts.batch.selectAccount', {
-                      name: account.name || account.id,
-                    })}
-                    checked={selectedIdSet.has(account.id)}
-                    onChange={(e) => setAccountSelected(account.id, e.target.checked)}
-                  />
-                  <div className={styles.accountIdentity}>
-                    <strong>{account.name || fmtShortId(account.id)}</strong>
-                    <span className="dim mono">{account.channel_id}</span>
-                  </div>
-                </div>
-                <Badge variant={accountTone(account)}>
-                  {account.runtime?.on_cooldown
-                    ? t('accounts.status.cooldown')
-                    : account.is_active
-                      ? t('accounts.status.active')
-                      : t('accounts.status.inactive')}
-                </Badge>
-              </header>
-              <div className={styles.cardQuota}>
-                <div>
-                  <span>{t('accounts.metric.quota')}</span>
-                  <strong>
-                    {account.quota_total > 0
-                      ? `${fmtCompact(account.quota_used)} / ${fmtCompact(account.quota_total)}`
-                      : t('accounts.quota.empty')}
-                  </strong>
-                </div>
-                <span className={styles.quotaTrack} aria-hidden="true">
-                  <span style={{ width: `${quotaPercent(account)}%` }} />
-                </span>
-              </div>
-              <div className={styles.cardMetrics}>
-                <span>
-                  {t('accounts.metric.priority')}
-                  <strong>{account.priority}</strong>
-                </span>
-                <span>
-                  {t('accounts.metric.rpm')}
-                  <strong>{account.rpm_limit || '-'}</strong>
-                </span>
-                <span>
-                  {t('accounts.metric.sessionConcurrency')}
-                  <strong>
-                    {accountSessionConcurrency(account) ??
-                      t('accounts.sessionConcurrency.inherit')}
-                  </strong>
-                </span>
-                <span>
-                  {t('accounts.metric.sessions')}
-                  <strong>{account.runtime?.session_count ?? 0}</strong>
-                </span>
-                <span>
-                  {t('accounts.metric.failures')}
-                  <strong>{account.runtime?.consecutive_failures ?? 0}</strong>
-                </span>
-              </div>
-              <footer>
-                <span>{fmtTime(account.updated_at)}</span>
-                <span className={styles.actionsCell}>
-                  <Button size="sm" onClick={() => openEdit(account)}>
-                    {t('common.edit')}
-                  </Button>
-                  <Button size="sm" variant="danger" onClick={() => void handleDelete(account)}>
-                    {t('common.delete')}
-                  </Button>
-                </span>
-              </footer>
-            </article>
-          ))}
-        </section>
-      )}
+      <section className={styles.panel}>
+        <Table
+          columns={columns}
+          rows={filteredRows}
+          getRowKey={(row) => row.id}
+          empty={<div className="empty">{t('common.empty')}</div>}
+        />
+      </section>
+
       <AccountFormDialog
         key={editing ? `edit-${editing.id}` : `create-${dialogOpen ? 'open' : 'closed'}`}
         open={dialogOpen}
         onClose={() => setDialogOpen(false)}
         editing={editing}
         channels={channels}
+        fixedChannelId={FREEBUFF_CHANNEL_ID}
+        onSaved={() => void reload()}
       />
     </div>
   );

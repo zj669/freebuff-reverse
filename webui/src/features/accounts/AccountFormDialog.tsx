@@ -23,6 +23,8 @@ interface AccountFormDialogProps {
   onClose: () => void;
   editing?: Account;
   channels: Channel[];
+  fixedChannelId?: string;
+  onSaved?: () => void;
 }
 
 const fallbackCredentialMethod: AccountAuthMethod = {
@@ -135,10 +137,7 @@ function CredentialImportPanel({
       />
       <button
         type="button"
-        className={[
-          styles.credentialDropZone,
-          dragging ? styles.credentialDropZoneActive : '',
-        ]
+        className={[styles.credentialDropZone, dragging ? styles.credentialDropZoneActive : '']
           .filter(Boolean)
           .join(' ')}
         disabled={disabled}
@@ -249,10 +248,7 @@ function GitHubAutoLoginPanel({
       />
       <button
         type="button"
-        className={[
-          styles.credentialDropZone,
-          dragging ? styles.credentialDropZoneActive : '',
-        ]
+        className={[styles.credentialDropZone, dragging ? styles.credentialDropZoneActive : '']
           .filter(Boolean)
           .join(' ')}
         disabled={disabled}
@@ -336,19 +332,27 @@ function GitHubAutoLoginPanel({
  * That keeps form state derivation purely from props (via `useAccountForm`),
  * avoiding `useEffect`-driven resets.
  */
-export function AccountFormDialog({ open, onClose, editing, channels }: AccountFormDialogProps) {
+export function AccountFormDialog({
+  open,
+  onClose,
+  editing,
+  channels,
+  fixedChannelId = '',
+  onSaved,
+}: AccountFormDialogProps) {
   const { t } = useTranslation();
   const { values, setField, parsedMetadata, toCreateInput, toLoginStartInput, toUpdateInput } =
-    useAccountForm(editing);
+    useAccountForm(editing, fixedChannelId);
   const [errors, setErrors] = useState<ValidationErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const [authMethodId, setAuthMethodId] = useState(fallbackCredentialMethod.id);
-  const [githubAutoResult, setGithubAutoResult] =
-    useState<FreeBuffGitHubAutoLoginResult | null>(null);
+  const [githubAutoResult, setGithubAutoResult] = useState<FreeBuffGitHubAutoLoginResult | null>(
+    null
+  );
 
   const selectedChannel = useMemo(
-    () => channels.find((c) => c.id === values.channel_id),
-    [channels, values.channel_id]
+    () => channels.find((c) => c.id === (values.channel_id || fixedChannelId)),
+    [channels, fixedChannelId, values.channel_id]
   );
   const authMethods = useMemo(() => {
     const methods = selectedChannel?.auth_methods;
@@ -375,6 +379,7 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
   const showName = !!editing || (!externalMode && !credentialImportMode && !githubAutoMode);
   const showMetadata = !!editing;
 
+  const showChannelField = !fixedChannelId;
   const channelOptions = (() => {
     const list = channels.map((c) => ({ value: c.id, label: c.id }));
     if (!editing && list.length > 0) {
@@ -437,6 +442,7 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
         await useAccountsStore.getState().create(createInput);
         notify({ kind: 'success', message: t('accounts.notify.created') });
       }
+      onSaved?.();
       onClose();
     } catch (err) {
       const message = err instanceof Error ? err.message : t('common.error.generic');
@@ -477,6 +483,9 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
         }),
         timeoutMs: result.failures.length > 0 ? 8000 : 5000,
       });
+      if (result.imported.length > 0) {
+        onSaved?.();
+      }
       if (result.failures.length === 0 && result.imported.length > 0) {
         onClose();
       }
@@ -513,14 +522,16 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
       }
     >
       <form id="account-form" className={styles.form} onSubmit={handleSubmit}>
-        <Select
-          label={t('accounts.form.field.channel')}
-          value={values.channel_id}
-          options={channelOptions}
-          disabled={!!editing}
-          error={errors.channel_id ? t(`accounts.form.error.${errors.channel_id}`) : undefined}
-          onChange={(e) => setField('channel_id', e.target.value)}
-        />
+        {showChannelField && (
+          <Select
+            label={t('accounts.form.field.channel')}
+            value={values.channel_id}
+            options={channelOptions}
+            disabled={!!editing}
+            error={errors.channel_id ? t(`accounts.form.error.${errors.channel_id}`) : undefined}
+            onChange={(e) => setField('channel_id', e.target.value)}
+          />
+        )}
 
         {!editing && authMethods.length > 1 && (
           <div className={styles.row}>
@@ -601,7 +612,10 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
             channelId={values.channel_id}
             method={selectedAuthMethod}
             buildInput={buildLoginInput}
-            onCompleted={onClose}
+            onCompleted={() => {
+              onSaved?.();
+              onClose();
+            }}
           />
         )}
 
@@ -629,9 +643,7 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
                   type="button"
                   className={[
                     styles.methodButton,
-                    values.session_concurrency_mode === 'inherit'
-                      ? styles.methodButtonActive
-                      : '',
+                    values.session_concurrency_mode === 'inherit' ? styles.methodButtonActive : '',
                   ]
                     .filter(Boolean)
                     .join(' ')}
@@ -643,9 +655,7 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
                   type="button"
                   className={[
                     styles.methodButton,
-                    values.session_concurrency_mode === 'custom'
-                      ? styles.methodButtonActive
-                      : '',
+                    values.session_concurrency_mode === 'custom' ? styles.methodButtonActive : '',
                   ]
                     .filter(Boolean)
                     .join(' ')}
@@ -669,9 +679,7 @@ export function AccountFormDialog({ open, onClose, editing, channels }: AccountF
                     ? t(`accounts.form.error.${errors.session_max_concurrent_per_session}`)
                     : undefined
                 }
-                onChange={(e) =>
-                  setField('session_max_concurrent_per_session', e.target.value)
-                }
+                onChange={(e) => setField('session_max_concurrent_per_session', e.target.value)}
               />
             )}
 

@@ -9,14 +9,11 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { to: '/freebuff', i18nKey: 'nav.freebuff', icon: '01' },
-  { to: '/api-keys', i18nKey: 'nav.apiKeys', icon: '02' },
-  { to: '/overview', i18nKey: 'nav.overview', icon: '03' },
-  { to: '/monitoring', i18nKey: 'nav.monitoring', icon: '04' },
-  { to: '/channels', i18nKey: 'nav.channels', icon: '05' },
-  { to: '/accounts', i18nKey: 'nav.accounts', icon: '06' },
-  { to: '/sessions', i18nKey: 'nav.sessions', icon: '07' },
-  { to: '/logs', i18nKey: 'nav.logs', icon: '08' },
+  { to: '/dashboard', i18nKey: 'nav.dashboard', icon: '01' },
+  { to: '/account-pools', i18nKey: 'nav.accountPools', icon: '02' },
+  { to: '/sessions', i18nKey: 'nav.sessions', icon: '03' },
+  { to: '/traffic', i18nKey: 'nav.traffic', icon: '04' },
+  { to: '/settings', i18nKey: 'nav.settings', icon: '05' },
 ];
 
 export function Sidebar() {

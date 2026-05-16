@@ -13,14 +13,11 @@
     }
   },
   "nav": {
-    "freebuff": "FreeBuff",
-    "apiKeys": "认证密钥",
-    "overview": "总览",
-    "monitoring": "请求监控",
-    "channels": "渠道",
-    "accounts": "账号",
+    "dashboard": "Dashboard",
+    "accountPools": "Account Pools",
     "sessions": "会话",
-    "logs": "请求日志"
+    "traffic": "Traffic",
+    "settings": "Settings"
   },
   "auth": {
     "title": "管理员登录",
@@ -128,6 +125,249 @@
     "error": {
       "generic": "操作失败"
     }
+  },
+  "freebuffOps": {
+    "unknown": "未知",
+    "unavailable": "不可用",
+    "schedulerUnavailable": "调度快照不可用",
+    "pool": {
+      "premium_capable": "高级号池",
+      "low_tier": "低阶 / 无限",
+      "blocked": "阻塞",
+      "inactive": "停用",
+      "unknown": "未知"
+    },
+    "state": {
+      "premium_hot": "高级热号",
+      "premium_ready": "高级可用",
+      "premium_fresh": "高级新鲜",
+      "premium_unknown": "高级未知",
+      "premium_depleted": "高级耗尽",
+      "borrowed_unlimited": "借用无限",
+      "account_inactive": "账号停用",
+      "inactive": "停用",
+      "active": "活跃",
+      "expired": "过期",
+      "cooldown": "冷却",
+      "auth_failed": "鉴权失败",
+      "unknown": "未知"
+    },
+    "quotaGroup": {
+      "unlimited": "无限",
+      "premium_shared": "高级共享"
+    },
+    "reason": {
+      "fresh_premium_capacity": "高级额度新鲜",
+      "premium_window_touched": "本窗口已创建高级会话",
+      "premium_quota_depleted": "高级额度耗尽",
+      "borrowed_unlimited_reclaimable": "可回收借用无限",
+      "account_inactive": "账号停用",
+      "cooldown": "冷却中",
+      "auth_failed": "鉴权失败",
+      "capacity_limited": "容量受限"
+    },
+    "warning": {
+      "no_unlimited_reserve": "无限号池没有保留容量"
+    }
+  },
+  "scheduler": {
+    "unknown": "未知",
+    "unavailable": "调度快照不可用",
+    "scoreUnavailable": "评分不可用",
+    "reasonUnavailable": "原因不可用",
+    "pool": {
+      "premium_capable": "高级号池",
+      "low_tier": "低阶 / 无限",
+      "blocked": "阻塞",
+      "inactive": "停用",
+      "unknown": "未知"
+    },
+    "state": {
+      "premium_hot": "高级热号",
+      "premium_ready": "高级可用",
+      "premium_fresh": "高级新鲜",
+      "premium_unknown": "高级未知",
+      "premium_depleted": "高级耗尽",
+      "borrowed_unlimited": "借用无限",
+      "account_inactive": "账号停用",
+      "inactive": "停用",
+      "active": "活跃",
+      "expired": "过期",
+      "cooldown": "冷却",
+      "auth_failed": "鉴权失败",
+      "unknown": "未知"
+    }
+  },
+  "dashboard": {
+    "title": "Dashboard",
+    "subtitle": "从账号池、调度压力、吞吐、延迟和错误状态判断 FreeBuffReverse 当前承载能力。",
+    "schedulerUnavailable": "调度快照不可用",
+    "schedulerUnavailableHint": "后端未返回 scheduler snapshot，池状态和选择原因会显示为未知。",
+    "kpi": {
+      "accounts": "账号总数",
+      "activeAccounts": "{{count}} 个启用",
+      "sessions": "活跃会话",
+      "models": "{{count}} 个模型启用",
+      "premium": "高级剩余额度",
+      "premiumStates": "hot {{hot}} / ready {{ready}} / fresh {{fresh}}",
+      "premiumRemaining": "高级剩余额度",
+      "schedulerFresh": "调度快照已加载",
+      "schedulerMissing": "调度快照不可用",
+      "successRate": "成功率",
+      "failures": "失败 {{count}}",
+      "rpm": "RPM",
+      "tpm": "TPM",
+      "traffic": "RPM",
+      "tokens": "TPM {{tokens}} / 成功 {{success}}",
+      "upstreamSessions": "{{count}} 个上游 Session",
+      "oneHour": "1h 窗口",
+      "latency": "平均耗时",
+      "firstResponse": "含首字与全量耗时",
+      "queue": "高级队列",
+      "queueTimeout": "超时 {{timeout}}"
+    },
+    "pool": {
+      "title": "账号池分布",
+      "cooldownOrFailed": "冷却 / 失败",
+      "premiumHot": "高级热账号",
+      "premiumReady": "高级可用",
+      "premiumDepleted": "高级耗尽",
+      "lowTier": "低级/无限池",
+      "borrowed": "借用低级池",
+      "blocked": "阻塞/冷却"
+    },
+    "admission": {
+      "title": "调度与准入",
+      "activeAccounts": "启用账号",
+      "corePremium": "核心高级账号",
+      "maxPremium": "最大高级账号",
+      "reserve": "无限保留账号",
+      "coreRatio": "核心比例",
+      "maxRatio": "最大比例",
+      "core": "核心高级账号",
+      "max": "最大高级账号",
+      "queue": "高级队列"
+    },
+    "warnings": "调度告警",
+    "trend": {
+      "title": "一小时吞吐趋势",
+      "requests": "请求",
+      "tokens": "Tokens",
+      "empty": "暂无一小时吞吐数据"
+    },
+    "queue": {
+      "title": "高级队列压力",
+      "empty": "暂无队列数据",
+      "col": {
+        "model": "额度组",
+        "waiting": "等待",
+        "active": "活跃 / 核心 / 最大",
+        "timeout": "等待超时",
+        "warning": "告警"
+      }
+    },
+    "sessions": {
+      "title": "即将过期 Session",
+      "empty": "暂无即将过期 Session",
+      "col": {
+        "id": "Session",
+        "account": "账号",
+        "model": "模型",
+        "remaining": "剩余"
+      }
+    },
+    "accounts": {
+      "title": "近期调度账号",
+      "empty": "暂无调度账号快照",
+      "col": {
+        "account": "账号",
+        "pool": "池",
+        "state": "状态",
+        "reason": "原因"
+      }
+    },
+    "decisions": {
+      "title": "近期调度状态",
+      "empty": "暂无调度决策状态",
+      "col": {
+        "account": "账号",
+        "state": "池 / 状态",
+        "reason": "原因",
+        "premium": "高级剩余"
+      }
+    },
+    "events": {
+      "title": "近期请求",
+      "empty": "暂无请求事件",
+      "col": {
+        "time": "时间",
+        "account": "账号 / Session",
+        "model": "模型",
+        "status": "分类",
+        "latency": "耗时"
+      }
+    },
+    "topAccounts": {
+      "title": "高压账号",
+      "col": {
+        "account": "账号",
+        "rpm": "RPM",
+        "tpm": "TPM"
+      }
+    }
+  },
+  "accountPools": {
+    "title": "Account Pools",
+    "subtitle": "集中管理 FreeBuff 账号池、调度状态、额度窗口、运行会话、RPM/TPM 与批量策略。",
+    "create": "加入账号",
+    "batchHint": "批量策略只作用于当前筛选后的 FreeBuff 账号。",
+    "scoreUnavailable": "score unavailable",
+    "rpmTpm": "RPM / TPM",
+    "sessionConcurrency": "并发 {{count}}",
+    "scoreReasonOnly": "仅原因可用",
+    "filter": {
+      "pool": "账号池",
+      "state": "调度状态",
+      "search": "搜索账号",
+      "searchPlaceholder": "名称 / ID / 邮箱 / 状态 / 原因"
+    },
+    "kpi": {
+      "total": "账号总数",
+      "active": "{{count}} 个启用",
+      "premium": "高级号池",
+      "remaining": "剩余额度 {{count}}",
+      "lowTier": "低阶 / 无限 {{count}}",
+      "sessions": "运行会话",
+      "cooldown": "{{count}} 个冷却 / 阻塞",
+      "premiumRemaining": "高级剩余额度",
+      "rpmTpm": "RPM / TPM",
+      "trafficHint": "按账号 1h 汇总",
+      "schedulerReady": "调度快照已加载",
+      "cooldownOrFailed": "冷却 / 失败",
+      "visible": "当前列表 {{count}} 个"
+    },
+    "batch": {
+      "hint": "批量修改账号启停、优先级、RPM、配额和单 Session 并发。"
+    },
+    "col": {
+      "account": "账号",
+      "status": "运行状态",
+      "state": "池 / 状态",
+      "pool": "池 / 状态",
+      "score": "分数",
+      "reasons": "原因",
+      "premium": "高级额度",
+      "sessions": "会话",
+      "runtime": "会话 / 失败",
+      "traffic": "RPM / TPM",
+      "pressure": "RPM / TPM",
+      "limits": "优先级 / 限制",
+      "config": "配置",
+      "accountQuota": "账号配额",
+      "decision": "最近决策",
+      "lastDecision": "最近决策"
+    },
+    "tableTitle": "账号池"
   },
   "channels": {
     "title": "渠道",
@@ -429,7 +669,7 @@
   },
   "monitoring": {
     "title": "请求监控",
-    "subtitle": "按账号、渠道、模型和请求事件追踪调用质量、Token、耗时与配额状态。",
+    "subtitle": "按 FreeBuff 账号、模型和请求事件追踪调用质量、Token、耗时与配额状态。",
     "range": {
       "today": "今天",
       "7d": "7 天",
@@ -480,7 +720,7 @@
         "quota": "配额"
       },
       "col": {
-        "account": "账号 / 渠道",
+        "account": "账号",
         "status": "状态",
         "requests": "调用 / 失败",
         "successRate": "成功率",
@@ -496,7 +736,7 @@
       "empty": "暂无请求事件",
       "col": {
         "time": "时间",
-        "account": "账号 / 渠道",
+        "account": "账号 / 会话",
         "route": "接口",
         "model": "模型",
         "status": "状态",
@@ -507,25 +747,206 @@
       }
     }
   },
+  "traffic": {
+    "title": "Traffic",
+    "subtitle": "合并请求事件、日志、账号用量和一小时 RPM/TPM，用于定位账号、会话、模型和接口压力。",
+    "range": {
+      "today": "今天",
+      "7d": "7 天",
+      "14d": "14 天",
+      "30d": "30 天",
+      "all": "全部"
+    },
+    "autoRefresh": {
+      "off": "关闭",
+      "5s": "5 秒",
+      "10s": "10 秒",
+      "30s": "30 秒"
+    },
+    "filter": {
+      "range": "时间范围",
+      "status": "状态分类",
+      "search": "搜索",
+      "searchPlaceholder": "账号 / 模型 / 路径 / 状态",
+      "autoRefresh": "自动刷新",
+      "limit": "日志条数"
+    },
+    "status": {
+      "warn": "可恢复 / 限流",
+      "bad": "失败"
+    },
+    "kpi": {
+      "requests": "总调用",
+      "failures": "失败 {{count}}",
+      "successRate": "成功率",
+      "successes": "成功 {{count}}",
+      "tokens": "总 Tokens",
+      "tokenSplit": "输入 {{input}} / 输出 {{output}}",
+      "latency": "平均耗时",
+      "window": "{{range}}窗口",
+      "rate": "RPM",
+      "tpm": "TPM {{count}}",
+      "rpmTpm": "RPM / TPM",
+      "maxSeries": "峰值请求 {{requests}} / Tokens {{tokens}}"
+    },
+    "accounts": {
+      "title": "账号用量",
+      "empty": "暂无账号统计",
+      "col": {
+        "account": "账号",
+        "status": "状态",
+        "requests": "调用 / 失败",
+        "successRate": "成功率",
+        "tokens": "Tokens",
+        "quota": "配额",
+        "latency": "平均耗时",
+        "model": "Top 模型",
+        "lastRequest": "最近请求"
+      }
+    },
+    "account": {
+      "title": "账号用量",
+      "empty": "暂无账号统计",
+      "col": {
+        "account": "账号",
+        "status": "状态",
+        "requests": "调用 / 失败",
+        "successRate": "成功率",
+        "tokens": "Tokens",
+        "latency": "平均耗时",
+        "model": "Top 模型",
+        "lastRequest": "最近请求"
+      }
+    },
+    "metrics": {
+      "title": "账号 RPM / TPM",
+      "empty": "暂无账号吞吐",
+      "trendTitle": "一小时吞吐趋势",
+      "trendEmpty": "暂无一小时吞吐数据",
+      "requests": "请求",
+      "tokens": "Tokens",
+      "accountBuckets": "账号 RPM / TPM",
+      "col": {
+        "account": "账号",
+        "rpm": "RPM",
+        "tpm": "TPM"
+      }
+    },
+    "events": {
+      "title": "请求事件",
+      "empty": "暂无请求事件",
+      "col": {
+        "time": "时间",
+        "account": "账号 / 会话",
+        "route": "接口",
+        "model": "模型",
+        "status": "状态",
+        "class": "分类",
+        "latency": "耗时 / 首字",
+        "firstResponse": "首字响应",
+        "tokens": "Tokens"
+      }
+    },
+    "logs": {
+      "title": "请求日志",
+      "empty": "暂无日志",
+      "col": {
+        "time": "时间",
+        "route": "接口",
+        "status": "状态",
+        "class": "分类",
+        "latency": "耗时",
+        "firstResponse": "首字响应",
+        "account": "账号",
+        "error": "错误"
+      }
+    }
+  },
   "sessions": {
-    "title": "会话",
-    "hint": "内存中的活跃会话（每 5s 自动刷新）",
+    "title": "Sessions",
+    "subtitle": "查看每个本地会话选择的账号、模型、上游实例、调度池状态、并发和剩余寿命。",
+    "tableTitle": "活跃会话",
+    "hint": "内存会话每 5s 刷新；缺失的 score / selection reason 会明确显示为不可用或未知。",
     "empty": "暂无活跃会话",
+    "schedulerUnavailable": "调度快照不可用",
+    "schedulerUnavailableHint": "会话基础字段仍可查看；账号池、选择原因、借用与回收状态会显示为未知。",
+    "reasonUnavailable": "选择原因不可用",
+    "kpi": {
+      "active": "活跃会话",
+      "snapshot": "调度快照 {{count}} 条",
+      "inFlight": "进行中请求",
+      "capacity": "总并发 {{count}}",
+      "borrowed": "借用无限",
+      "reclaimable": "可回收 {{count}}",
+      "expiring": "15 分钟内过期",
+      "window": "会话寿命窗口"
+    },
+    "flags": {
+      "borrowed": "借用",
+      "normal": "正常",
+      "reclaimable": "可回收",
+      "held": "保持"
+    },
     "col": {
-      "id": "ID",
-      "channel": "渠道",
+      "id": "本地 Session",
       "account": "账号",
-      "key": "选择键",
+      "model": "模型 / 上游实例",
+      "pool": "池 / 状态",
+      "selection": "选择分数 / 原因",
+      "reason": "选择原因 / 分数",
+      "score": "分数",
+      "quota": "额度组",
+      "upstream": "上游实例",
       "health": "健康",
-      "details": "详情",
       "concurrency": "并发",
+      "remaining": "剩余寿命",
+      "borrowed": "借用 / 回收",
+      "flags": "借用 / 回收",
       "created": "创建时间",
-      "expires": "过期时间"
+      "expires": "过期时间",
+      "requests": "关联请求"
     },
     "health": {
       "healthy": "健康",
       "expired": "已过期",
       "refreshing": "刷新中"
+    }
+  },
+  "settings": {
+    "title": "Settings",
+    "subtitle": "管理客户端调用密钥，并只读查看当前 FreeBuff 调度与准入参数。",
+    "scheduler": {
+      "title": "调度参数（只读）",
+      "effectiveTitle": "生效容量",
+      "premiumCoreRatio": "核心高级账号比例",
+      "coreRatio": "核心高级账号比例",
+      "premiumMaxRatio": "最大高级账号比例",
+      "maxRatio": "最大高级账号比例",
+      "unlimitedReserveRatio": "无限保留比例",
+      "reserveRatio": "无限保留比例",
+      "unlimitedReserveMin": "最小无限保留账号",
+      "reserveMin": "最小无限保留账号",
+      "minReserve": "最小无限保留账号",
+      "queueThreshold": "高级突发队列阈值",
+      "burstThreshold": "高级突发队列阈值",
+      "queueTimeout": "高级队列超时",
+      "unavailable": "调度参数不可用",
+      "warnings": "调度告警",
+      "activeAccounts": "启用账号",
+      "coreAccounts": "核心高级账号",
+      "maxAccounts": "最大高级账号",
+      "reserveAccounts": "无限保留账号",
+      "premiumActive": "高级活跃账号",
+      "queueDepth": "高级队列深度"
+    },
+    "runtime": {
+      "title": "FreeBuff 运行策略（只读）",
+      "sessionTtl": "Session TTL",
+      "maxConcurrency": "单 Session 并发",
+      "waitOnFull": "满载等待",
+      "inboundPath": "入站路径",
+      "activeSessions": "活跃会话",
+      "activeAccounts": "启用账号"
     }
   },
   "logs": {

@@ -2,14 +2,11 @@ import { Navigate, type RouteObject } from 'react-router-dom';
 import { MainLayout } from '@/components/layout/MainLayout';
 import { ProtectedRoute } from './ProtectedRoute';
 import { LoginPage } from '@/pages/LoginPage';
-import { FreeBuffPage } from '@/pages/FreeBuffPage';
-import { ApiKeysPage } from '@/pages/ApiKeysPage';
-import { OverviewPage } from '@/pages/OverviewPage';
-import { MonitoringPage } from '@/pages/MonitoringPage';
-import { ChannelsPage } from '@/pages/ChannelsPage';
-import { AccountsPage } from '@/pages/AccountsPage';
+import { FreeBuffPage as DashboardPage } from '@/pages/FreeBuffPage';
+import { AccountsPage as AccountPoolsPage } from '@/pages/AccountsPage';
 import { SessionsPage } from '@/pages/SessionsPage';
-import { LogsPage } from '@/pages/LogsPage';
+import { MonitoringPage as TrafficPage } from '@/pages/MonitoringPage';
+import { ApiKeysPage as SettingsPage } from '@/pages/ApiKeysPage';
 
 export const mainRoutes: RouteObject[] = [
   { path: '/login', element: <LoginPage /> },
@@ -21,16 +18,13 @@ export const mainRoutes: RouteObject[] = [
       </ProtectedRoute>
     ),
     children: [
-      { index: true, element: <Navigate to="/freebuff" replace /> },
-      { path: 'freebuff', element: <FreeBuffPage /> },
-      { path: 'api-keys', element: <ApiKeysPage /> },
-      { path: 'overview', element: <OverviewPage /> },
-      { path: 'monitoring', element: <MonitoringPage /> },
-      { path: 'channels', element: <ChannelsPage /> },
-      { path: 'accounts', element: <AccountsPage /> },
+      { index: true, element: <Navigate to="/dashboard" replace /> },
+      { path: 'dashboard', element: <DashboardPage /> },
+      { path: 'account-pools', element: <AccountPoolsPage /> },
       { path: 'sessions', element: <SessionsPage /> },
-      { path: 'logs', element: <LogsPage /> },
-      { path: '*', element: <Navigate to="/freebuff" replace /> },
+      { path: 'traffic', element: <TrafficPage /> },
+      { path: 'settings', element: <SettingsPage /> },
+      { path: '*', element: <Navigate to="/dashboard" replace /> },
     ],
   },
 ];
