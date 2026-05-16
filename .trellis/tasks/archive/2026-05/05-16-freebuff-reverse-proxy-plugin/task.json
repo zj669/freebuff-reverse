@@ -1,0 +1,28 @@
+{
+  "id": "freebuff-reverse-proxy-plugin",
+  "name": "freebuff-reverse-proxy-plugin",
+  "title": "FreeBuff reverse proxy plugin integration",
+  "description": "Plan and implement a reverse-proxy plugin inspired by spacesky-cell/freebuff-reverse-proxy-dashboard, respecting FreeBuff account limits: one account can have only one active session, and one session can bind only one model.",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "zj669",
+  "assignee": "zj669",
+  "createdAt": "2026-05-16",
+  "completedAt": "2026-05-16",
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "05-16-aether-style-local-streaming-execution"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
