@@ -4,3 +4,5 @@
 {"check":"cd webui && npm run build","status":"passed","notes":"Single-file web build passed and updated web/index.html."}
 {"check":"git diff --check","status":"passed","notes":"No whitespace errors in final diff."}
 {"check":"gitnexus detect_changes --scope all","status":"reviewed","notes":"Final frontend child reported HIGH expected risk from full operations-console IA rewrite; prior backend child phases were individually validated and committed."}
+{"check":"SERVICE_BASE=http://127.0.0.1:30081 ADMIN_PASSWORD=admin python3 scripts/verify_freebuff_service.py","status":"passed","notes":"Verified current gateway over HTTP: frontend HTML, admin login, FreeBuff account creation/listing, scheduler account pool/state visibility, API key creation, and authenticated /v1/models."}
+{"check":"Chrome DevTools frontend verification","status":"passed","notes":"Logged into http://127.0.0.1:30081, verified Dashboard and Account Pools render without console errors; screenshot saved at /tmp/freebuff-account-pools.png."}

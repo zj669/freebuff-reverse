@@ -4,3 +4,5 @@
 {"check":"git diff --check","status":"passed","notes":"No whitespace errors."}
 {"check":"go test ./...","status":"passed","notes":"Backend packages and embedded web package compile against regenerated web/index.html."}
 {"check":"gitnexus detect_changes --scope all","status":"reviewed","notes":"Reported HIGH risk from expected frontend IA rewrite touching navigation, pages, FreeBuff store, and account form flows."}
+{"check":"SERVICE_BASE=http://127.0.0.1:30081 ADMIN_PASSWORD=admin python3 scripts/verify_freebuff_service.py","status":"passed","notes":"Verified the built frontend and backend admin/API flows against a fresh temporary DB with two FreeBuff accounts."}
+{"check":"Chrome DevTools frontend verification","status":"passed","notes":"Verified Dashboard and Account Pools display the created accounts and scheduler states; screenshot saved at /tmp/freebuff-account-pools.png."}
