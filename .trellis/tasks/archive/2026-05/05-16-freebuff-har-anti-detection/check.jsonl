@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend coding guidelines reference for implementation review"}
+{"file": ".trellis/spec/backend/provider-integration-boundaries.md", "reason": "Verify changes respect adapter boundaries and stream/sync separation"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Verify lease lifecycle, concurrency safety, error handling patterns"}
+{"file": "capture-20260516-142803.har", "reason": "HAR reference to verify API call sequence correctness"}
+{"file": ".trellis/tasks/05-16-freebuff-har-anti-detection/prd.md", "reason": "Acceptance criteria for verification"}
+{"file": ".trellis/tasks/05-16-freebuff-har-anti-detection/implement.md", "reason": "Step-by-step checklist to verify each item"}

@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend coding guidelines, directory structure, error handling conventions"}
+{"file": ".trellis/spec/backend/provider-integration-boundaries.md", "reason": "Channel adapter boundaries, sync vs stream paths, retry/finalization rules"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Lease lifecycle, concurrency rules, review checklist"}
+{"file": ".trellis/spec/backend/aether-style-runtime-architecture.md", "reason": "Runtime architecture for session/account/transport lifecycle"}
+{"file": "capture-20260516-142803.har", "reason": "Ground truth HAR capture from real Codebuff CLI for API call sequence reference"}
+{"file": ".trellis/tasks/05-16-freebuff-har-anti-detection/prd.md", "reason": "Requirements and acceptance criteria"}
+{"file": ".trellis/tasks/05-16-freebuff-har-anti-detection/design.md", "reason": "Technical design with data model and call sequence changes"}
+{"file": ".trellis/tasks/05-16-freebuff-har-anti-detection/implement.md", "reason": "Ordered implementation checklist with validation commands"}
