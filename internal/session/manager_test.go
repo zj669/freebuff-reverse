@@ -294,7 +294,7 @@ func TestManagerWaitOnFullCreatesNewSessionBeforeWaiting(t *testing.T) {
 	}
 }
 
-func TestManagerFullSessionWithoutWaitReturnsNoEligibleWithoutBlocking(t *testing.T) {
+func TestManagerFullSessionWithoutWaitReturnsNoCapacityWithoutBlocking(t *testing.T) {
 	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-full-no-wait.db"))
 	if err != nil {
 		t.Fatalf("open storage: %v", err)
@@ -330,7 +330,7 @@ func TestManagerFullSessionWithoutWaitReturnsNoEligibleWithoutBlocking(t *testin
 	start := time.Now()
 	_, err = manager.Acquire(ctx, "demo", &channels.InboundRequest{ChannelID: "demo"})
 	if !errors.Is(err, ErrNoCapacity) {
-		t.Fatalf("acquire err = %v, want no capacity", err)
+		t.Fatalf("acquire err = %v, want ErrNoCapacity", err)
 	}
 	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
 		t.Fatalf("acquire took %s, want immediate no-capacity failure", elapsed)
@@ -412,43 +412,6 @@ func TestManagerCollapsedCreateFullSessionCreatesAnotherSession(t *testing.T) {
 	}
 	if snapshots := manager.Snapshot(); len(snapshots) != 2 {
 		t.Fatalf("snapshots = %+v, want two sessions", snapshots)
-	}
-}
-
-func TestManagerFullSessionNoAlternativeReturnsNoCapacity(t *testing.T) {
-	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-full-no-alternative.db"))
-	if err != nil {
-		t.Fatalf("open storage: %v", err)
-	}
-	defer db.Close()
-
-	repo := accounts.NewRepo(db)
-	account := &accounts.Record{ChannelID: "demo", Name: "first", Credential: "token-1", Priority: 100, IsActive: true}
-	if err := repo.Create(account); err != nil {
-		t.Fatalf("create account: %v", err)
-	}
-	registry := channels.NewRegistry()
-	if err := registry.Register(&testAdapter{
-		id: "demo",
-		policy: channels.NoopSessionPolicy{
-			TTL:            time.Hour,
-			MaxPerAccount:  1,
-			MaxConcurrency: 1,
-		},
-	}); err != nil {
-		t.Fatalf("register adapter: %v", err)
-	}
-	manager := NewManager(registry, accounts.NewPool(repo), nil, Config{})
-
-	firstLease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
-	if err != nil {
-		t.Fatalf("acquire first: %v", err)
-	}
-	defer firstLease.Release(channels.VerdictHealthy)
-
-	_, err = manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
-	if !errors.Is(err, ErrNoCapacity) {
-		t.Fatalf("second acquire err = %v, want ErrNoCapacity", err)
 	}
 }
 
