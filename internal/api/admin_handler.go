@@ -18,6 +18,7 @@ import (
 	"any-reverse/internal/freebuffstate"
 	"any-reverse/internal/logs"
 	"any-reverse/internal/metrics"
+	"any-reverse/internal/proxypool"
 	"any-reverse/internal/runtimeconfig"
 	"any-reverse/internal/session"
 )
@@ -28,6 +29,8 @@ type AdminHandler struct {
 	sessions       *session.Manager
 	channelConfigs *channelconfig.Repo
 	freebuffStates *freebuffstate.Repo
+	proxies        *proxypool.Repo
+	proxyResolver  *proxypool.Resolver
 	authKeys       *authkeys.Repo
 	logs           *logs.Repo
 	metrics        MetricsReader
@@ -59,6 +62,13 @@ func WithFreeBuffStateRepo(repo *freebuffstate.Repo) AdminOption {
 func WithAuthKeysRepo(repo *authkeys.Repo) AdminOption {
 	return func(h *AdminHandler) {
 		h.authKeys = repo
+	}
+}
+
+func WithProxyPoolRepo(repo *proxypool.Repo) AdminOption {
+	return func(h *AdminHandler) {
+		h.proxies = repo
+		h.proxyResolver = proxypool.NewResolver(repo)
 	}
 }
 
@@ -281,6 +291,7 @@ func (h *AdminHandler) DeleteAuthKey(w http.ResponseWriter, r *http.Request) {
 type freeBuffAccountView struct {
 	*accounts.Record
 	SessionConfig    accountSessionConfigView        `json:"session_config"`
+	ProxyBinding     *proxyBindingView               `json:"proxy_binding,omitempty"`
 	Runtime          *accounts.Snapshot              `json:"runtime,omitempty"`
 	UpstreamState    *freebuffstate.AccountState     `json:"upstream_state,omitempty"`
 	QuotaSnapshots   []freebuffstate.QuotaSnapshot   `json:"quota_snapshots"`
@@ -469,7 +480,11 @@ func (h *AdminHandler) refreshFreeBuffRecord(ctx context.Context, rec *accounts.
 	if !ok {
 		return errors.New("freebuff channel does not support refresh")
 	}
-	state, err := refresher.RefreshAccountState(ctx, rec.ToChannel(), h.transport)
+	acc, err := h.resolvedChannelAccount(ctx, rec)
+	if err != nil {
+		return err
+	}
+	state, err := refresher.RefreshAccountState(ctx, acc, h.transport)
 	if err != nil {
 		return err
 	}
@@ -483,6 +498,10 @@ func (h *AdminHandler) refreshFreeBuffRecord(ctx context.Context, rec *accounts.
 func (h *AdminHandler) writeFreeBuffRefreshError(w http.ResponseWriter, err error) {
 	if errors.Is(err, accounts.ErrNotFound) {
 		writeJSONError(w, http.StatusNotFound, "freebuff account not found")
+		return
+	}
+	if errors.Is(err, channels.ErrAccountUnavailable) {
+		writeJSONError(w, http.StatusConflict, err.Error())
 		return
 	}
 	writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -509,6 +528,11 @@ func (h *AdminHandler) freeBuffAccountView(ctx context.Context, rec *accounts.Re
 	if rec == nil {
 		return view, nil
 	}
+	binding, err := h.proxyBindingView(ctx, rec.Metadata)
+	if err != nil {
+		return view, err
+	}
+	view.ProxyBinding = binding
 	if runtime, ok := runtimes[rec.ID]; ok {
 		runtime := runtime
 		view.Runtime = &runtime
@@ -664,6 +688,7 @@ func (h *AdminHandler) channelUsageCounts() (map[string]logs.ChannelUsage, error
 type accountView struct {
 	*accounts.Record
 	SessionConfig accountSessionConfigView `json:"session_config"`
+	ProxyBinding  *proxyBindingView        `json:"proxy_binding,omitempty"`
 	Runtime       *accounts.Snapshot       `json:"runtime,omitempty"`
 }
 
@@ -690,7 +715,11 @@ func (h *AdminHandler) ListAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]accountView, 0, len(records))
 	for _, rec := range records {
-		v := accountViewForRecord(rec)
+		v, err := h.accountView(r.Context(), rec)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 		if s, ok := snapshots[rec.ID]; ok {
 			s := s
 			v.Runtime = &s
@@ -712,10 +741,123 @@ func accountViewForRecord(rec *accounts.Record) accountView {
 	return view
 }
 
+func (h *AdminHandler) accountView(ctx context.Context, rec *accounts.Record) (accountView, error) {
+	view := accountViewForRecord(rec)
+	if rec == nil {
+		return view, nil
+	}
+	binding, err := h.proxyBindingView(ctx, rec.Metadata)
+	if err != nil {
+		return view, err
+	}
+	view.ProxyBinding = binding
+	return view, nil
+}
+
+func (h *AdminHandler) proxyBindingView(ctx context.Context, metadata map[string]any) (*proxyBindingView, error) {
+	proxyID, ok := proxypool.ProxyIDFromMetadata(metadata)
+	if !ok {
+		return nil, nil
+	}
+	view := &proxyBindingView{
+		ProxyID:  proxyID,
+		Status:   "missing",
+		IsActive: false,
+	}
+	if h.proxies == nil {
+		return view, nil
+	}
+	rec, err := h.proxies.Get(proxyID)
+	if err != nil {
+		if errors.Is(err, proxypool.ErrNotFound) {
+			return view, nil
+		}
+		return nil, err
+	}
+	view.Name = rec.Name
+	view.URLRedacted = rec.RedactedURL()
+	view.IsActive = rec.IsActive
+	if rec.IsActive {
+		view.Status = "active"
+	} else {
+		view.Status = "disabled"
+	}
+	_ = ctx
+	return view, nil
+}
+
+func (h *AdminHandler) resolvedChannelAccount(ctx context.Context, rec *accounts.Record) (channels.Account, error) {
+	acc := rec.ToChannel()
+	if h.proxyResolver == nil {
+		acc.Metadata = proxypool.ClearProxyRuntime(acc.Metadata)
+		return acc, nil
+	}
+	metadata, err := h.proxyResolver.ResolveAccountMetadata(ctx, acc)
+	if err != nil {
+		return acc, err
+	}
+	acc.Metadata = metadata
+	return acc, nil
+}
+
+func (h *AdminHandler) applyProxyBinding(ctx context.Context, channelID string, metadata map[string]any, proxyID string, proxyProvided, clearProxy bool) (map[string]any, error) {
+	if !proxyProvided && !clearProxy {
+		return proxypool.ClearProxyRuntime(metadata), nil
+	}
+	if channelID != freebuffstate.ChannelID {
+		return metadata, proxyBindingError{status: http.StatusBadRequest, message: "proxy binding is only supported for freebuff accounts"}
+	}
+	if clearProxy {
+		return proxypool.SetProxyID(metadata, ""), nil
+	}
+	proxyID = strings.TrimSpace(proxyID)
+	if proxyID == "" {
+		return proxypool.SetProxyID(metadata, ""), nil
+	}
+	if _, err := h.activeProxyRecord(ctx, proxyID); err != nil {
+		return metadata, err
+	}
+	return proxypool.SetProxyID(metadata, proxyID), nil
+}
+
+func (h *AdminHandler) activeProxyRecord(_ context.Context, proxyID string) (*proxypool.Record, error) {
+	if h.proxies == nil {
+		return nil, proxyBindingError{status: http.StatusInternalServerError, message: "proxy pool unavailable"}
+	}
+	rec, err := h.proxies.Get(strings.TrimSpace(proxyID))
+	if err != nil {
+		if errors.Is(err, proxypool.ErrNotFound) {
+			return nil, proxyBindingError{status: http.StatusNotFound, message: "proxy not found"}
+		}
+		return nil, err
+	}
+	if !rec.IsActive {
+		return nil, proxyBindingError{status: http.StatusBadRequest, message: "proxy is disabled"}
+	}
+	return rec, nil
+}
+
+type proxyBindingError struct {
+	status  int
+	message string
+}
+
+func (e proxyBindingError) Error() string { return e.message }
+
+func (h *AdminHandler) writeProxyBindingError(w http.ResponseWriter, err error) {
+	var httpErr proxyBindingError
+	if errors.As(err, &httpErr) {
+		writeJSONError(w, httpErr.status, httpErr.message)
+		return
+	}
+	writeJSONError(w, http.StatusInternalServerError, err.Error())
+}
+
 type createAccountReq struct {
 	ChannelID                      string `json:"channel_id"`
 	Name                           string `json:"name"`
 	Credential                     string `json:"credential"`
+	ProxyID                        string `json:"proxy_id"`
 	SessionMaxConcurrentPerSession *int   `json:"session_max_concurrent_per_session"`
 }
 
@@ -728,6 +870,8 @@ type updateAccountReq struct {
 	QuotaPeriod                         *string        `json:"quota_period"`
 	IsActive                            *bool          `json:"is_active"`
 	Metadata                            map[string]any `json:"metadata"`
+	ProxyID                             *string        `json:"proxy_id"`
+	ClearProxy                          *bool          `json:"clear_proxy"`
 	SessionMaxConcurrentPerSession      *int           `json:"session_max_concurrent_per_session"`
 	ClearSessionMaxConcurrentPerSession *bool          `json:"clear_session_max_concurrent_per_session"`
 }
@@ -799,6 +943,12 @@ func (h *AdminHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 		}
 		metadata = runtimeconfig.SetAccountMaxConcurrentPerSession(metadata, *req.SessionMaxConcurrentPerSession)
 	}
+	var err error
+	metadata, err = h.applyProxyBinding(r.Context(), req.ChannelID, metadata, req.ProxyID, req.ProxyID != "", false)
+	if err != nil {
+		h.writeProxyBindingError(w, err)
+		return
+	}
 	rec := &accounts.Record{
 		ChannelID:  req.ChannelID,
 		Name:       name,
@@ -810,7 +960,12 @@ func (h *AdminHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusCreated, accountViewForRecord(rec))
+	view, err := h.accountView(r.Context(), rec)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, view)
 }
 
 func (h *AdminHandler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
@@ -884,6 +1039,17 @@ func (h *AdminHandler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 	if req.Metadata != nil {
 		rec.Metadata = req.Metadata
 	}
+	clearProxy := req.ClearProxy != nil && *req.ClearProxy
+	proxyID := ""
+	proxyProvided := req.ProxyID != nil
+	if req.ProxyID != nil {
+		proxyID = *req.ProxyID
+	}
+	rec.Metadata, err = h.applyProxyBinding(r.Context(), rec.ChannelID, rec.Metadata, proxyID, proxyProvided, clearProxy)
+	if err != nil {
+		h.writeProxyBindingError(w, err)
+		return
+	}
 	if err := applyAccountSessionConfigPatch(
 		rec,
 		req.SessionMaxConcurrentPerSession,
@@ -899,7 +1065,12 @@ func (h *AdminHandler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 	if h.sessions != nil {
 		h.sessions.RefreshAccountPolicy(rec.ID)
 	}
-	writeJSON(w, http.StatusOK, accountViewForRecord(rec))
+	view, err := h.accountView(r.Context(), rec)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (h *AdminHandler) BatchUpdateAccounts(w http.ResponseWriter, r *http.Request) {

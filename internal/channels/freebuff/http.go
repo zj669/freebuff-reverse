@@ -37,7 +37,7 @@ type upstreamRateLimit struct {
 	RecentCount   float64 `json:"recentCount"`
 }
 
-func (a *Adapter) fetchActiveSession(ctx context.Context, tp channels.Transport, baseURL, credential, instanceID string) (upstreamSession, error) {
+func (a *Adapter) fetchActiveSession(ctx context.Context, tp channels.Transport, baseURL, credential, instanceID string, transportProfile channels.TransportProfile) (upstreamSession, error) {
 	headers := sessionHeaders(credential)
 	if instanceID != "" {
 		headers.Set("x-freebuff-instance-id", instanceID)
@@ -47,7 +47,7 @@ func (a *Adapter) fetchActiveSession(ctx context.Context, tp channels.Transport,
 		URL:              joinURL(baseURL, "/api/v1/freebuff/session"),
 		Headers:          headers,
 		Timeout:          30 * time.Second,
-		TransportProfile: freebuffSessionTransportProfile(credential),
+		TransportProfile: mergeFreeBuffProxyProfile(freebuffSessionTransportProfile(credential), transportProfile),
 	})
 	if err != nil {
 		return upstreamSession{}, fmt.Errorf("freebuff: check session: %w", err)
@@ -70,7 +70,7 @@ func (a *Adapter) fetchActiveSession(ctx context.Context, tp channels.Transport,
 	return decoded, nil
 }
 
-func (a *Adapter) joinSession(ctx context.Context, tp channels.Transport, baseURL, credential, model string) (upstreamSession, error) {
+func (a *Adapter) joinSession(ctx context.Context, tp channels.Transport, baseURL, credential, model string, transportProfile channels.TransportProfile) (upstreamSession, error) {
 	headers := sessionHeaders(credential)
 	headers.Set("x-freebuff-model", model)
 	resp, err := a.doSessionRequest(ctx, tp, &channels.OutboundRequest{
@@ -78,7 +78,7 @@ func (a *Adapter) joinSession(ctx context.Context, tp channels.Transport, baseUR
 		URL:              joinURL(baseURL, "/api/v1/freebuff/session"),
 		Headers:          headers,
 		Timeout:          30 * time.Second,
-		TransportProfile: freebuffSessionTransportProfile(credential),
+		TransportProfile: mergeFreeBuffProxyProfile(freebuffSessionTransportProfile(credential), transportProfile),
 	})
 	if err != nil {
 		return upstreamSession{}, fmt.Errorf("freebuff: join session: %w", err)
@@ -95,14 +95,14 @@ func (a *Adapter) joinSession(ctx context.Context, tp channels.Transport, baseUR
 	return decoded, nil
 }
 
-func (a *Adapter) releaseSession(ctx context.Context, tp channels.Transport, baseURL, credential string) (upstreamSession, error) {
+func (a *Adapter) releaseSession(ctx context.Context, tp channels.Transport, baseURL, credential string, transportProfile channels.TransportProfile) (upstreamSession, error) {
 	headers := sessionHeaders(credential)
 	resp, err := a.doSessionRequest(ctx, tp, &channels.OutboundRequest{
 		Method:           http.MethodDelete,
 		URL:              joinURL(baseURL, "/api/v1/freebuff/session"),
 		Headers:          headers,
 		Timeout:          30 * time.Second,
-		TransportProfile: freebuffSessionTransportProfile(credential),
+		TransportProfile: mergeFreeBuffProxyProfile(freebuffSessionTransportProfile(credential), transportProfile),
 	})
 	if err != nil {
 		return upstreamSession{}, fmt.Errorf("freebuff: release session: %w", err)
@@ -132,7 +132,7 @@ func (a *Adapter) doSessionRequest(ctx context.Context, tp channels.Transport, r
 	return tp.Do(ctx, req)
 }
 
-func (a *Adapter) createRun(ctx context.Context, tp channels.Transport, baseURL, credential, model string) (string, error) {
+func (a *Adapter) createRun(ctx context.Context, tp channels.Transport, baseURL, credential, model string, transportProfile channels.TransportProfile) (string, error) {
 	agentID, err := AgentIDForModel(model)
 	if err != nil {
 		return "", err
@@ -142,7 +142,7 @@ func (a *Adapter) createRun(ctx context.Context, tp channels.Transport, baseURL,
 		"agentId":        agentID,
 		"ancestorRunIds": []any{},
 	}
-	resp, err := a.postJSON(ctx, tp, baseURL, credential, "/api/v1/agent-runs", body)
+	resp, err := a.postJSON(ctx, tp, baseURL, credential, "/api/v1/agent-runs", body, transportProfile)
 	if err != nil {
 		return "", err
 	}
@@ -161,7 +161,7 @@ func (a *Adapter) createRun(ctx context.Context, tp channels.Transport, baseURL,
 	return decoded.RunID, nil
 }
 
-func (a *Adapter) recordRunStep(ctx context.Context, tp channels.Transport, baseURL, credential, runID, messageID, status string, stepNumber int, start time.Time) error {
+func (a *Adapter) recordRunStep(ctx context.Context, tp channels.Transport, baseURL, credential, runID, messageID, status string, stepNumber int, start time.Time, transportProfile channels.TransportProfile) error {
 	if runID == "" {
 		return nil
 	}
@@ -176,7 +176,7 @@ func (a *Adapter) recordRunStep(ctx context.Context, tp channels.Transport, base
 	if messageID != "" {
 		body["messageId"] = messageID
 	}
-	resp, err := a.postJSON(ctx, tp, baseURL, credential, "/api/v1/agent-runs/"+runID+"/steps", body)
+	resp, err := a.postJSON(ctx, tp, baseURL, credential, "/api/v1/agent-runs/"+runID+"/steps", body, transportProfile)
 	if err != nil {
 		return err
 	}
@@ -255,7 +255,7 @@ func premiumQuotaExhausted(model string, session upstreamSession, now time.Time)
 	return true
 }
 
-func (a *Adapter) finishRun(ctx context.Context, tp channels.Transport, baseURL, credential, runID, status string, steps int) error {
+func (a *Adapter) finishRun(ctx context.Context, tp channels.Transport, baseURL, credential, runID, status string, steps int, transportProfile channels.TransportProfile) error {
 	body := map[string]any{
 		"action":        "FINISH",
 		"runId":         runID,
@@ -264,7 +264,7 @@ func (a *Adapter) finishRun(ctx context.Context, tp channels.Transport, baseURL,
 		"directCredits": 0,
 		"totalCredits":  0,
 	}
-	resp, err := a.postJSON(ctx, tp, baseURL, credential, "/api/v1/agent-runs", body)
+	resp, err := a.postJSON(ctx, tp, baseURL, credential, "/api/v1/agent-runs", body, transportProfile)
 	if err != nil {
 		return err
 	}
@@ -274,7 +274,7 @@ func (a *Adapter) finishRun(ctx context.Context, tp channels.Transport, baseURL,
 	return nil
 }
 
-func (a *Adapter) postJSON(ctx context.Context, tp channels.Transport, baseURL, credential, path string, body any) (*channels.OutboundResponse, error) {
+func (a *Adapter) postJSON(ctx context.Context, tp channels.Transport, baseURL, credential, path string, body any, transportProfile channels.TransportProfile) (*channels.OutboundResponse, error) {
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("freebuff: marshal json: %w", err)
@@ -285,7 +285,7 @@ func (a *Adapter) postJSON(ctx context.Context, tp channels.Transport, baseURL, 
 		Headers:          codebuffAPIHeaders(credential),
 		Body:             payload,
 		Timeout:          30 * time.Second,
-		TransportProfile: freebuffAPITransportProfile(credential),
+		TransportProfile: mergeFreeBuffProxyProfile(freebuffAPITransportProfile(credential), transportProfile),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("freebuff: post %s: %w", path, err)
@@ -400,13 +400,20 @@ func freebuffReuseKey(prefix, credential string) string {
 	return prefix + ":" + hex.EncodeToString(sum[:8])
 }
 
-func (a *Adapter) fetchMe(ctx context.Context, tp channels.Transport, baseURL, credential string) (meInfo, error) {
+func mergeFreeBuffProxyProfile(base, proxy channels.TransportProfile) channels.TransportProfile {
+	if proxy.ProxyURL != "" {
+		base.ProxyURL = proxy.ProxyURL
+	}
+	return base
+}
+
+func (a *Adapter) fetchMe(ctx context.Context, tp channels.Transport, baseURL, credential string, transportProfile channels.TransportProfile) (meInfo, error) {
 	resp, err := tp.Do(ctx, &channels.OutboundRequest{
 		Method:           http.MethodGet,
 		URL:              joinURL(baseURL, "/api/v1/me?fields=id%2Cemail"),
 		Headers:          sessionHeaders(credential),
 		Timeout:          15 * time.Second,
-		TransportProfile: freebuffAPITransportProfile(credential),
+		TransportProfile: mergeFreeBuffProxyProfile(freebuffAPITransportProfile(credential), transportProfile),
 	})
 	if err != nil {
 		return meInfo{}, fmt.Errorf("freebuff: fetch me: %w", err)
@@ -439,7 +446,7 @@ func buildAdsBody(provider, adsSessionID string, messages []map[string]any, surf
 	return body
 }
 
-func (a *Adapter) doAdsRequest(ctx context.Context, tp channels.Transport, baseURL, credential string, adBody map[string]any) (*channels.OutboundResponse, error) {
+func (a *Adapter) doAdsRequest(ctx context.Context, tp channels.Transport, baseURL, credential string, adBody map[string]any, transportProfile channels.TransportProfile) (*channels.OutboundResponse, error) {
 	payload, err := json.Marshal(adBody)
 	if err != nil {
 		return nil, fmt.Errorf("freebuff: marshal ads: %w", err)
@@ -450,11 +457,11 @@ func (a *Adapter) doAdsRequest(ctx context.Context, tp channels.Transport, baseU
 		Headers:          adsHeaders(credential),
 		Body:             payload,
 		Timeout:          15 * time.Second,
-		TransportProfile: freebuffAPITransportProfile(credential),
+		TransportProfile: mergeFreeBuffProxyProfile(freebuffAPITransportProfile(credential), transportProfile),
 	})
 }
 
-func (a *Adapter) postAdImpression(ctx context.Context, tp channels.Transport, baseURL, credential, impURL, mode string) error {
+func (a *Adapter) postAdImpression(ctx context.Context, tp channels.Transport, baseURL, credential, impURL, mode string, transportProfile channels.TransportProfile) error {
 	body := map[string]any{
 		"impUrl": impURL,
 		"mode":   mode,
@@ -469,7 +476,7 @@ func (a *Adapter) postAdImpression(ctx context.Context, tp channels.Transport, b
 		Headers:          adsHeaders(credential),
 		Body:             payload,
 		Timeout:          15 * time.Second,
-		TransportProfile: freebuffAPITransportProfile(credential),
+		TransportProfile: mergeFreeBuffProxyProfile(freebuffAPITransportProfile(credential), transportProfile),
 	})
 	if err != nil {
 		return fmt.Errorf("freebuff: post impression: %w", err)
@@ -493,20 +500,21 @@ func extractImpressionURL(resp *channels.OutboundResponse) string {
 	return decoded.ImpURL
 }
 
-func (a *Adapter) sendAdsBeforeSession(ctx context.Context, tp channels.Transport, baseURL, credential, adsSessionID string, dp deviceProfile) bool {
+func (a *Adapter) sendAdsBeforeSession(ctx context.Context, tp channels.Transport, baseURL, credential, adsSessionID string, dp deviceProfile, transportProfiles ...channels.TransportProfile) bool {
 	if err := ctx.Err(); err != nil {
 		return false
 	}
 	emptyMsg := []map[string]any{}
 	job := adsJob{
-		stage:        "before_session",
-		transport:    tp,
-		baseURL:      baseURL,
-		credential:   credential,
-		adsSessionID: adsSessionID,
-		device:       dp,
-		messages:     emptyMsg,
-		surface:      "waiting_room",
+		stage:            "before_session",
+		transport:        tp,
+		baseURL:          baseURL,
+		credential:       credential,
+		transportProfile: firstTransportProfile(transportProfiles),
+		adsSessionID:     adsSessionID,
+		device:           dp,
+		messages:         emptyMsg,
+		surface:          "waiting_room",
 	}
 	if a.async.enqueueADS(job) {
 		return true
@@ -515,7 +523,7 @@ func (a *Adapter) sendAdsBeforeSession(ctx context.Context, tp channels.Transpor
 	return false
 }
 
-func (a *Adapter) sendAdsWithMessage(ctx context.Context, tp channels.Transport, baseURL, credential, adsSessionID string, dp deviceProfile, userMessage string) bool {
+func (a *Adapter) sendAdsWithMessage(ctx context.Context, tp channels.Transport, baseURL, credential, adsSessionID string, dp deviceProfile, userMessage string, transportProfiles ...channels.TransportProfile) bool {
 	if userMessage == "" {
 		return false
 	}
@@ -524,13 +532,14 @@ func (a *Adapter) sendAdsWithMessage(ctx context.Context, tp channels.Transport,
 	}
 	msg := []map[string]any{{"role": "user", "content": userMessage}}
 	job := adsJob{
-		stage:        "with_message",
-		transport:    tp,
-		baseURL:      baseURL,
-		credential:   credential,
-		adsSessionID: adsSessionID,
-		device:       dp,
-		messages:     msg,
+		stage:            "with_message",
+		transport:        tp,
+		baseURL:          baseURL,
+		credential:       credential,
+		transportProfile: firstTransportProfile(transportProfiles),
+		adsSessionID:     adsSessionID,
+		device:           dp,
+		messages:         msg,
 	}
 	if a.async.enqueueADS(job) {
 		return true
@@ -539,7 +548,14 @@ func (a *Adapter) sendAdsWithMessage(ctx context.Context, tp channels.Transport,
 	return false
 }
 
-func (a *Adapter) sendHealthz(ctx context.Context, tp channels.Transport, baseURL string) {
+func firstTransportProfile(profiles []channels.TransportProfile) channels.TransportProfile {
+	if len(profiles) == 0 {
+		return channels.TransportProfile{}
+	}
+	return profiles[0]
+}
+
+func (a *Adapter) sendHealthz(ctx context.Context, tp channels.Transport, baseURL string, transportProfile channels.TransportProfile) {
 	h := http.Header{}
 	h.Set("User-Agent", "Bun/1.3.11")
 	h.Set("Accept", "*/*")
@@ -551,17 +567,17 @@ func (a *Adapter) sendHealthz(ctx context.Context, tp channels.Transport, baseUR
 		URL:              joinURL(baseURL, "/api/healthz"),
 		Headers:          h,
 		Timeout:          10 * time.Second,
-		TransportProfile: freebuffAPITransportProfile("healthz"),
+		TransportProfile: mergeFreeBuffProxyProfile(freebuffAPITransportProfile("healthz"), transportProfile),
 	})
 }
 
-func (a *Adapter) createChildRun(ctx context.Context, tp channels.Transport, baseURL, credential, parentRunID string) (string, error) {
+func (a *Adapter) createChildRun(ctx context.Context, tp channels.Transport, baseURL, credential, parentRunID string, transportProfile channels.TransportProfile) (string, error) {
 	body := map[string]any{
 		"action":         "START",
 		"agentId":        "context-pruner",
 		"ancestorRunIds": []string{parentRunID},
 	}
-	resp, err := a.postJSON(ctx, tp, baseURL, credential, "/api/v1/agent-runs", body)
+	resp, err := a.postJSON(ctx, tp, baseURL, credential, "/api/v1/agent-runs", body, transportProfile)
 	if err != nil {
 		return "", err
 	}
@@ -580,11 +596,11 @@ func (a *Adapter) createChildRun(ctx context.Context, tp channels.Transport, bas
 	return decoded.RunID, nil
 }
 
-func (a *Adapter) finishChildRun(ctx context.Context, tp channels.Transport, baseURL, credential, childRunID string) error {
-	return a.finishRun(ctx, tp, baseURL, credential, childRunID, "completed", 1)
+func (a *Adapter) finishChildRun(ctx context.Context, tp channels.Transport, baseURL, credential, childRunID string, transportProfile channels.TransportProfile) error {
+	return a.finishRun(ctx, tp, baseURL, credential, childRunID, "completed", 1, transportProfile)
 }
 
-func (a *Adapter) recordParentStep1(ctx context.Context, tp channels.Transport, baseURL, credential, parentRunID string, childRunIDs []string, start time.Time) error {
+func (a *Adapter) recordParentStep1(ctx context.Context, tp channels.Transport, baseURL, credential, parentRunID string, childRunIDs []string, start time.Time, transportProfile channels.TransportProfile) error {
 	body := map[string]any{
 		"stepNumber":  1,
 		"credits":     0,
@@ -593,7 +609,7 @@ func (a *Adapter) recordParentStep1(ctx context.Context, tp channels.Transport, 
 		"status":      "completed",
 		"startTime":   start.UTC().Format(time.RFC3339Nano),
 	}
-	resp, err := a.postJSON(ctx, tp, baseURL, credential, "/api/v1/agent-runs/"+parentRunID+"/steps", body)
+	resp, err := a.postJSON(ctx, tp, baseURL, credential, "/api/v1/agent-runs/"+parentRunID+"/steps", body, transportProfile)
 	if err != nil {
 		return err
 	}

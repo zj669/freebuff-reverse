@@ -16,6 +16,7 @@ import (
 
 	"any-reverse/internal/channels"
 	"any-reverse/internal/phasetiming"
+	"any-reverse/internal/proxypool"
 )
 
 const (
@@ -73,15 +74,16 @@ type Adapter struct {
 }
 
 type runtime struct {
-	credential   string
-	baseURL      string
-	transport    channels.Transport
-	runID        string
-	parentRunID  string
-	childRunID   string
-	adsSessionID string
-	meProfile    meInfo
-	device       deviceProfile
+	credential       string
+	baseURL          string
+	transport        channels.Transport
+	transportProfile channels.TransportProfile
+	runID            string
+	parentRunID      string
+	childRunID       string
+	adsSessionID     string
+	meProfile        meInfo
+	device           deviceProfile
 }
 
 type meInfo struct {
@@ -218,22 +220,23 @@ func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key s
 	baseURL := a.baseURLFor(acc)
 
 	rt := runtime{
-		credential:   acc.Credential,
-		baseURL:      baseURL,
-		transport:    tp,
-		adsSessionID: generateAdsSessionID(),
-		device:       generateDeviceProfile(),
+		credential:       acc.Credential,
+		baseURL:          baseURL,
+		transport:        tp,
+		transportProfile: accountTransportProfile(acc),
+		adsSessionID:     generateAdsSessionID(),
+		device:           generateDeviceProfile(),
 	}
 
-	session, err := a.fetchActiveSession(ctx, tp, baseURL, acc.Credential, "")
+	session, err := a.fetchActiveSession(ctx, tp, baseURL, acc.Credential, "", rt.transportProfile)
 	if err != nil {
 		return nil, err
 	}
 
-	if me, meErr := a.fetchMe(ctx, tp, baseURL, acc.Credential); meErr == nil {
+	if me, meErr := a.fetchMe(ctx, tp, baseURL, acc.Credential, rt.transportProfile); meErr == nil {
 		rt.meProfile = me
 	}
-	_ = a.sendAdsBeforeSession(ctx, tp, baseURL, acc.Credential, rt.adsSessionID, rt.device)
+	_ = a.sendAdsBeforeSession(ctx, tp, baseURL, acc.Credential, rt.adsSessionID, rt.device, rt.transportProfile)
 
 	if session.Status == "active" && session.InstanceID != "" {
 		if session.Model == model {
@@ -250,10 +253,10 @@ func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key s
 			}
 			return nil, channels.AccountUnavailablef("freebuff: active session model %q is not reclaimable for requested %q", session.Model, model)
 		}
-		if _, err := a.releaseSession(ctx, tp, baseURL, acc.Credential); err != nil {
+		if _, err := a.releaseSession(ctx, tp, baseURL, acc.Credential, rt.transportProfile); err != nil {
 			return nil, channels.AccountUnavailablef("freebuff: release unlimited session model %q for requested %q: %v", session.Model, model, err)
 		}
-		afterRelease, err := a.fetchActiveSession(ctx, tp, baseURL, acc.Credential, "")
+		afterRelease, err := a.fetchActiveSession(ctx, tp, baseURL, acc.Credential, "", rt.transportProfile)
 		if err != nil {
 			return nil, channels.AccountUnavailablef("freebuff: verify released session model %q for requested %q: %v", session.Model, model, err)
 		}
@@ -269,7 +272,7 @@ func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key s
 		return nil, channels.AccountUnavailablef("freebuff: premium session quota exhausted for model %q", model)
 	}
 
-	created, err := a.joinSession(ctx, tp, baseURL, acc.Credential, model)
+	created, err := a.joinSession(ctx, tp, baseURL, acc.Credential, model, rt.transportProfile)
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +295,7 @@ func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key s
 		a.scheduler.observeSession(acc.ID, model, created, state)
 	}
 	a.setRuntime(acc.ID, key, rt)
-	a.sendHealthz(ctx, tp, baseURL)
+	a.sendHealthz(ctx, tp, baseURL, rt.transportProfile)
 	return state, nil
 }
 
@@ -329,7 +332,8 @@ func (a *Adapter) RefreshAccountState(ctx context.Context, acc channels.Account,
 		return nil, fmt.Errorf("freebuff: account %q has empty credential", acc.ID)
 	}
 	baseURL := a.baseURLFor(acc)
-	session, err := a.fetchActiveSession(ctx, tp, baseURL, acc.Credential, "")
+	transportProfile := accountTransportProfile(acc)
+	session, err := a.fetchActiveSession(ctx, tp, baseURL, acc.Credential, "", transportProfile)
 	if err != nil {
 		return nil, err
 	}
@@ -378,7 +382,7 @@ func (a *Adapter) PrepareOutbound(ctx context.Context, lease *channels.Lease, in
 
 	userMsg := extractUserMessage(body)
 	adsStarted := time.Now()
-	adsQueued := a.sendAdsWithMessage(ctx, rt.transport, rt.baseURL, rt.credential, rt.adsSessionID, rt.device, userMsg)
+	adsQueued := a.sendAdsWithMessage(ctx, rt.transport, rt.baseURL, rt.credential, rt.adsSessionID, rt.device, userMsg, rt.transportProfile)
 	recordFreeBuffPhase(ctx, "freebuff_ads_ms", adsStarted)
 	recordFreeBuffPhase(ctx, "freebuff_ads_enqueue_ms", adsStarted)
 	if userMsg != "" {
@@ -387,14 +391,14 @@ func (a *Adapter) PrepareOutbound(ctx context.Context, lease *channels.Lease, in
 	}
 
 	runSetupStarted := time.Now()
-	parentRunID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model)
+	parentRunID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model, rt.transportProfile)
 	if err != nil {
 		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
 	rt.parentRunID = parentRunID
 
-	childRunID, err := a.createChildRun(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID)
+	childRunID, err := a.createChildRun(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID, rt.transportProfile)
 	if err != nil {
 		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
@@ -402,16 +406,16 @@ func (a *Adapter) PrepareOutbound(ctx context.Context, lease *channels.Lease, in
 	rt.childRunID = childRunID
 
 	childStart := time.Now()
-	if err := a.recordRunStep(ctx, rt.transport, rt.baseURL, rt.credential, childRunID, "", "completed", 1, childStart); err != nil {
+	if err := a.recordRunStep(ctx, rt.transport, rt.baseURL, rt.credential, childRunID, "", "completed", 1, childStart, rt.transportProfile); err != nil {
 		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
-	if err := a.finishChildRun(ctx, rt.transport, rt.baseURL, rt.credential, childRunID); err != nil {
+	if err := a.finishChildRun(ctx, rt.transport, rt.baseURL, rt.credential, childRunID, rt.transportProfile); err != nil {
 		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
 
-	if err := a.recordParentStep1(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID, []string{childRunID}, childStart); err != nil {
+	if err := a.recordParentStep1(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID, []string{childRunID}, childStart, rt.transportProfile); err != nil {
 		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
@@ -432,7 +436,7 @@ func (a *Adapter) PrepareOutbound(ctx context.Context, lease *channels.Lease, in
 		URL:              joinURL(rt.baseURL, "/api/v1/chat/completions"),
 		Headers:          codebuffHeaders(rt.credential),
 		Body:             payload,
-		TransportProfile: freebuffChatTransportProfile(),
+		TransportProfile: rt.applyTransportProfile(freebuffChatTransportProfile()),
 	}, nil
 }
 
@@ -482,7 +486,7 @@ func (a *Adapter) PrepareStreamOutbound(ctx context.Context, lease *channels.Lea
 
 	userMsg := extractUserMessage(body)
 	adsStarted := time.Now()
-	adsQueued := a.sendAdsWithMessage(ctx, rt.transport, rt.baseURL, rt.credential, rt.adsSessionID, rt.device, userMsg)
+	adsQueued := a.sendAdsWithMessage(ctx, rt.transport, rt.baseURL, rt.credential, rt.adsSessionID, rt.device, userMsg, rt.transportProfile)
 	recordFreeBuffPhase(ctx, "freebuff_ads_ms", adsStarted)
 	recordFreeBuffPhase(ctx, "freebuff_ads_enqueue_ms", adsStarted)
 	if userMsg != "" {
@@ -491,14 +495,14 @@ func (a *Adapter) PrepareStreamOutbound(ctx context.Context, lease *channels.Lea
 	}
 
 	runSetupStarted := time.Now()
-	parentRunID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model)
+	parentRunID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model, rt.transportProfile)
 	if err != nil {
 		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
 	rt.parentRunID = parentRunID
 
-	childRunID, err := a.createChildRun(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID)
+	childRunID, err := a.createChildRun(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID, rt.transportProfile)
 	if err != nil {
 		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
@@ -506,16 +510,16 @@ func (a *Adapter) PrepareStreamOutbound(ctx context.Context, lease *channels.Lea
 	rt.childRunID = childRunID
 
 	childStart := time.Now()
-	if err := a.recordRunStep(ctx, rt.transport, rt.baseURL, rt.credential, childRunID, "", "completed", 1, childStart); err != nil {
+	if err := a.recordRunStep(ctx, rt.transport, rt.baseURL, rt.credential, childRunID, "", "completed", 1, childStart, rt.transportProfile); err != nil {
 		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
-	if err := a.finishChildRun(ctx, rt.transport, rt.baseURL, rt.credential, childRunID); err != nil {
+	if err := a.finishChildRun(ctx, rt.transport, rt.baseURL, rt.credential, childRunID, rt.transportProfile); err != nil {
 		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
 
-	if err := a.recordParentStep1(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID, []string{childRunID}, childStart); err != nil {
+	if err := a.recordParentStep1(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID, []string{childRunID}, childStart, rt.transportProfile); err != nil {
 		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
 		return nil, err
 	}
@@ -538,7 +542,7 @@ func (a *Adapter) PrepareStreamOutbound(ctx context.Context, lease *channels.Lea
 		URL:              joinURL(rt.baseURL, "/api/v1/chat/completions"),
 		Headers:          headers,
 		Body:             payload,
-		TransportProfile: freebuffChatTransportProfile(),
+		TransportProfile: rt.applyTransportProfile(freebuffChatTransportProfile()),
 	}, nil
 }
 
@@ -602,13 +606,14 @@ func (a *Adapter) Finalize(ctx context.Context, lease *channels.Lease, outcome c
 	status := "failed"
 	steps := 2
 	job := finalizeJob{
-		transport:  rt.transport,
-		baseURL:    rt.baseURL,
-		credential: rt.credential,
-		runID:      runID,
-		status:     status,
-		steps:      steps,
-		startedAt:  time.Now(),
+		transport:        rt.transport,
+		baseURL:          rt.baseURL,
+		credential:       rt.credential,
+		transportProfile: rt.transportProfile,
+		runID:            runID,
+		status:           status,
+		steps:            steps,
+		startedAt:        time.Now(),
 	}
 	if outcome.Err == nil && outcome.Class == channels.ClassOk && outcome.Status >= 200 && outcome.Status < 300 {
 		status = "completed"
@@ -631,6 +636,14 @@ func (a *Adapter) Finalize(ctx context.Context, lease *channels.Lease, outcome c
 		return fmt.Errorf("freebuff: finalize inline fallback: %w", err)
 	}
 	return nil
+}
+
+func accountTransportProfile(acc channels.Account) channels.TransportProfile {
+	return proxypool.ApplyTransportProfile(acc.Metadata, channels.TransportProfile{})
+}
+
+func (rt runtime) applyTransportProfile(profile channels.TransportProfile) channels.TransportProfile {
+	return proxypool.MergeTransportProfile(profile, rt.transportProfile)
 }
 
 func responseMessageID(resp *channels.OutboundResponse) string {

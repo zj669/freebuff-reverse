@@ -72,7 +72,23 @@ def require(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
-def create_account(client: Client, suffix: str) -> dict[str, Any]:
+def create_proxy(client: Client) -> dict[str, Any]:
+    proxy = client.json(
+        "POST",
+        "/api/admin/freebuff/proxies",
+        {
+            "name": "verify-proxy",
+            "proxy_url": "http://verify-user:verify-pass@127.0.0.1:65535",
+            "notes": "smoke test",
+        },
+    )
+    require(proxy.get("id"), "created proxy did not include id")
+    require(proxy.get("is_active") is True, "created proxy should be active")
+    require("verify-pass" not in proxy.get("url_redacted", ""), "proxy password leaked")
+    return proxy
+
+
+def create_account(client: Client, suffix: str, proxy_id: str | None = None) -> dict[str, Any]:
     credential = {
         "authToken": f"verify-token-{suffix}-{int(time.time())}",
         "user": {
@@ -81,19 +97,22 @@ def create_account(client: Client, suffix: str) -> dict[str, Any]:
             "email": f"verify-{suffix}@example.test",
         },
     }
-    account = client.json(
-        "POST",
-        "/api/admin/accounts",
-        {
-            "channel_id": "freebuff",
-            "name": f"verify-{suffix}",
-            "credential": json.dumps(credential),
-            "session_max_concurrent_per_session": 2,
-        },
-    )
+    payload: dict[str, Any] = {
+        "channel_id": "freebuff",
+        "name": f"verify-{suffix}",
+        "credential": json.dumps(credential),
+        "session_max_concurrent_per_session": 2,
+    }
+    if proxy_id:
+        payload["proxy_id"] = proxy_id
+    account = client.json("POST", "/api/admin/accounts", payload)
     require(account.get("id"), "created account did not include id")
     require(account.get("channel_id") == "freebuff", "created account channel mismatch")
     require(account.get("is_active") is True, "created account should be active")
+    if proxy_id:
+        binding = account.get("proxy_binding") or {}
+        require(binding.get("proxy_id") == proxy_id, "created account proxy binding mismatch")
+        require(binding.get("status") == "active", "created account proxy binding inactive")
     return account
 
 
@@ -117,17 +136,32 @@ def main() -> int:
         "freebuff channel was not registered",
     )
 
-    first = create_account(client, "a")
+    proxy = create_proxy(client)
+
+    proxies = client.json("GET", "/api/admin/freebuff/proxies")
+    require(any(item.get("id") == proxy["id"] for item in proxies), "created proxy missing from list")
+
+    first = create_account(client, "a", proxy["id"])
     second = create_account(client, "b")
     account_ids = {first["id"], second["id"]}
 
     accounts = client.json("GET", "/api/admin/accounts?channel=freebuff")
     returned_ids = {item.get("id") for item in accounts}
     require(account_ids <= returned_ids, "created accounts were not returned by account list")
+    account_by_id = {item.get("id"): item for item in accounts}
+    require(
+        (account_by_id[first["id"]].get("proxy_binding") or {}).get("proxy_id") == proxy["id"],
+        "generic account list did not include proxy binding",
+    )
 
     freebuff_accounts = client.json("GET", "/api/admin/freebuff/accounts")
     freebuff_ids = {item.get("id") for item in freebuff_accounts}
     require(account_ids <= freebuff_ids, "created accounts were not returned by FreeBuff list")
+    freebuff_by_id = {item.get("id"): item for item in freebuff_accounts}
+    require(
+        (freebuff_by_id[first["id"]].get("proxy_binding") or {}).get("status") == "active",
+        "FreeBuff account list did not include active proxy binding",
+    )
 
     scheduler = client.json("GET", "/api/admin/freebuff/scheduler")
     require(isinstance(scheduler.get("accounts"), list), "scheduler accounts missing")
@@ -156,6 +190,7 @@ def main() -> int:
 
     summary = {
         "base_url": BASE_URL,
+        "created_proxy": proxy["id"],
         "created_accounts": sorted(account_ids),
         "scheduler_accounts": len(scheduler["accounts"]),
         "models": len(models["data"]),

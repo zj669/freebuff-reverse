@@ -18,6 +18,7 @@ import (
 	"any-reverse/internal/channels"
 	"any-reverse/internal/freebuffstate"
 	"any-reverse/internal/logs"
+	"any-reverse/internal/proxypool"
 	"any-reverse/internal/session"
 	"any-reverse/internal/storage"
 )
@@ -30,6 +31,12 @@ type fakeCredentialImportAdapter struct {
 	lastRefreshAccount channels.Account
 	schedulerAccounts  int
 	schedulerSessions  int
+}
+
+type fakeTransport struct{}
+
+func (fakeTransport) Do(context.Context, *channels.OutboundRequest) (*channels.OutboundResponse, error) {
+	return &channels.OutboundResponse{Status: http.StatusOK, Headers: http.Header{}}, nil
 }
 
 func (a *fakeCredentialImportAdapter) ID() string { return a.id }
@@ -207,6 +214,130 @@ func TestAdminAuthKeyEndpointsCreateListAndDelete(t *testing.T) {
 	handler.DeleteAuthKey(deleteRec, deleteReq)
 	if deleteRec.Code != http.StatusNoContent {
 		t.Fatalf("delete status = %d body=%s", deleteRec.Code, deleteRec.Body.String())
+	}
+}
+
+func TestProxyPoolCreateAndAccountBindingAreRedacted(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "proxy-binding-api.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	accountRepo := accounts.NewRepo(db)
+	proxyRepo := proxypool.NewRepo(db)
+	registry := channels.NewRegistry()
+	if err := registry.Register(&fakeCredentialImportAdapter{id: freebuffstate.ChannelID}); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	handler := NewAdminHandler(
+		registry,
+		accounts.NewPool(accountRepo),
+		nil,
+		nil,
+		nil,
+		nil,
+		WithProxyPoolRepo(proxyRepo),
+	)
+
+	createProxyReq := httptest.NewRequest(http.MethodPost, "/api/admin/freebuff/proxies", strings.NewReader(`{
+		"name":"HK 01",
+		"proxy_url":"http://user:secret@example.com:7890",
+		"notes":"ops"
+	}`))
+	createProxyRec := httptest.NewRecorder()
+	handler.CreateFreeBuffProxy(createProxyRec, createProxyReq)
+	if createProxyRec.Code != http.StatusCreated {
+		t.Fatalf("create proxy status = %d body=%s", createProxyRec.Code, createProxyRec.Body.String())
+	}
+	if strings.Contains(createProxyRec.Body.String(), "secret") {
+		t.Fatalf("proxy response leaked password: %s", createProxyRec.Body.String())
+	}
+	var proxy proxyEntryView
+	if err := json.Unmarshal(createProxyRec.Body.Bytes(), &proxy); err != nil {
+		t.Fatalf("decode proxy: %v", err)
+	}
+	if proxy.ID == "" || proxy.URLRedacted != "http://user:***@example.com:7890" {
+		t.Fatalf("proxy view = %+v", proxy)
+	}
+
+	credential := `{"authToken":"token-1","user":{"id":"u1","name":"Ada","email":"ada@example.com"}}`
+	createAccountReq := httptest.NewRequest(http.MethodPost, "/api/admin/accounts", strings.NewReader(fmt.Sprintf(`{
+		"channel_id":"freebuff",
+		"credential":%q,
+		"proxy_id":%q
+	}`, credential, proxy.ID)))
+	createAccountRec := httptest.NewRecorder()
+	handler.CreateAccount(createAccountRec, createAccountReq)
+	if createAccountRec.Code != http.StatusCreated {
+		t.Fatalf("create account status = %d body=%s", createAccountRec.Code, createAccountRec.Body.String())
+	}
+	if strings.Contains(createAccountRec.Body.String(), "secret") || strings.Contains(createAccountRec.Body.String(), "_proxy_url") {
+		t.Fatalf("account response leaked proxy secret/runtime URL: %s", createAccountRec.Body.String())
+	}
+	var account accountView
+	if err := json.Unmarshal(createAccountRec.Body.Bytes(), &account); err != nil {
+		t.Fatalf("decode account: %v", err)
+	}
+	if account.ProxyBinding == nil || account.ProxyBinding.ProxyID != proxy.ID || account.ProxyBinding.Status != "active" {
+		t.Fatalf("proxy binding = %+v", account.ProxyBinding)
+	}
+	if got, _ := proxypool.ProxyIDFromMetadata(account.Metadata); got != proxy.ID {
+		t.Fatalf("metadata proxy_id = %q, want %q", got, proxy.ID)
+	}
+}
+
+func TestRefreshFreeBuffAccountAppliesBoundProxy(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "proxy-refresh-api.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	accountRepo := accounts.NewRepo(db)
+	proxyRepo := proxypool.NewRepo(db)
+	proxy := &proxypool.Record{
+		Name:     "HK 01",
+		ProxyURL: "http://user:secret@example.com:7890",
+		IsActive: true,
+	}
+	if err := proxyRepo.Create(proxy); err != nil {
+		t.Fatalf("create proxy: %v", err)
+	}
+	account := &accounts.Record{
+		ChannelID:  freebuffstate.ChannelID,
+		Name:       "Ada",
+		Credential: "secret-token",
+		IsActive:   true,
+		Metadata:   map[string]any{proxypool.MetadataProxyID: proxy.ID},
+	}
+	if err := accountRepo.Create(account); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	adapter := &fakeCredentialImportAdapter{id: freebuffstate.ChannelID}
+	registry := channels.NewRegistry()
+	if err := registry.Register(adapter); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	handler := NewAdminHandler(
+		registry,
+		accounts.NewPool(accountRepo),
+		nil,
+		nil,
+		nil,
+		fakeTransport{},
+		WithFreeBuffStateRepo(freebuffstate.NewRepo(db)),
+		WithProxyPoolRepo(proxyRepo),
+	)
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/freebuff/accounts/"+account.ID+"/refresh", nil)
+	req.SetPathValue("id", account.ID)
+	rec := httptest.NewRecorder()
+	handler.RefreshFreeBuffAccount(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("refresh status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := proxypool.ProxyURLFromMetadata(adapter.lastRefreshAccount.Metadata); got != proxy.ProxyURL {
+		t.Fatalf("refresh proxy URL = %q, want %q", got, proxy.ProxyURL)
 	}
 }
 

@@ -26,6 +26,22 @@ CREATE TABLE IF NOT EXISTS accounts (
 
 CREATE INDEX IF NOT EXISTS idx_accounts_channel ON accounts(channel_id, is_active);
 
+CREATE TABLE IF NOT EXISTS proxy_entries (
+    id            TEXT PRIMARY KEY,
+    name          TEXT NOT NULL,
+    proxy_url_enc TEXT NOT NULL,
+    scheme        TEXT NOT NULL,
+    host          TEXT NOT NULL,
+    port          INTEGER,
+    username      TEXT,
+    is_active     INTEGER NOT NULL DEFAULT 1,
+    notes         TEXT,
+    created_at    INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_proxy_entries_active_created ON proxy_entries(is_active, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS request_logs (
     id              TEXT PRIMARY KEY,
     channel_id      TEXT NOT NULL,

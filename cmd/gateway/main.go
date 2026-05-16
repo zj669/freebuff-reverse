@@ -20,6 +20,7 @@ import (
 	"any-reverse/internal/logs"
 	"any-reverse/internal/metrics"
 	"any-reverse/internal/orchestration"
+	"any-reverse/internal/proxypool"
 	"any-reverse/internal/runtimeconfig"
 	"any-reverse/internal/session"
 	"any-reverse/internal/storage"
@@ -51,6 +52,8 @@ func main() {
 	pool := accounts.NewPool(accountRepo)
 	channelConfigRepo := channelconfig.NewRepo(db)
 	freebuffStateRepo := freebuffstate.NewRepo(db)
+	proxyPoolRepo := proxypool.NewRepo(db)
+	proxyResolver := proxypool.NewResolver(proxyPoolRepo)
 	authKeyRepo := authkeys.NewRepo(db)
 	policyResolver := runtimeconfig.NewResolver(channelConfigRepo, accountRepo)
 
@@ -61,10 +64,11 @@ func main() {
 	)
 
 	sm := session.NewManager(registry, pool, tp, session.Config{
-		WaitOnFull:    cfg.WaitOnFull,
-		ReapInterval:  30 * time.Second,
-		Resolver:      policyResolver,
-		StateRecorder: freebuffStateRepo,
+		WaitOnFull:              cfg.WaitOnFull,
+		ReapInterval:            30 * time.Second,
+		Resolver:                policyResolver,
+		StateRecorder:           freebuffStateRepo,
+		AccountMetadataResolver: proxyResolver,
 	})
 
 	logRepo := logs.NewRepo(db)
@@ -81,6 +85,7 @@ func main() {
 		tp,
 		api.WithChannelConfigRepo(channelConfigRepo),
 		api.WithFreeBuffStateRepo(freebuffStateRepo),
+		api.WithProxyPoolRepo(proxyPoolRepo),
 		api.WithAuthKeysRepo(authKeyRepo),
 		api.WithFreeBuffAutoLoginConfig(
 			cfg.DBPath,

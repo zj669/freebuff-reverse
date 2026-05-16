@@ -26,26 +26,28 @@ type asyncSideEffects struct {
 }
 
 type adsJob struct {
-	stage        string
-	transport    channels.Transport
-	baseURL      string
-	credential   string
-	adsSessionID string
-	device       deviceProfile
-	messages     []map[string]any
-	surface      string
+	stage            string
+	transport        channels.Transport
+	baseURL          string
+	credential       string
+	transportProfile channels.TransportProfile
+	adsSessionID     string
+	device           deviceProfile
+	messages         []map[string]any
+	surface          string
 }
 
 type finalizeJob struct {
-	transport  channels.Transport
-	baseURL    string
-	credential string
-	runID      string
-	status     string
-	steps      int
-	messageID  string
-	recordStep bool
-	startedAt  time.Time
+	transport        channels.Transport
+	baseURL          string
+	credential       string
+	transportProfile channels.TransportProfile
+	runID            string
+	status           string
+	steps            int
+	messageID        string
+	recordStep       bool
+	startedAt        time.Time
 }
 
 func newAsyncSideEffects(adsQueueSize, finalizeQueueSize int) *asyncSideEffects {
@@ -148,14 +150,14 @@ func (j adsJob) run(ctx context.Context, a *Adapter) error {
 	}
 	var errs []error
 	for _, provider := range []string{"gravity", "zeroclick"} {
-		resp, err := a.doAdsRequest(ctx, j.transport, j.baseURL, j.credential, buildAdsBody(provider, j.adsSessionID, j.messages, j.surface, j.device))
+		resp, err := a.doAdsRequest(ctx, j.transport, j.baseURL, j.credential, buildAdsBody(provider, j.adsSessionID, j.messages, j.surface, j.device), j.transportProfile)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		if provider == "zeroclick" {
 			if impURL := extractImpressionURL(resp); impURL != "" {
-				if err := a.postAdImpression(ctx, j.transport, j.baseURL, j.credential, impURL, "LITE"); err != nil {
+				if err := a.postAdImpression(ctx, j.transport, j.baseURL, j.credential, impURL, "LITE", j.transportProfile); err != nil {
 					errs = append(errs, err)
 				}
 			}
@@ -168,13 +170,13 @@ func (j finalizeJob) run(ctx context.Context, a *Adapter) error {
 	if j.transport == nil || j.runID == "" {
 		return nil
 	}
-	a.sendHealthz(ctx, j.transport, j.baseURL)
+	a.sendHealthz(ctx, j.transport, j.baseURL, j.transportProfile)
 	if j.recordStep {
 		if err := j.recordStep2(ctx, a); err != nil {
 			return err
 		}
 	}
-	if err := a.finishRun(ctx, j.transport, j.baseURL, j.credential, j.runID, j.status, j.steps); err != nil {
+	if err := a.finishRun(ctx, j.transport, j.baseURL, j.credential, j.runID, j.status, j.steps, j.transportProfile); err != nil {
 		return err
 	}
 	return nil
@@ -192,7 +194,7 @@ func (j finalizeJob) recordStep2(ctx context.Context, a *Adapter) error {
 	if j.messageID != "" {
 		body["messageId"] = j.messageID
 	}
-	resp, err := a.postJSON(ctx, j.transport, j.baseURL, j.credential, "/api/v1/agent-runs/"+j.runID+"/steps", body)
+	resp, err := a.postJSON(ctx, j.transport, j.baseURL, j.credential, "/api/v1/agent-runs/"+j.runID+"/steps", body, j.transportProfile)
 	if err != nil {
 		return err
 	}

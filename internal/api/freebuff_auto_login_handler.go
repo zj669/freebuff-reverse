@@ -30,6 +30,7 @@ type freeBuffGitHubAutoLoginReq struct {
 	Credentials          string `json:"credentials"`
 	Browser              string `json:"browser,omitempty"`
 	Proxy                string `json:"proxy,omitempty"`
+	ProxyID              string `json:"proxy_id,omitempty"`
 	Headless             *bool  `json:"headless,omitempty"`
 	TimeoutSeconds       int    `json:"timeout_seconds,omitempty"`
 	ManualTimeoutSeconds int    `json:"manual_timeout_seconds,omitempty"`
@@ -85,6 +86,15 @@ func (h *AdminHandler) FreeBuffGitHubAutoLogin(w http.ResponseWriter, r *http.Re
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if strings.TrimSpace(req.ProxyID) != "" {
+		proxy, err := h.activeProxyRecord(r.Context(), req.ProxyID)
+		if err != nil {
+			h.writeProxyBindingError(w, err)
+			return
+		}
+		req.ProxyID = proxy.ID
+		req.Proxy = proxy.ProxyURL
+	}
 
 	result, err := h.runFreeBuffGitHubAutoLogin(r.Context(), req, len(items))
 	if err != nil {
@@ -109,6 +119,8 @@ func (h *AdminHandler) FreeBuffGitHubAutoLogin(w http.ResponseWriter, r *http.Re
 
 func normalizeFreeBuffAutoLoginReq(req *freeBuffGitHubAutoLoginReq) error {
 	req.Browser = strings.TrimSpace(req.Browser)
+	req.ProxyID = strings.TrimSpace(req.ProxyID)
+	req.Proxy = strings.TrimSpace(req.Proxy)
 	if req.Browser == "" {
 		req.Browser = defaultFreeBuffAutoLoginBrowser
 	}
@@ -153,6 +165,9 @@ func (h *AdminHandler) runFreeBuffGitHubAutoLogin(ctx context.Context, req freeB
 	}
 	if strings.TrimSpace(req.Proxy) != "" {
 		args = append(args, "--proxy", strings.TrimSpace(req.Proxy))
+	}
+	if strings.TrimSpace(req.ProxyID) != "" {
+		args = append(args, "--proxy-id", strings.TrimSpace(req.ProxyID))
 	}
 	if req.SkipRefresh {
 		args = append(args, "--skip-refresh")

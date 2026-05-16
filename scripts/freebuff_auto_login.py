@@ -816,6 +816,7 @@ def upsert_account(
     *,
     priority: int,
     rpm_limit: int | None,
+    proxy_id: str | None,
 ) -> tuple[str, bool]:
     now = int(time.time())
     name = first_text(result.name, result.email, spec.username)
@@ -831,6 +832,8 @@ def upsert_account(
         metadata["github_user_name"] = result.name
     if result.email:
         metadata["github_user_email"] = result.email
+    if proxy_id:
+        metadata["proxy_id"] = proxy_id
 
     existing = find_existing_account(conn, spec.username, result)
     if existing:
@@ -1169,6 +1172,7 @@ def process_account(args: argparse.Namespace, conn: sqlite3.Connection, spec: Ac
         code,
         priority=args.priority,
         rpm_limit=args.rpm_limit,
+        proxy_id=args.proxy_id,
     )
     refreshed = False
     if not args.skip_refresh:
@@ -1201,6 +1205,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--browser", choices=("camoufox", "playwright"), default="camoufox")
     parser.add_argument("--proxy", help="Optional proxy URL, e.g. http://127.0.0.1:7897")
+    parser.add_argument("--proxy-id", help="Proxy pool entry ID to bind imported accounts to.")
     parser.add_argument("--headless", dest="headless", action="store_true", default=True)
     parser.add_argument("--headed", dest="headless", action="store_false")
     parser.add_argument("--timeout", type=int, default=240, help="Per-account timeout seconds.")

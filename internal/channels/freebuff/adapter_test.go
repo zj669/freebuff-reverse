@@ -15,6 +15,7 @@ import (
 
 	"any-reverse/internal/channels"
 	"any-reverse/internal/phasetiming"
+	"any-reverse/internal/proxypool"
 )
 
 type recordedRequest struct {
@@ -525,6 +526,51 @@ func TestCreateSessionRejectsUnsupportedModelBeforeJoin(t *testing.T) {
 	}
 	if len(tp.requests) != 0 {
 		t.Fatalf("expected no upstream requests, got %d", len(tp.requests))
+	}
+}
+
+func TestAccountProxyMetadataAppliedToSessionAndOutboundProfiles(t *testing.T) {
+	const proxyURL = "http://user:pass@127.0.0.1:7890"
+	a := New(WithBaseURL("https://codebuff.test"))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(req *channels.OutboundRequest, _ int) (*channels.OutboundResponse, error) {
+		if got := req.TransportProfile.ProxyURL; got != proxyURL {
+			t.Fatalf("proxy URL for %s %s = %q, want %q", req.Method, req.URL, got, proxyURL)
+		}
+		path := mustPath(t, req.URL)
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session":
+			return &channels.OutboundResponse{Status: http.StatusNoContent, Headers: http.Header{}}, nil
+		case req.Method == http.MethodPost && path == "/api/v1/freebuff/session":
+			return jsonResponse(200, map[string]any{
+				"status":     "active",
+				"instanceId": "inst-proxy",
+				"model":      "minimax/minimax-m2.7",
+			}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(string(req.Body), "base2-free"):
+			return jsonResponse(200, map[string]any{"runId": "run-proxy"}), nil
+		}
+		return nil, errors.New("unexpected request")
+	}
+	acc := account()
+	acc.Metadata = map[string]any{proxypool.MetadataProxyURL: proxyURL}
+	state, err := a.CreateSession(context.Background(), acc, "freebuff|minimax/minimax-m2.7", tp)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	lease := channels.NewLease("sess-proxy", acc.ID, ID, "freebuff|minimax/minimax-m2.7", state, func(channels.Verdict) {})
+	out, err := a.PrepareOutbound(context.Background(), lease, &channels.InboundRequest{
+		ChannelID: ID,
+		Method:    http.MethodPost,
+		Path:      "/v1/chat/completions",
+		Headers:   http.Header{},
+		Body:      []byte(`{"model":"minimax-m2.7","messages":[{"role":"user","content":"hi"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("prepare outbound: %v", err)
+	}
+	if got := out.TransportProfile.ProxyURL; got != proxyURL {
+		t.Fatalf("chat proxy URL = %q, want %q", got, proxyURL)
 	}
 }
 

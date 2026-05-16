@@ -66,6 +66,8 @@ CREATE TABLE request_logs (
 		{table: "accounts", column: "quota_period"},
 		{table: "accounts", column: "quota_used"},
 		{table: "accounts", column: "quota_period_start"},
+		{table: "proxy_entries", column: "proxy_url_enc"},
+		{table: "proxy_entries", column: "is_active"},
 		{table: "freebuff_account_state", column: "last_sync_at"},
 		{table: "freebuff_quota_snapshots", column: "reset_at"},
 		{table: "freebuff_upstream_sessions", column: "expires_at"},

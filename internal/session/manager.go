@@ -21,10 +21,11 @@ var (
 )
 
 type Config struct {
-	WaitOnFull    bool
-	ReapInterval  time.Duration
-	Resolver      RuntimePolicyResolver
-	StateRecorder StateRecorder
+	WaitOnFull              bool
+	ReapInterval            time.Duration
+	Resolver                RuntimePolicyResolver
+	StateRecorder           StateRecorder
+	AccountMetadataResolver AccountMetadataResolver
 }
 
 type RuntimePolicy struct {
@@ -34,6 +35,10 @@ type RuntimePolicy struct {
 
 type RuntimePolicyResolver interface {
 	ResolveSessionPolicy(channelID, accountID string, fallback RuntimePolicy) RuntimePolicy
+}
+
+type AccountMetadataResolver interface {
+	ResolveAccountMetadata(ctx context.Context, account channels.Account) (map[string]any, error)
 }
 
 type StateEvent struct {
@@ -246,6 +251,21 @@ func (m *Manager) createAndRegister(
 				return nil, fmt.Errorf("%w: %w", accounts.ErrNoEligibleAccount, lastUnavailable)
 			}
 			return nil, err
+		}
+
+		if m.cfg.AccountMetadataResolver != nil {
+			metadata, err := m.cfg.AccountMetadataResolver.ResolveAccountMetadata(ctx, acc)
+			if err != nil {
+				releaseSlot()
+				err = fmt.Errorf("session: account metadata: %w", err)
+				if errors.Is(err, channels.ErrAccountUnavailable) {
+					excluded[acc.ID] = struct{}{}
+					lastUnavailable = err
+					continue
+				}
+				return nil, err
+			}
+			acc.Metadata = metadata
 		}
 
 		if flow := adapter.AuthFlow(); flow != nil {
