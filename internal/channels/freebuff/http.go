@@ -36,15 +36,16 @@ type upstreamRateLimit struct {
 }
 
 func (a *Adapter) fetchActiveSession(ctx context.Context, tp channels.Transport, baseURL, credential, instanceID string) (upstreamSession, error) {
-	headers := codebuffHeaders(credential)
+	headers := sessionHeaders(credential)
 	if instanceID != "" {
 		headers.Set("x-freebuff-instance-id", instanceID)
 	}
-	resp, err := tp.Do(ctx, &channels.OutboundRequest{
-		Method:  http.MethodGet,
-		URL:     joinURL(baseURL, "/api/v1/freebuff/session"),
-		Headers: headers,
-		Timeout: 30 * time.Second,
+	resp, err := a.doSessionRequest(ctx, tp, &channels.OutboundRequest{
+		Method:           http.MethodGet,
+		URL:              joinURL(baseURL, "/api/v1/freebuff/session"),
+		Headers:          headers,
+		Timeout:          30 * time.Second,
+		TransportProfile: freebuffSessionTransportProfile(),
 	})
 	if err != nil {
 		return upstreamSession{}, fmt.Errorf("freebuff: check session: %w", err)
@@ -68,13 +69,14 @@ func (a *Adapter) fetchActiveSession(ctx context.Context, tp channels.Transport,
 }
 
 func (a *Adapter) joinSession(ctx context.Context, tp channels.Transport, baseURL, credential, model string) (upstreamSession, error) {
-	headers := codebuffHeaders(credential)
+	headers := sessionHeaders(credential)
 	headers.Set("x-freebuff-model", model)
-	resp, err := tp.Do(ctx, &channels.OutboundRequest{
-		Method:  http.MethodPost,
-		URL:     joinURL(baseURL, "/api/v1/freebuff/session"),
-		Headers: headers,
-		Timeout: 30 * time.Second,
+	resp, err := a.doSessionRequest(ctx, tp, &channels.OutboundRequest{
+		Method:           http.MethodPost,
+		URL:              joinURL(baseURL, "/api/v1/freebuff/session"),
+		Headers:          headers,
+		Timeout:          30 * time.Second,
+		TransportProfile: freebuffSessionTransportProfile(),
 	})
 	if err != nil {
 		return upstreamSession{}, fmt.Errorf("freebuff: join session: %w", err)
@@ -89,6 +91,43 @@ func (a *Adapter) joinSession(ctx context.Context, tp channels.Transport, baseUR
 	decoded.RawJSON = string(resp.Body)
 	decoded.normalize()
 	return decoded, nil
+}
+
+func (a *Adapter) releaseSession(ctx context.Context, tp channels.Transport, baseURL, credential string) (upstreamSession, error) {
+	headers := sessionHeaders(credential)
+	resp, err := a.doSessionRequest(ctx, tp, &channels.OutboundRequest{
+		Method:           http.MethodDelete,
+		URL:              joinURL(baseURL, "/api/v1/freebuff/session"),
+		Headers:          headers,
+		Timeout:          30 * time.Second,
+		TransportProfile: freebuffSessionTransportProfile(),
+	})
+	if err != nil {
+		return upstreamSession{}, fmt.Errorf("freebuff: release session: %w", err)
+	}
+	if resp.Status == http.StatusNotFound || resp.Status == http.StatusNoContent {
+		return upstreamSession{Status: "ended"}, nil
+	}
+	if resp.Status < 200 || resp.Status >= 300 {
+		return upstreamSession{}, fmt.Errorf("freebuff: release session failed: status %d: %s", resp.Status, string(resp.BodyPreview))
+	}
+	if len(resp.Body) == 0 {
+		return upstreamSession{Status: "ended"}, nil
+	}
+	var decoded upstreamSession
+	if err := json.Unmarshal(resp.Body, &decoded); err != nil {
+		return upstreamSession{}, fmt.Errorf("freebuff: decode released session: %w", err)
+	}
+	decoded.RawJSON = string(resp.Body)
+	if decoded.Status == "" {
+		decoded.Status = "ended"
+	}
+	decoded.normalize()
+	return decoded, nil
+}
+
+func (a *Adapter) doSessionRequest(ctx context.Context, tp channels.Transport, req *channels.OutboundRequest) (*channels.OutboundResponse, error) {
+	return tp.Do(ctx, req)
 }
 
 func (a *Adapter) createRun(ctx context.Context, tp channels.Transport, baseURL, credential, model string) (string, error) {
@@ -118,6 +157,31 @@ func (a *Adapter) createRun(ctx context.Context, tp channels.Transport, baseURL,
 		return "", fmt.Errorf("freebuff: run response missing runId")
 	}
 	return decoded.RunID, nil
+}
+
+func (a *Adapter) recordRunStep(ctx context.Context, tp channels.Transport, baseURL, credential, runID, messageID, status string, stepNumber int, start time.Time) error {
+	if runID == "" {
+		return nil
+	}
+	body := map[string]any{
+		"stepNumber":  stepNumber,
+		"credits":     0,
+		"childRunIds": []any{},
+		"messageId":   nil,
+		"status":      status,
+		"startTime":   start.UTC().Format(time.RFC3339Nano),
+	}
+	if messageID != "" {
+		body["messageId"] = messageID
+	}
+	resp, err := a.postJSON(ctx, tp, baseURL, credential, "/api/v1/agent-runs/"+runID+"/steps", body)
+	if err != nil {
+		return err
+	}
+	if resp.Status < 200 || resp.Status >= 300 {
+		return fmt.Errorf("freebuff: record run step failed: status %d: %s", resp.Status, string(resp.BodyPreview))
+	}
+	return nil
 }
 
 func (s *upstreamSession) normalize() {
@@ -214,11 +278,12 @@ func (a *Adapter) postJSON(ctx context.Context, tp channels.Transport, baseURL, 
 		return nil, fmt.Errorf("freebuff: marshal json: %w", err)
 	}
 	resp, err := tp.Do(ctx, &channels.OutboundRequest{
-		Method:  http.MethodPost,
-		URL:     joinURL(baseURL, path),
-		Headers: codebuffHeaders(credential),
-		Body:    payload,
-		Timeout: 30 * time.Second,
+		Method:           http.MethodPost,
+		URL:              joinURL(baseURL, path),
+		Headers:          codebuffAPIHeaders(credential),
+		Body:             payload,
+		Timeout:          30 * time.Second,
+		TransportProfile: freebuffAPITransportProfile(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("freebuff: post %s: %w", path, err)
@@ -229,7 +294,75 @@ func (a *Adapter) postJSON(ctx context.Context, tp channels.Transport, baseURL, 
 func codebuffHeaders(credential string) http.Header {
 	h := http.Header{}
 	h.Set("Authorization", "Bearer "+credential)
-	h.Set("User-Agent", userAgent)
+	h.Set("User-Agent", "ai-sdk/openai-compatible/0.0.0-test/codebuff ai-sdk/provider-utils/3.0.20 runtime/browser")
 	h.Set("Content-Type", "application/json")
+	h.Set("Accept", "*/*")
+	h.Set("Accept-Encoding", "identity")
 	return h
+}
+
+func sessionHeaders(credential string) http.Header {
+	h := http.Header{}
+	h.Set("Authorization", "Bearer "+credential)
+	h.Set("User-Agent", "Bun/1.3.11")
+	h.Set("Accept", "*/*")
+	h.Set("Accept-Encoding", "identity")
+	return h
+}
+
+func codebuffAPIHeaders(credential string) http.Header {
+	h := http.Header{}
+	h.Set("Authorization", "Bearer "+credential)
+	h.Set("User-Agent", "Bun/1.3.11")
+	h.Set("Accept", "*/*")
+	h.Set("Accept-Encoding", "identity")
+	return h
+}
+
+func freebuffChatTransportProfile() channels.TransportProfile {
+	return channels.TransportProfile{
+		TLSClientProfile:        "chrome_146",
+		RandomTLSExtensionOrder: true,
+		DisableHTTP3:            true,
+		HeaderOrder: []string{
+			"authorization",
+			"user-agent",
+			"content-type",
+			"accept",
+			"accept-encoding",
+		},
+		PseudoHeaderOrder: []string{":method", ":authority", ":scheme", ":path"},
+	}
+}
+
+func freebuffAPITransportProfile() channels.TransportProfile {
+	return channels.TransportProfile{
+		TLSClientProfile:        "chrome_146",
+		RandomTLSExtensionOrder: true,
+		DisableHTTP3:            true,
+		HeaderOrder: []string{
+			"authorization",
+			"user-agent",
+			"accept",
+			"accept-encoding",
+		},
+		PseudoHeaderOrder: []string{":method", ":authority", ":scheme", ":path"},
+	}
+}
+
+func freebuffSessionTransportProfile() channels.TransportProfile {
+	return channels.TransportProfile{
+		TLSClientProfile:        "chrome_146",
+		RandomTLSExtensionOrder: true,
+		DisableHTTP3:            true,
+		HeaderOrder: []string{
+			"authorization",
+			"user-agent",
+			"accept",
+			"accept-encoding",
+			"x-freebuff-instance-id",
+			"x-freebuff-model",
+		},
+		PseudoHeaderOrder: []string{":method", ":authority", ":scheme", ":path"},
+	}
 }

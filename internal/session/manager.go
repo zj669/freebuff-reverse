@@ -88,34 +88,41 @@ func (m *Manager) Acquire(ctx context.Context, channelID string, in *channels.In
 	}
 	key := policy.SelectionKey(in)
 
-	if s, ok := m.tryLeaseExisting(channelID, key); ok {
+	sfKey := channelID + "|" + key
+
+	for {
+		if lease, ok, err := m.tryLeaseExistingWithCapacity(ctx, channelID, key); err != nil || ok {
+			return lease, err
+		}
+
+		if err := m.expireReclaimableIdleSessions(ctx, adapter, in); err != nil {
+			return nil, err
+		}
+
+		v, err, _ := m.sf.Do(sfKey, func() (any, error) {
+			if err := m.expireReclaimableIdleSessions(ctx, adapter, in); err != nil {
+				return nil, err
+			}
+			return m.createAndRegister(ctx, adapter, policy, channelID, key)
+		})
+		if err != nil {
+			return nil, err
+		}
+		s := v.(*Session)
+
 		if err := m.ensureQuotaAvailable(s); err != nil {
 			return nil, err
 		}
 		if m.takeSlot(ctx, s) {
 			return m.makeLease(s), nil
 		}
-	}
-
-	sfKey := channelID + "|" + key
-	v, err, _ := m.sf.Do(sfKey, func() (any, error) {
-		if s, ok := m.tryLeaseExisting(channelID, key); ok {
-			return s, nil
+		if s.waitOnFullEnabled() {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return nil, ErrNoCapacity
 		}
-		return m.createAndRegister(ctx, adapter, policy, channelID, key)
-	})
-	if err != nil {
-		return nil, err
 	}
-	s := v.(*Session)
-
-	if err := m.ensureQuotaAvailable(s); err != nil {
-		return nil, err
-	}
-	if !m.takeSlot(ctx, s) {
-		return nil, ErrNoCapacity
-	}
-	return m.makeLease(s), nil
 }
 
 func (m *Manager) ensureQuotaAvailable(s *Session) error {
@@ -126,10 +133,36 @@ func (m *Manager) ensureQuotaAvailable(s *Session) error {
 }
 
 func (m *Manager) tryLeaseExisting(channelID, key string) (*Session, bool) {
+	for _, s := range m.candidateSessions(channelID, key) {
+		return s, true
+	}
+	return nil, false
+}
+
+func (m *Manager) tryLeaseExistingWithCapacity(ctx context.Context, channelID, key string) (*channels.Lease, bool, error) {
+	for _, s := range m.candidateSessions(channelID, key) {
+		if err := m.ensureQuotaAvailable(s); err != nil {
+			return nil, false, err
+		}
+		if m.takeSlot(ctx, s) {
+			return m.makeLease(s), true, nil
+		}
+		if s.waitOnFullEnabled() {
+			if err := ctx.Err(); err != nil {
+				return nil, false, err
+			}
+			return nil, false, ErrNoCapacity
+		}
+	}
+	return nil, false, nil
+}
+
+func (m *Manager) candidateSessions(channelID, key string) []*Session {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	list := m.byKey[key]
 	now := time.Now()
+	out := make([]*Session, 0, len(list))
 	for _, s := range list {
 		if s.ChannelID != channelID {
 			continue
@@ -140,9 +173,9 @@ func (m *Manager) tryLeaseExisting(channelID, key string) (*Session, bool) {
 		if now.After(s.ExpiresAt) {
 			continue
 		}
-		return s, true
+		out = append(out, s)
 	}
-	return nil, false
+	return out
 }
 
 func (m *Manager) takeSlot(ctx context.Context, s *Session) bool {
@@ -214,7 +247,42 @@ func (m *Manager) createAndRegister(
 	}
 }
 
+func (m *Manager) expireReclaimableIdleSessions(ctx context.Context, adapter channels.ChannelAdapter, in *channels.InboundRequest) error {
+	reclaimer, ok := adapter.(channels.SessionReclaimPolicy)
+	if !ok {
+		return nil
+	}
+	sessions := m.sessionsBy(func(s *Session) bool {
+		return s.ChannelID == adapter.ID()
+	})
+	now := time.Now()
+	for _, s := range sessions {
+		if !s.isHealthy() || now.After(s.ExpiresAt) {
+			continue
+		}
+		if s.inFlightCount() != 0 {
+			continue
+		}
+		if reclaimer.CanReclaimSessionForRequest(s.State, in) {
+			if state, ok := reclaimer.ReclaimedSessionState(s.State); ok {
+				if err := m.recordSessionStateWithState(ctx, s, state); err != nil {
+					return err
+				}
+			}
+			m.expire(s)
+		}
+	}
+	return nil
+}
+
 func (m *Manager) recordSessionState(ctx context.Context, s *Session) error {
+	if s == nil {
+		return nil
+	}
+	return m.recordSessionStateWithState(ctx, s, s.State)
+}
+
+func (m *Manager) recordSessionStateWithState(ctx context.Context, s *Session, state channels.State) error {
 	if m.cfg.StateRecorder == nil || s == nil {
 		return nil
 	}
@@ -223,7 +291,7 @@ func (m *Manager) recordSessionState(ctx context.Context, s *Session) error {
 		AccountID:      s.AccountID,
 		LocalSessionID: s.ID,
 		SelectionKey:   s.Key,
-		State:          s.State,
+		State:          state,
 		CreatedAtUnix:  s.CreatedAt.Unix(),
 		ExpiresAtUnix:  s.ExpiresAt.Unix(),
 	})

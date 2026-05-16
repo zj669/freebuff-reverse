@@ -191,7 +191,23 @@ func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key s
 			a.setRuntime(acc.ID, key, runtime{credential: acc.Credential, baseURL: baseURL, transport: tp})
 			return state, nil
 		}
-		return nil, channels.AccountUnavailablef("freebuff: active session model %q does not match requested %q", session.Model, model)
+		if !canReclaimActiveSession(session.Model, model) {
+			if group, ok := quotaGroupForModel(session.Model); ok && group == QuotaGroupPremiumShared {
+				return nil, channels.AccountUnavailablef("freebuff: active premium session model %q preserved; requested %q", session.Model, model)
+			}
+			return nil, channels.AccountUnavailablef("freebuff: active session model %q is not reclaimable for requested %q", session.Model, model)
+		}
+		if _, err := a.releaseSession(ctx, tp, baseURL, acc.Credential); err != nil {
+			return nil, channels.AccountUnavailablef("freebuff: release unlimited session model %q for requested %q: %v", session.Model, model, err)
+		}
+		afterRelease, err := a.fetchActiveSession(ctx, tp, baseURL, acc.Credential, "")
+		if err != nil {
+			return nil, channels.AccountUnavailablef("freebuff: verify released session model %q for requested %q: %v", session.Model, model, err)
+		}
+		if afterRelease.Status == "active" && afterRelease.InstanceID != "" {
+			return nil, channels.AccountUnavailablef("freebuff: active session model %q remains after release for requested %q", afterRelease.Model, model)
+		}
+		session.mergeQuotaFallback(afterRelease)
 	}
 	if premiumQuotaExhausted(model, session, time.Now()) {
 		return nil, channels.AccountUnavailablef("freebuff: premium session quota exhausted for model %q", model)
@@ -218,6 +234,34 @@ func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key s
 	state := sessionState(baseURL, created)
 	a.setRuntime(acc.ID, key, runtime{credential: acc.Credential, baseURL: baseURL, transport: tp})
 	return state, nil
+}
+
+func (a *Adapter) CanReclaimSessionForRequest(state channels.State, in *channels.InboundRequest) bool {
+	if state == nil || in == nil {
+		return false
+	}
+	activeModel := state.String(stateModel)
+	if activeModel == "" {
+		return false
+	}
+	key := a.SelectionKey(in)
+	requestedModel, err := modelFromKey(key)
+	if err != nil {
+		return false
+	}
+	return canReclaimActiveSession(activeModel, requestedModel)
+}
+
+func (a *Adapter) ReclaimedSessionState(state channels.State) (channels.State, bool) {
+	if state == nil || state.String(stateInstanceID) == "" {
+		return nil, false
+	}
+	out := make(channels.State, len(state)+1)
+	for k, v := range state {
+		out[k] = v
+	}
+	out[stateStatus] = "ended"
+	return out, true
 }
 
 func (a *Adapter) RefreshAccountState(ctx context.Context, acc channels.Account, tp channels.Transport) (channels.State, error) {
@@ -278,16 +322,18 @@ func (a *Adapter) PrepareOutbound(ctx context.Context, lease *channels.Lease, in
 		return nil, fmt.Errorf("freebuff: session missing instance id")
 	}
 	outBody := buildCodebuffBody(body, model, runID, instanceID, false)
+	addCodebuffStop(outBody)
 	payload, err := json.Marshal(outBody)
 	if err != nil {
 		return nil, fmt.Errorf("freebuff: marshal outbound: %w", err)
 	}
 
 	return &channels.OutboundRequest{
-		Method:  http.MethodPost,
-		URL:     joinURL(rt.baseURL, "/api/v1/chat/completions"),
-		Headers: codebuffHeaders(rt.credential),
-		Body:    payload,
+		Method:           http.MethodPost,
+		URL:              joinURL(rt.baseURL, "/api/v1/chat/completions"),
+		Headers:          codebuffHeaders(rt.credential),
+		Body:             payload,
+		TransportProfile: freebuffChatTransportProfile(),
 	}, nil
 }
 
@@ -341,6 +387,7 @@ func (a *Adapter) PrepareStreamOutbound(ctx context.Context, lease *channels.Lea
 		return nil, fmt.Errorf("freebuff: session missing instance id")
 	}
 	outBody := buildCodebuffBody(body, model, runID, instanceID, true)
+	addCodebuffStop(outBody)
 	payload, err := json.Marshal(outBody)
 	if err != nil {
 		return nil, fmt.Errorf("freebuff: marshal stream outbound: %w", err)
@@ -349,10 +396,11 @@ func (a *Adapter) PrepareStreamOutbound(ctx context.Context, lease *channels.Lea
 	headers.Set("Accept", "text/event-stream")
 	headers.Set("Accept-Encoding", "identity")
 	return &channels.OutboundRequest{
-		Method:  http.MethodPost,
-		URL:     joinURL(rt.baseURL, "/api/v1/chat/completions"),
-		Headers: headers,
-		Body:    payload,
+		Method:           http.MethodPost,
+		URL:              joinURL(rt.baseURL, "/api/v1/chat/completions"),
+		Headers:          headers,
+		Body:             payload,
+		TransportProfile: freebuffChatTransportProfile(),
 	}, nil
 }
 
@@ -405,8 +453,38 @@ func (a *Adapter) Finalize(ctx context.Context, lease *channels.Lease, outcome c
 	if outcome.Err == nil && outcome.Class == channels.ClassOk && outcome.Status >= 200 && outcome.Status < 300 {
 		status = "completed"
 		steps = 1
+		messageID := responseMessageID(outcome.Response)
+		if err := a.recordRunStep(ctx, rt.transport, rt.baseURL, rt.credential, runID, messageID, status, 2, time.Now()); err != nil {
+			return err
+		}
 	}
 	return a.finishRun(ctx, rt.transport, rt.baseURL, rt.credential, runID, status, steps)
+}
+
+func responseMessageID(resp *channels.OutboundResponse) string {
+	if resp == nil || len(resp.Body) == 0 {
+		return ""
+	}
+	var decoded struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(resp.Body, &decoded); err == nil && decoded.ID != "" {
+		return decoded.ID
+	}
+	for _, line := range strings.Split(string(resp.Body), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "" || payload == "[DONE]" {
+			continue
+		}
+		if err := json.Unmarshal([]byte(payload), &decoded); err == nil && decoded.ID != "" {
+			return decoded.ID
+		}
+	}
+	return ""
 }
 
 func (a *Adapter) TokenUsage(_ *channels.OutboundRequest, resp *channels.OutboundResponse) (int, int, bool) {

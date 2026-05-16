@@ -68,11 +68,26 @@ type InboundRequest struct {
 }
 
 type OutboundRequest struct {
-	Method  string
-	URL     string
-	Headers http.Header
-	Body    []byte
-	Timeout time.Duration
+	Method           string
+	URL              string
+	Headers          http.Header
+	Body             []byte
+	Timeout          time.Duration
+	TransportProfile TransportProfile
+}
+
+type TransportProfile struct {
+	TLSClientProfile        string
+	ProxyURL                string
+	HeaderOrder             []string
+	PseudoHeaderOrder       []string
+	ForceHTTP1              bool
+	DisableHTTP3            bool
+	ProtocolRacing          bool
+	RandomTLSExtensionOrder bool
+	InsecureSkipVerify      bool
+	DisableIPv4             bool
+	DisableIPv6             bool
 }
 
 type OutboundResponse struct {

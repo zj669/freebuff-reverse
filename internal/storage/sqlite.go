@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"fmt"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -12,7 +13,7 @@ import (
 var schema string
 
 func Open(dsn string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", sqliteOpenDSN(dsn))
 	if err != nil {
 		return nil, fmt.Errorf("storage: open: %w", err)
 	}
@@ -20,6 +21,10 @@ func Open(dsn string) (*sql.DB, error) {
 	if _, err := db.Exec("PRAGMA journal_mode=WAL;"); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("storage: enable WAL: %w", err)
+	}
+	if _, err := db.Exec("PRAGMA busy_timeout=5000;"); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("storage: set busy timeout: %w", err)
 	}
 	if _, err := db.Exec("PRAGMA foreign_keys=ON;"); err != nil {
 		_ = db.Close()
@@ -35,6 +40,17 @@ func Open(dsn string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(0)
 	return db, nil
+}
+
+func sqliteOpenDSN(dsn string) string {
+	if dsn == ":memory:" || strings.Contains(dsn, "_pragma=busy_timeout") {
+		return dsn
+	}
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	return dsn + sep + "_pragma=busy_timeout%3d5000"
 }
 
 func applyAdditiveMigrations(db *sql.DB) error {
@@ -69,18 +85,27 @@ func addColumnIfMissing(db *sql.DB, table, column, typ string) error {
 	if err != nil {
 		return fmt.Errorf("%s.%s inspect: %w", table, column, err)
 	}
-	defer rows.Close()
+	found := false
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
 			return fmt.Errorf("%s.%s scan: %w", table, column, err)
 		}
 		if name == column {
-			return nil
+			found = true
+			break
 		}
 	}
 	if err := rows.Err(); err != nil {
+		_ = rows.Close()
 		return fmt.Errorf("%s.%s rows: %w", table, column, err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("%s.%s close: %w", table, column, err)
+	}
+	if found {
+		return nil
 	}
 	if _, err := db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, typ)); err != nil {
 		return fmt.Errorf("%s.%s add: %w", table, column, err)

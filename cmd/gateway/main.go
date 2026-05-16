@@ -122,7 +122,7 @@ type config struct {
 
 func loadConfig() config {
 	c := config{
-		ListenAddr:      getenv("LISTEN_ADDR", ":8080"),
+		ListenAddr:      getenv("LISTEN_ADDR", ":30080"),
 		DBPath:          getenv("DB_PATH", "./any-reverse.db"),
 		WaitOnFull:      getenv("SESSION_WAIT_ON_FULL", "false") == "true",
 		AdminPassword:   getenv("ADMIN_PASSWORD", "admin"),

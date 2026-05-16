@@ -150,11 +150,12 @@ func (a *Adapter) startGitHubLogin(ctx context.Context, tp channels.Transport) (
 		return nil, fmt.Errorf("freebuff: marshal login code request: %w", err)
 	}
 	resp, err := tp.Do(ctx, &channels.OutboundRequest{
-		Method:  http.MethodPost,
-		URL:     joinURL(a.authBaseURL, "/api/auth/cli/code"),
-		Headers: freebuffLoginHeaders(true),
-		Body:    payload,
-		Timeout: 30 * time.Second,
+		Method:           http.MethodPost,
+		URL:              joinURL(a.authBaseURL, "/api/auth/cli/code"),
+		Headers:          freebuffLoginHeaders(true),
+		Body:             payload,
+		Timeout:          30 * time.Second,
+		TransportProfile: freebuffLoginTransportProfile(true),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("freebuff: start login: %w", err)
@@ -204,10 +205,11 @@ func (a *Adapter) pollGitHubLogin(ctx context.Context, sessionID string, tp chan
 		return nil, fmt.Errorf("freebuff: login session expired")
 	}
 	resp, err := tp.Do(ctx, &channels.OutboundRequest{
-		Method:  http.MethodGet,
-		URL:     a.loginStatusURL(session),
-		Headers: freebuffLoginHeaders(false),
-		Timeout: 30 * time.Second,
+		Method:           http.MethodGet,
+		URL:              a.loginStatusURL(session),
+		Headers:          freebuffLoginHeaders(false),
+		Timeout:          30 * time.Second,
+		TransportProfile: freebuffLoginTransportProfile(false),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("freebuff: poll login: %w", err)
@@ -310,6 +312,20 @@ func freebuffLoginHeaders(withContentType bool) http.Header {
 		h.Set("Content-Type", "application/json")
 	}
 	return h
+}
+
+func freebuffLoginTransportProfile(withContentType bool) channels.TransportProfile {
+	order := []string{"user-agent"}
+	if withContentType {
+		order = append(order, "content-type")
+	}
+	return channels.TransportProfile{
+		TLSClientProfile:        "chrome_146",
+		RandomTLSExtensionOrder: true,
+		DisableHTTP3:            true,
+		HeaderOrder:             order,
+		PseudoHeaderOrder:       []string{":method", ":authority", ":scheme", ":path"},
+	}
 }
 
 func freebuffExpiresAtUnix(raw int64) int64 {

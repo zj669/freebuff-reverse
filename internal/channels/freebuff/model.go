@@ -90,6 +90,24 @@ func ModelProfileFor(requested string) (ModelProfile, bool) {
 	return profile, ok
 }
 
+func quotaGroupForModel(model string) (string, bool) {
+	profile, ok := ModelProfileFor(model)
+	if !ok {
+		return "", false
+	}
+	return profile.QuotaGroup, true
+}
+
+func canReclaimActiveSession(activeModel, requestedModel string) bool {
+	activeModel = CanonicalModel(activeModel)
+	requestedModel = CanonicalModel(requestedModel)
+	if activeModel == "" || requestedModel == "" || activeModel == requestedModel {
+		return false
+	}
+	group, ok := quotaGroupForModel(activeModel)
+	return ok && group == QuotaGroupUnlimited
+}
+
 func (a *Adapter) ModelCatalog() []channels.ModelInfo {
 	out := make([]channels.ModelInfo, 0, len(modelCatalog))
 	for _, profile := range modelCatalog {
@@ -159,6 +177,40 @@ func buildCodebuffBody(requestBody map[string]any, model, runID, instanceID stri
 		"data_collection": "deny",
 	}
 	return out
+}
+
+func addCodebuffStop(body map[string]any) {
+	body["stop"] = appendStopSequence(body["stop"], "\"cb_easp\"")
+}
+
+func appendStopSequence(value any, stop string) any {
+	switch typed := value.(type) {
+	case nil:
+		return []string{stop}
+	case string:
+		if typed == "" || typed == stop {
+			return []string{stop}
+		}
+		return []string{typed, stop}
+	case []string:
+		out := append([]string(nil), typed...)
+		for _, existing := range out {
+			if existing == stop {
+				return out
+			}
+		}
+		return append(out, stop)
+	case []any:
+		out := append([]any(nil), typed...)
+		for _, raw := range out {
+			if stringValue(raw) == stop {
+				return out
+			}
+		}
+		return append(out, stop)
+	default:
+		return []string{stop}
+	}
 }
 
 func boolValue(v any) bool {

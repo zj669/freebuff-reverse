@@ -134,6 +134,12 @@ func (s *Session) limitSnapshot() (int, int) {
 	return s.inFlight, s.maxConcurrency
 }
 
+func (s *Session) inFlightCount() int {
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+	return s.inFlight
+}
+
 func (s *Session) notifyLimitChangedLocked() {
 	close(s.limitChanged)
 	s.limitChanged = make(chan struct{})

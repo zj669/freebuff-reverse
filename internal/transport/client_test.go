@@ -5,18 +5,31 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
 
 	"any-reverse/internal/channels"
+
+	fhttp "github.com/bogdanfinn/fhttp"
 )
+
+func testTransportProfile() channels.TransportProfile {
+	return channels.TransportProfile{
+		TLSClientProfile:        "chrome_146",
+		ForceHTTP1:              true,
+		DisableHTTP3:            true,
+		RandomTLSExtensionOrder: true,
+		InsecureSkipVerify:      true,
+	}
+}
 
 func TestClientDoStreamReturnsBeforeBodyCompletes(t *testing.T) {
 	headersSent := make(chan struct{})
 	releaseBody := make(chan struct{})
 	var releaseOnce sync.Once
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
@@ -31,7 +44,7 @@ func TestClientDoStreamReturnsBeforeBodyCompletes(t *testing.T) {
 		})
 	}()
 
-	client := New(WithHTTPClient(server.Client()))
+	client := New(WithTransportProfile(testTransportProfile()))
 	result := make(chan *channels.OutboundStreamResponse, 1)
 	errs := make(chan error, 1)
 	go func() {
@@ -75,14 +88,14 @@ func TestClientDoStreamReturnsBeforeBodyCompletes(t *testing.T) {
 }
 
 func TestClientDoStreamCapturesNonOKPreview(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = io.WriteString(w, `{"error":"bad request"}`)
 	}))
 	defer server.Close()
 
-	client := New(WithHTTPClient(server.Client()), WithBodyPreviewBytes(64))
+	client := New(WithTransportProfile(testTransportProfile()), WithBodyPreviewBytes(64))
 	resp, err := client.DoStream(context.Background(), &channels.OutboundRequest{
 		Method: http.MethodPost,
 		URL:    server.URL,
@@ -107,19 +120,79 @@ func TestClientDoStreamCapturesNonOKPreview(t *testing.T) {
 	}
 }
 
+func TestClientDoStreamDoesNotInheritClientTimeout(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		time.Sleep(1500 * time.Millisecond)
+		_, _ = io.WriteString(w, "data: done\n\n")
+	}))
+	defer server.Close()
+
+	client := New(WithTimeout(time.Second), WithTransportProfile(testTransportProfile()))
+	resp, err := client.DoStream(context.Background(), &channels.OutboundRequest{
+		Method: http.MethodPost,
+		URL:    server.URL,
+	})
+	if err != nil {
+		t.Fatalf("do stream: %v", err)
+	}
+
+	body, readErr := io.ReadAll(resp.Body)
+	closeErr := resp.Body.Close()
+	if readErr != nil {
+		t.Fatalf("read stream body: %v", readErr)
+	}
+	if closeErr != nil {
+		t.Fatalf("close stream body: %v", closeErr)
+	}
+	if string(body) != "data: done\n\n" {
+		t.Fatalf("body = %q", body)
+	}
+}
+
 func TestClientDoHonorsConfiguredTimeout(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		time.Sleep(50 * time.Millisecond)
 		_, _ = io.WriteString(w, "late")
 	}))
 	defer server.Close()
 
-	client := New(WithHTTPClient(server.Client()), WithTimeout(5*time.Millisecond))
+	client := New(WithTransportProfile(testTransportProfile()), WithTimeout(5*time.Millisecond))
 	_, err := client.Do(context.Background(), &channels.OutboundRequest{
 		Method: http.MethodGet,
 		URL:    server.URL,
 	})
 	if err == nil {
 		t.Fatal("expected configured client timeout error")
+	}
+}
+
+func TestClientBuildHTTPRequestAppliesTransportProfile(t *testing.T) {
+	client := New(WithTransportProfile(channels.TransportProfile{
+		TLSClientProfile:  "chrome_146",
+		HeaderOrder:       []string{"user-agent", "accept"},
+		PseudoHeaderOrder: []string{":method", ":authority", ":scheme", ":path"},
+	}))
+	req, cancel, err := client.buildHTTPRequest(context.Background(), &channels.OutboundRequest{
+		Method: http.MethodGet,
+		URL:    "https://example.test",
+		Headers: http.Header{
+			"Accept":     []string{"*/*"},
+			"User-Agent": []string{"test-agent"},
+		},
+	}, 0)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	if cancel != nil {
+		defer cancel()
+	}
+	if got, want := req.Header[fhttp.HeaderOrderKey], []string{"user-agent", "accept"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("header order = %#v, want %#v", got, want)
+	}
+	if got, want := req.Header[fhttp.PHeaderOrderKey], []string{":method", ":authority", ":scheme", ":path"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("pseudo header order = %#v, want %#v", got, want)
 	}
 }

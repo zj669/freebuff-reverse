@@ -38,6 +38,11 @@ type AccountStateRefresher interface {
 	RefreshAccountState(ctx context.Context, acc Account, tp Transport) (State, error)
 }
 
+type SessionReclaimPolicy interface {
+	CanReclaimSessionForRequest(state State, in *InboundRequest) bool
+	ReclaimedSessionState(state State) (State, bool)
+}
+
 type StreamAdapter interface {
 	PrepareStreamOutbound(ctx context.Context, lease *Lease, in *InboundRequest) (*OutboundRequest, error)
 	ClassifyStreamResponse(status int, headers http.Header, bodyPreview []byte) ResponseClass

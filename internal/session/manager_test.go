@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"any-reverse/internal/accounts"
 	"any-reverse/internal/channels"
+	"any-reverse/internal/channels/freebuff"
 	"any-reverse/internal/storage"
 )
 
@@ -72,6 +74,20 @@ func (p *accountUnavailablePolicy) CreateSession(_ context.Context, acc channels
 	return channels.State{"chosen_account": acc.ID}, nil
 }
 
+type sessionTransport struct {
+	responses []*channels.OutboundResponse
+	requests  []*channels.OutboundRequest
+}
+
+func (tp *sessionTransport) Do(_ context.Context, req *channels.OutboundRequest) (*channels.OutboundResponse, error) {
+	tp.requests = append(tp.requests, req)
+	idx := len(tp.requests) - 1
+	if idx >= len(tp.responses) {
+		return nil, errors.New("unexpected request")
+	}
+	return tp.responses[idx], nil
+}
+
 func TestManagerRetriesNextAccountWhenProviderMarksAccountUnavailable(t *testing.T) {
 	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-retry.db"))
 	if err != nil {
@@ -125,6 +141,252 @@ func TestManagerRetriesNextAccountWhenProviderMarksAccountUnavailable(t *testing
 	}
 	if len(policy.attempts) != 2 || policy.attempts[0] != first.ID || policy.attempts[1] != second.ID {
 		t.Fatalf("attempts = %+v, want first then second", policy.attempts)
+	}
+}
+
+func TestManagerCreatesNewSessionWhenMatchingSessionFull(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-full-new.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	first := &accounts.Record{ChannelID: "demo", Name: "first", Credential: "token-1", Priority: 100, IsActive: true}
+	second := &accounts.Record{ChannelID: "demo", Name: "second", Credential: "token-2", Priority: 50, IsActive: true}
+	if err := repo.Create(first); err != nil {
+		t.Fatalf("create first account: %v", err)
+	}
+	if err := repo.Create(second); err != nil {
+		t.Fatalf("create second account: %v", err)
+	}
+	registry := channels.NewRegistry()
+	if err := registry.Register(&testAdapter{
+		id: "demo",
+		policy: channels.NoopSessionPolicy{
+			TTL:            time.Hour,
+			MaxPerAccount:  1,
+			MaxConcurrency: 1,
+		},
+	}); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	manager := NewManager(registry, accounts.NewPool(repo), nil, Config{})
+
+	firstLease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+	if err != nil {
+		t.Fatalf("acquire first: %v", err)
+	}
+	defer firstLease.Release(channels.VerdictHealthy)
+
+	secondLease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+	if err != nil {
+		t.Fatalf("acquire second while first is full: %v", err)
+	}
+	defer secondLease.Release(channels.VerdictHealthy)
+
+	if firstLease.SessionID == secondLease.SessionID {
+		t.Fatalf("second lease reused full session %s", firstLease.SessionID)
+	}
+	if secondLease.AccountID != second.ID {
+		t.Fatalf("second lease account = %s, want %s", secondLease.AccountID, second.ID)
+	}
+}
+
+func TestManagerUsesSecondMatchingSessionWhenFirstFull(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-full-second.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	first := &accounts.Record{ChannelID: "demo", Name: "first", Credential: "token-1", Priority: 100, IsActive: true}
+	second := &accounts.Record{ChannelID: "demo", Name: "second", Credential: "token-2", Priority: 50, IsActive: true}
+	if err := repo.Create(first); err != nil {
+		t.Fatalf("create first account: %v", err)
+	}
+	if err := repo.Create(second); err != nil {
+		t.Fatalf("create second account: %v", err)
+	}
+	registry := channels.NewRegistry()
+	if err := registry.Register(&testAdapter{
+		id: "demo",
+		policy: channels.NoopSessionPolicy{
+			TTL:            time.Hour,
+			MaxPerAccount:  1,
+			MaxConcurrency: 1,
+		},
+	}); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	manager := NewManager(registry, accounts.NewPool(repo), nil, Config{})
+
+	firstLease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+	if err != nil {
+		t.Fatalf("acquire first: %v", err)
+	}
+	defer firstLease.Release(channels.VerdictHealthy)
+	secondLease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+	if err != nil {
+		t.Fatalf("acquire second: %v", err)
+	}
+	secondSessionID := secondLease.SessionID
+	secondAccountID := secondLease.AccountID
+	secondLease.Release(channels.VerdictHealthy)
+
+	thirdLease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+	if err != nil {
+		t.Fatalf("acquire third: %v", err)
+	}
+	defer thirdLease.Release(channels.VerdictHealthy)
+	if thirdLease.SessionID != secondSessionID || thirdLease.AccountID != secondAccountID {
+		t.Fatalf("third lease = session %s account %s, want second session %s account %s", thirdLease.SessionID, thirdLease.AccountID, secondSessionID, secondAccountID)
+	}
+}
+
+func TestManagerWaitOnFullStillWaitsForExistingSession(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-wait-full.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	first := &accounts.Record{ChannelID: "demo", Name: "first", Credential: "token-1", Priority: 100, IsActive: true}
+	second := &accounts.Record{ChannelID: "demo", Name: "second", Credential: "token-2", Priority: 50, IsActive: true}
+	if err := repo.Create(first); err != nil {
+		t.Fatalf("create first account: %v", err)
+	}
+	if err := repo.Create(second); err != nil {
+		t.Fatalf("create second account: %v", err)
+	}
+	registry := channels.NewRegistry()
+	if err := registry.Register(&testAdapter{
+		id: "demo",
+		policy: channels.NoopSessionPolicy{
+			TTL:            time.Hour,
+			MaxPerAccount:  1,
+			MaxConcurrency: 1,
+		},
+	}); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	manager := NewManager(registry, accounts.NewPool(repo), nil, Config{WaitOnFull: true})
+
+	firstLease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+	if err != nil {
+		t.Fatalf("acquire first: %v", err)
+	}
+
+	type acquireResult struct {
+		lease *channels.Lease
+		err   error
+	}
+	done := make(chan acquireResult, 1)
+	go func() {
+		lease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+		done <- acquireResult{lease: lease, err: err}
+	}()
+
+	select {
+	case res := <-done:
+		t.Fatalf("wait-on-full acquire completed before slot release: %+v", res)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	firstLease.Release(channels.VerdictHealthy)
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("waiting acquire: %v", res.err)
+	}
+	defer res.lease.Release(channels.VerdictHealthy)
+	if res.lease.SessionID != firstLease.SessionID {
+		t.Fatalf("waiting lease session = %s, want existing %s", res.lease.SessionID, firstLease.SessionID)
+	}
+	if snapshots := manager.Snapshot(); len(snapshots) != 1 {
+		t.Fatalf("snapshots = %+v, want one existing session", snapshots)
+	}
+}
+
+func TestManagerExpiresIdleFreeBuffUnlimitedSessionBeforeDifferentModel(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-freebuff-reclaim.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	account := &accounts.Record{
+		ChannelID:  freebuff.ID,
+		Name:       "freebuff",
+		Credential: "secret-token",
+		IsActive:   true,
+	}
+	if err := repo.Create(account); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	tp := &sessionTransport{responses: []*channels.OutboundResponse{
+		{Status: http.StatusNoContent, Headers: http.Header{}},
+		jsonSessionResponse(map[string]any{"status": "active", "instanceId": "inst-flash", "model": "deepseek/deepseek-v4-flash", "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)}),
+		jsonSessionResponse(map[string]any{"status": "active", "instanceId": "inst-flash", "model": "deepseek/deepseek-v4-flash", "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)}),
+		jsonSessionResponse(map[string]any{"status": "ended", "instanceId": "inst-flash", "model": "deepseek/deepseek-v4-flash"}),
+		jsonSessionResponse(map[string]any{"status": "none"}),
+		jsonSessionResponse(map[string]any{"status": "active", "instanceId": "inst-pro", "model": "deepseek/deepseek-v4-pro", "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)}),
+	}}
+	adapter := freebuff.New(freebuff.WithBaseURL("https://codebuff.test"))
+	registry := channels.NewRegistry()
+	if err := registry.Register(adapter); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	recorder := &recordingStateRecorder{}
+	manager := NewManager(registry, accounts.NewPool(repo), tp, Config{StateRecorder: recorder})
+
+	flashLease, err := manager.Acquire(context.Background(), freebuff.ID, freebuffRequest("deepseek/deepseek-v4-flash"))
+	if err != nil {
+		t.Fatalf("acquire flash: %v", err)
+	}
+	flashSessionID := flashLease.SessionID
+	flashLease.Release(channels.VerdictHealthy)
+
+	proLease, err := manager.Acquire(context.Background(), freebuff.ID, freebuffRequest("deepseek/deepseek-v4-pro"))
+	if err != nil {
+		t.Fatalf("acquire pro after reclaim: %v", err)
+	}
+	defer proLease.Release(channels.VerdictHealthy)
+	if proLease.SessionID == flashSessionID {
+		t.Fatalf("pro reused reclaimed flash local session %s", flashSessionID)
+	}
+	if proLease.AccountID != account.ID {
+		t.Fatalf("pro lease account = %s, want %s", proLease.AccountID, account.ID)
+	}
+	if len(tp.requests) != 6 {
+		t.Fatalf("request count = %d, want 6", len(tp.requests))
+	}
+	if tp.requests[3].Method != http.MethodDelete {
+		t.Fatalf("request 3 method = %s, want DELETE", tp.requests[3].Method)
+	}
+	if tp.requests[4].Method != http.MethodGet {
+		t.Fatalf("request 4 method = %s, want GET", tp.requests[4].Method)
+	}
+	if got := tp.requests[5].Headers.Get("x-freebuff-model"); got != "deepseek/deepseek-v4-pro" {
+		t.Fatalf("joined model = %q, want pro", got)
+	}
+	snapshots := manager.Snapshot()
+	if len(snapshots) != 1 {
+		t.Fatalf("snapshots = %+v, want only pro local session", snapshots)
+	}
+	if snapshots[0].ID == flashSessionID {
+		t.Fatalf("reclaimed flash session still present: %+v", snapshots[0])
+	}
+	if got := snapshots[0].Details["freebuff_model"]; got != "deepseek/deepseek-v4-pro" {
+		t.Fatalf("remaining session model = %#v, want pro", got)
+	}
+	if len(recorder.events) != 3 {
+		t.Fatalf("recorded events = %d, want flash active, flash ended, pro active", len(recorder.events))
+	}
+	if got := recorder.events[1].State.String("freebuff_status"); got != "ended" {
+		t.Fatalf("reclaimed state status = %q, want ended", got)
 	}
 }
 
@@ -313,5 +575,29 @@ func TestManagerRecordsSessionStateAfterCreate(t *testing.T) {
 	}
 	if event.CreatedAtUnix == 0 || event.ExpiresAtUnix == 0 {
 		t.Fatalf("recorded event missing timestamps: %+v", event)
+	}
+}
+
+func jsonSessionResponse(v map[string]any) *channels.OutboundResponse {
+	body, _ := json.Marshal(v)
+	return &channels.OutboundResponse{
+		Status:      http.StatusOK,
+		Headers:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:        body,
+		BodyPreview: body,
+	}
+}
+
+func freebuffRequest(model string) *channels.InboundRequest {
+	body, _ := json.Marshal(map[string]any{
+		"model":    model,
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	})
+	return &channels.InboundRequest{
+		ChannelID: freebuff.ID,
+		Method:    http.MethodPost,
+		Path:      "/v1/chat/completions",
+		Headers:   http.Header{},
+		Body:      body,
 	}
 }

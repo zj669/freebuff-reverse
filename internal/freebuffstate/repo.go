@@ -277,6 +277,7 @@ func quotaSnapshotFromPayload(accountID string, updatedAt int64, limit rateLimit
 
 func upstreamSessionFromState(event session.StateEvent, updatedAt int64, quotas []QuotaSnapshot, rawJSON string) UpstreamSession {
 	model := event.State.String(stateModel)
+	status := firstNonEmpty(event.State.String(stateStatus), "active")
 	quotaGroup := QuotaGroupUnlimited
 	for _, quota := range quotas {
 		if quota.Model == model {
@@ -284,16 +285,21 @@ func upstreamSessionFromState(event session.StateEvent, updatedAt int64, quotas 
 			break
 		}
 	}
+	endedAt := int64(0)
+	if status == "ended" {
+		endedAt = updatedAt
+	}
 	return UpstreamSession{
 		InstanceID:     event.State.String(stateInstanceID),
 		AccountID:      event.AccountID,
 		LocalSessionID: event.LocalSessionID,
 		Model:          model,
 		QuotaGroup:     quotaGroup,
-		Status:         firstNonEmpty(event.State.String(stateStatus), "active"),
+		Status:         status,
 		AdmittedAt:     int64State(event.State[stateAdmittedAtUnix]),
 		ExpiresAt:      int64State(event.State[stateExpiresAtUnix]),
 		RemainingMs:    int64State(event.State[stateRemainingMs]),
+		EndedAt:        endedAt,
 		UpdatedAt:      updatedAt,
 		RawJSON:        rawJSON,
 	}

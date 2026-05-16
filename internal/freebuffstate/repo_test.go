@@ -122,3 +122,33 @@ func TestRecordSessionStateIgnoresOtherChannels(t *testing.T) {
 		t.Fatalf("get account state err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestRecordSessionStateMarksEndedSession(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "freebuffstate-ended.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := NewRepo(db)
+	err = repo.RecordSessionState(context.Background(), session.StateEvent{
+		ChannelID:      ChannelID,
+		AccountID:      "acc-1",
+		LocalSessionID: "sess-1",
+		State: channels.State{
+			stateInstanceID: "inst-flash",
+			stateModel:      "deepseek/deepseek-v4-flash",
+			stateStatus:     "ended",
+		},
+	})
+	if err != nil {
+		t.Fatalf("record ended session state: %v", err)
+	}
+	upstream, err := repo.GetUpstreamSession(context.Background(), "inst-flash")
+	if err != nil {
+		t.Fatalf("get upstream session: %v", err)
+	}
+	if upstream.Status != "ended" || upstream.EndedAt == 0 {
+		t.Fatalf("upstream session = %+v, want ended with ended_at", upstream)
+	}
+}

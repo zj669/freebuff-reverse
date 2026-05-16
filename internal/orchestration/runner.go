@@ -256,6 +256,9 @@ func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest)
 				pumpErr = errors.Join(pumpErr, closeErr)
 			}
 		}
+		if isClientDisconnect(pumpErr) {
+			pumpErr = nil
+		}
 		resultClass := class
 		if pumpErr != nil && resultClass == channels.ClassOk {
 			resultClass = channels.ClassRetryable
@@ -364,6 +367,17 @@ func streamResponseError(status int, class channels.ResponseClass, preview []byt
 		return fmt.Errorf("upstream stream failed: status %d class %s", status, class.String())
 	}
 	return fmt.Errorf("upstream stream failed: status %d class %s: %s", status, class.String(), text)
+}
+
+func isClientDisconnect(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "broken pipe") ||
+		strings.Contains(text, "connection reset by peer") ||
+		strings.Contains(text, "client disconnected") ||
+		strings.Contains(text, "context canceled")
 }
 
 func pumpStreamBody(ctx context.Context, adapter channels.ChannelAdapter, lease *channels.Lease, in *channels.InboundRequest, class channels.ResponseClass, body io.Reader, sink channels.StreamWriter) error {
