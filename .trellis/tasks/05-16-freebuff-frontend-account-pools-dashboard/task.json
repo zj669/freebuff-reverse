@@ -3,7 +3,7 @@
   "name": "freebuff-frontend-account-pools-dashboard",
   "title": "FreeBuffReverse frontend operations console refactor",
   "description": "Refactor the full admin frontend into a FreeBuffReverse-native operations console for pools, account scores, sessions, traffic, metrics, and settings.",
-  "status": "planning",
+  "status": "in_progress",
   "dev_type": null,
   "scope": "frontend",
   "package": "webui",
