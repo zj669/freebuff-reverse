@@ -41,6 +41,17 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
+func TestFreeBuffReuseKeyIsAccountScopedAndRedacted(t *testing.T) {
+	first := freebuffAPITransportProfile("secret-token-a").ReuseKey
+	second := freebuffAPITransportProfile("secret-token-b").ReuseKey
+	if first == "" || second == "" || first == second {
+		t.Fatalf("reuse keys = %q / %q, want distinct account-scoped keys", first, second)
+	}
+	if strings.Contains(first, "secret-token-a") || strings.Contains(second, "secret-token-b") {
+		t.Fatalf("reuse key leaked raw credential: %q / %q", first, second)
+	}
+}
+
 type sequenceTransport struct {
 	t        *testing.T
 	mu       sync.Mutex

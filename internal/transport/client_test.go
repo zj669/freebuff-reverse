@@ -169,9 +169,64 @@ func TestClientDoHonorsConfiguredTimeout(t *testing.T) {
 	}
 }
 
+func TestClientRequestReuseCachesUntilScopeCloses(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer server.Close()
+
+	profile := testTransportProfile()
+	profile.ReuseKey = "test_request_reuse"
+	client := New(WithTransportProfile(profile), WithRequestReuse(true))
+	ctx, closeScope := client.WithRequestScope(context.Background())
+
+	for i := 0; i < 2; i++ {
+		resp, err := client.Do(ctx, &channels.OutboundRequest{
+			Method: http.MethodGet,
+			URL:    server.URL,
+		})
+		if err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+		if string(resp.Body) != "ok" {
+			t.Fatalf("request %d body = %q", i, resp.Body)
+		}
+	}
+	if got := scopedClientCount(ctx); got != 1 {
+		t.Fatalf("scoped clients = %d, want 1", got)
+	}
+	closeScope()
+	if got := scopedClientCount(ctx); got != 0 {
+		t.Fatalf("scoped clients after close = %d, want 0", got)
+	}
+}
+
+func TestClientRequestReuseRequiresExplicitKey(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer server.Close()
+
+	client := New(WithTransportProfile(testTransportProfile()), WithRequestReuse(true))
+	ctx, closeScope := client.WithRequestScope(context.Background())
+	defer closeScope()
+	for i := 0; i < 2; i++ {
+		if _, err := client.Do(ctx, &channels.OutboundRequest{
+			Method: http.MethodGet,
+			URL:    server.URL,
+		}); err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+	}
+	if got := scopedClientCount(ctx); got != 0 {
+		t.Fatalf("scoped clients = %d, want 0 without reuse key", got)
+	}
+}
+
 func TestClientBuildHTTPRequestAppliesTransportProfile(t *testing.T) {
 	client := New(WithTransportProfile(channels.TransportProfile{
 		TLSClientProfile:  "chrome_146",
+		ReuseKey:          "test_reuse",
 		HeaderOrder:       []string{"user-agent", "accept"},
 		PseudoHeaderOrder: []string{":method", ":authority", ":scheme", ":path"},
 	}))
@@ -195,4 +250,14 @@ func TestClientBuildHTTPRequestAppliesTransportProfile(t *testing.T) {
 	if got, want := req.Header[fhttp.PHeaderOrderKey], []string{":method", ":authority", ":scheme", ":path"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("pseudo header order = %#v, want %#v", got, want)
 	}
+}
+
+func scopedClientCount(ctx context.Context) int {
+	scope, _ := ctx.Value(requestScopeKey{}).(*requestScope)
+	if scope == nil {
+		return 0
+	}
+	scope.mu.Lock()
+	defer scope.mu.Unlock()
+	return len(scope.clients)
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	nethttp "net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"any-reverse/internal/channels"
@@ -25,6 +26,7 @@ type Client struct {
 	timeout          time.Duration
 	bodyPreviewBytes int
 	transportProfile channels.TransportProfile
+	requestReuse     bool
 }
 
 type Option func(*Client)
@@ -49,6 +51,12 @@ func WithTransportProfile(profile channels.TransportProfile) Option {
 	}
 }
 
+func WithRequestReuse(enabled bool) Option {
+	return func(c *Client) {
+		c.requestReuse = enabled
+	}
+}
+
 func New(opts ...Option) *Client {
 	c := &Client{
 		timeout:          60 * time.Second,
@@ -64,14 +72,39 @@ func New(opts ...Option) *Client {
 	return c
 }
 
+type requestScopeKey struct{}
+
+type requestScope struct {
+	mu      sync.Mutex
+	clients map[string]tlsclient.HttpClient
+	closed  bool
+	once    sync.Once
+}
+
+func (c *Client) WithRequestScope(ctx context.Context) (context.Context, func()) {
+	if !c.requestReuse || ctx == nil {
+		return ctx, func() {}
+	}
+	if _, ok := ctx.Value(requestScopeKey{}).(*requestScope); ok {
+		return ctx, func() {}
+	}
+	scope := &requestScope{clients: make(map[string]tlsclient.HttpClient)}
+	closeScope := scope.close
+	go func() {
+		<-ctx.Done()
+		closeScope()
+	}()
+	return context.WithValue(ctx, requestScopeKey{}, scope), closeScope
+}
+
 func (c *Client) Do(ctx context.Context, req *channels.OutboundRequest) (*channels.OutboundResponse, error) {
 	started := time.Now()
-	resp, client, cancel, err := c.execute(ctx, req, c.timeout)
+	resp, client, cancel, closeIdleOnClose, err := c.execute(ctx, req, c.timeout)
 	if err != nil {
 		return nil, err
 	}
 	firstResponseMS := time.Since(started).Milliseconds()
-	body := responseReadCloser{ReadCloser: resp.Body, cancel: cancel, client: client}
+	body := responseReadCloser{ReadCloser: resp.Body, cancel: cancel, client: client, closeIdleOnClose: closeIdleOnClose}
 	defer body.Close()
 
 	bodyBytes, err := io.ReadAll(body)
@@ -100,12 +133,12 @@ func methodOrDefault(method string) string {
 
 func (c *Client) DoStream(ctx context.Context, req *channels.OutboundRequest) (*channels.OutboundStreamResponse, error) {
 	started := time.Now()
-	resp, client, cancel, err := c.execute(ctx, req, 0)
+	resp, client, cancel, closeIdleOnClose, err := c.execute(ctx, req, 0)
 	if err != nil {
 		return nil, err
 	}
 	firstResponseMS := time.Since(started).Milliseconds()
-	body := responseReadCloser{ReadCloser: resp.Body, cancel: cancel, client: client}
+	body := responseReadCloser{ReadCloser: resp.Body, cancel: cancel, client: client, closeIdleOnClose: closeIdleOnClose}
 	headers := cloneResponseHeaders(resp.Header)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		preview, readErr := io.ReadAll(io.LimitReader(body, int64(c.bodyPreviewBytes)))
@@ -132,27 +165,133 @@ func (c *Client) DoStream(ctx context.Context, req *channels.OutboundRequest) (*
 	}, nil
 }
 
-func (c *Client) execute(ctx context.Context, req *channels.OutboundRequest, defaultTimeout time.Duration) (*fhttp.Response, tlsclient.HttpClient, context.CancelFunc, error) {
+func (c *Client) execute(ctx context.Context, req *channels.OutboundRequest, defaultTimeout time.Duration) (*fhttp.Response, tlsclient.HttpClient, context.CancelFunc, bool, error) {
 	httpReq, cancel, err := c.buildHTTPRequest(ctx, req, defaultTimeout)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, false, err
 	}
-	client, err := newTLSClient(mergeTransportProfile(c.transportProfile, req.TransportProfile))
+	profile := mergeTransportProfile(c.transportProfile, req.TransportProfile)
+	client, reused, key, err := c.clientForProfile(ctx, profile)
 	if err != nil {
 		if cancel != nil {
 			cancel()
 		}
-		return nil, nil, nil, err
+		return nil, nil, nil, false, err
 	}
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		if cancel != nil {
 			cancel()
 		}
-		client.CloseIdleConnections()
-		return nil, nil, nil, err
+		if reused {
+			closeScopedProfileClient(ctx, key, client)
+		} else {
+			client.CloseIdleConnections()
+		}
+		return nil, nil, nil, false, err
 	}
-	return resp, client, cancel, nil
+	return resp, client, cancel, !reused, nil
+}
+
+func (c *Client) clientForProfile(ctx context.Context, profile channels.TransportProfile) (tlsclient.HttpClient, bool, string, error) {
+	key := profileCacheKey(profile)
+	scope, _ := ctx.Value(requestScopeKey{}).(*requestScope)
+	if scope == nil || key == "" {
+		client, err := newTLSClient(profile)
+		return client, false, "", err
+	}
+	client, err := scope.client(key, profile)
+	if err != nil {
+		return nil, false, "", err
+	}
+	return client, true, key, nil
+}
+
+func profileCacheKey(profile channels.TransportProfile) string {
+	if strings.TrimSpace(profile.ReuseKey) == "" {
+		return ""
+	}
+	profileName := strings.TrimSpace(profile.TLSClientProfile)
+	if profileName == "" {
+		profileName = defaultTLSClientProfile
+	}
+	return fmt.Sprintf(
+		"%s|tls=%s|proxy=%s|h1=%t|no_h3=%t|race=%t|rand=%t|skip=%t|no_v4=%t|no_v6=%t",
+		profile.ReuseKey,
+		profileName,
+		profile.ProxyURL,
+		profile.ForceHTTP1,
+		profile.DisableHTTP3,
+		profile.ProtocolRacing,
+		profile.RandomTLSExtensionOrder,
+		profile.InsecureSkipVerify,
+		profile.DisableIPv4,
+		profile.DisableIPv6,
+	)
+}
+
+func (s *requestScope) client(key string, profile channels.TransportProfile) (tlsclient.HttpClient, error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("transport: request scope is closed")
+	}
+	if client := s.clients[key]; client != nil {
+		s.mu.Unlock()
+		return client, nil
+	}
+	s.mu.Unlock()
+
+	client, err := newTLSClient(profile)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		client.CloseIdleConnections()
+		return nil, fmt.Errorf("transport: request scope is closed")
+	}
+	if existing := s.clients[key]; existing != nil {
+		client.CloseIdleConnections()
+		return existing, nil
+	}
+	s.clients[key] = client
+	return client, nil
+}
+
+func (s *requestScope) close() {
+	s.once.Do(func() {
+		s.mu.Lock()
+		clients := make([]tlsclient.HttpClient, 0, len(s.clients))
+		for key, client := range s.clients {
+			clients = append(clients, client)
+			delete(s.clients, key)
+		}
+		s.closed = true
+		s.mu.Unlock()
+		for _, client := range clients {
+			client.CloseIdleConnections()
+		}
+	})
+}
+
+func closeScopedProfileClient(ctx context.Context, key string, client tlsclient.HttpClient) {
+	if client == nil {
+		return
+	}
+	scope, _ := ctx.Value(requestScopeKey{}).(*requestScope)
+	if scope == nil || key == "" {
+		client.CloseIdleConnections()
+		return
+	}
+	scope.mu.Lock()
+	if scope.clients[key] == client {
+		delete(scope.clients, key)
+	}
+	scope.mu.Unlock()
+	client.CloseIdleConnections()
 }
 
 func (c *Client) buildHTTPRequest(ctx context.Context, req *channels.OutboundRequest, defaultTimeout time.Duration) (*fhttp.Request, context.CancelFunc, error) {
@@ -259,6 +398,9 @@ func mergeTransportProfile(base, override channels.TransportProfile) channels.Tr
 	if override.TLSClientProfile != "" {
 		out.TLSClientProfile = override.TLSClientProfile
 	}
+	if override.ReuseKey != "" {
+		out.ReuseKey = override.ReuseKey
+	}
 	if override.ProxyURL != "" {
 		out.ProxyURL = override.ProxyURL
 	}
@@ -280,8 +422,9 @@ func mergeTransportProfile(base, override channels.TransportProfile) channels.Tr
 
 type responseReadCloser struct {
 	io.ReadCloser
-	cancel context.CancelFunc
-	client tlsclient.HttpClient
+	cancel           context.CancelFunc
+	client           tlsclient.HttpClient
+	closeIdleOnClose bool
 }
 
 func (r responseReadCloser) Close() error {
@@ -289,7 +432,7 @@ func (r responseReadCloser) Close() error {
 	if r.cancel != nil {
 		r.cancel()
 	}
-	if r.client != nil {
+	if r.client != nil && r.closeIdleOnClose {
 		r.client.CloseIdleConnections()
 	}
 	return err

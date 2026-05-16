@@ -78,6 +78,7 @@ type OutboundRequest struct {
 
 type TransportProfile struct {
 	TLSClientProfile        string
+	ReuseKey                string
 	ProxyURL                string
 	HeaderOrder             []string
 	PseudoHeaderOrder       []string
@@ -114,6 +115,10 @@ type TokenUsage struct {
 
 type Transport interface {
 	Do(ctx context.Context, req *OutboundRequest) (*OutboundResponse, error)
+}
+
+type RequestScopedTransport interface {
+	WithRequestScope(ctx context.Context) (context.Context, func())
 }
 
 type StreamTransport interface {

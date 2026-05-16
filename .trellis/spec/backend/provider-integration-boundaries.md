@@ -783,6 +783,139 @@ if out.ChannelID == "freebuff" {
 
 ---
 
+## Scenario: Request-Scoped Transport Reuse And FreeBuff Scheduler Simulation
+
+### 1. Scope / Trigger
+
+- Trigger: optimizing provider control-plane latency by reusing TLS clients, or tuning FreeBuff scheduler defaults with an offline replay/simulation command.
+- Applies to `internal/transport.Client`, `channels.TransportProfile`, FreeBuff control-plane profile functions, and `cmd/freebuff-scheduler-sim`.
+- This is infra/cross-layer work: env config in `cmd/gateway`, generic transport behavior, provider-owned profile keys, and a local command contract.
+
+### 2. Signatures
+
+Transport profile:
+
+```go
+type TransportProfile struct {
+    TLSClientProfile string
+    ReuseKey         string
+    ProxyURL         string
+    // ...
+}
+```
+
+Transport option and lifecycle:
+
+```go
+func WithRequestReuse(enabled bool) transport.Option
+func (c *Client) WithRequestScope(ctx context.Context) (context.Context, func())
+```
+
+Gateway env keys:
+
+```text
+TRANSPORT_REQUEST_REUSE=true
+FREEBUFF_TRANSPORT_REUSE=true
+FREEBUFF_TRANSPORT_REUSE_SCOPE=request
+```
+
+Scheduler simulation command:
+
+```bash
+go run ./cmd/freebuff-scheduler-sim
+go run ./cmd/freebuff-scheduler-sim -input -
+go run ./cmd/freebuff-scheduler-sim -input scripts/freebuff_scheduler_sim_sample.json
+```
+
+Simulation input/output types live in `internal/channels/freebuff`:
+
+```go
+type SchedulerSimulationInput struct { /* accounts, quota, timings, requests, configs */ }
+func DefaultSchedulerSimulationInput() SchedulerSimulationInput
+func RunSchedulerSimulation(ctx context.Context, input SchedulerSimulationInput) (SchedulerSimulationReport, error)
+```
+
+### 3. Contracts
+
+- Transport reuse is disabled by default. Setting `TRANSPORT_REQUEST_REUSE=true`, `FREEBUFF_TRANSPORT_REUSE=true`, or `FREEBUFF_TRANSPORT_REUSE_SCOPE=request` enables request-scoped reuse for profiles that provide a non-empty `ReuseKey`.
+- Generic transport must not invent provider reuse keys. Providers decide when reuse is safe by setting `TransportProfile.ReuseKey`.
+- FreeBuff reuse keys must be account-scoped and redacted. Use a deterministic hash-derived key such as `freebuff_api:<credential_hash>`; never use or log the raw bearer token.
+- Cached clients must still honor per-request context deadlines and `OutboundRequest.Timeout`; reuse only affects client construction and request-scope idle connection lifecycle.
+- `Runner.Execute` must close the request scope before returning. `Runner.ExecuteStream` must keep the scope alive until the stream pump completes, then close it exactly once.
+- Request-scoped transport wrappers are not safe for FreeBuff runtime storage unless the adapter stops persisting the injected `channels.Transport`; use context-carried scopes inside the generic transport client instead.
+- The scheduler simulator must reuse production FreeBuff scheduling logic instead of duplicating ratios and queue decisions in a separate implementation.
+- Simulation output must stay sanitized: no credentials, prompts, raw request bodies, or raw upstream responses.
+
+### 4. Validation & Error Matrix
+
+| Condition | Required behavior |
+|---|---|
+| Reuse env disabled | every request uses the previous non-cached lifecycle and closes idle connections on response close |
+| Reuse env enabled but `ReuseKey` empty | no caching for that request scope |
+| Reuse env enabled and `ReuseKey` present | cache inside the current request scope by reuse key plus connection-affecting profile fields |
+| Cached client request fails | remove and close that scoped client so later requests in the same scope get a fresh client |
+| Sync request completes | close the request scope before returning to the handler |
+| Stream request headers are returned | keep the request scope open until `StreamExecution.Pump` finishes |
+| FreeBuff has two different credentials | produce distinct reuse keys without exposing raw credentials |
+| Simulation command gets no `-input` | run the deterministic built-in sample |
+| Simulation input omits configs | use the production default scheduler config |
+| Simulation input omits accounts or requests | return a validation error |
+| Simulation input has an unknown or empty model | return a validation error with the request index |
+
+### 5. Good/Base/Bad Cases
+
+- Good: `freebuffSessionTransportProfile(credential)` sets `ReuseKey` to a redacted account-scoped key, so cookies or TLS client state cannot cross accounts.
+- Good: `transport.Client` keeps timeout behavior request-scoped even when the underlying client is cached.
+- Base: reuse remains disabled in production while operators gather evidence.
+- Base: simulator runs the built-in sample with no flags and reads synthetic/historical JSON from stdin or `-input`.
+- Bad: caching by TLS profile alone, which can share cookie jars across different FreeBuff accounts.
+- Bad: passing a request-scoped transport wrapper into FreeBuff runtime while the adapter persists it for later requests.
+
+### 6. Tests Required
+
+- Transport unit test proving a `ReuseKey` caches one client inside a request scope and scope close clears it.
+- Transport unit test proving reuse requires an explicit key.
+- Orchestration unit tests proving sync and stream requests close request scopes at the right lifecycle point.
+- Timeout regression proving buffered `Do` still honors configured timeout.
+- FreeBuff test proving reuse keys differ per credential and do not contain the raw credential.
+- Simulation tests covering two config variants, wait/reject accounting, quota burn distribution, and reason counts.
+- Command smoke check with `go run ./cmd/freebuff-scheduler-sim`.
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```go
+// Wrong: one cache entry for every account using the same TLS profile.
+profile.ReuseKey = "freebuff_api"
+```
+
+#### Correct
+
+```go
+// Correct: provider-owned, account-scoped, redacted reuse key.
+profile.ReuseKey = freebuffReuseKey("freebuff_api", credential)
+```
+
+#### Wrong
+
+```go
+// Wrong: this wrapper can be stored by the adapter and used after the request ends.
+scoped := transport.NewRequestScoped(base)
+adapter.CreateSession(ctx, account, key, scoped)
+```
+
+#### Correct
+
+```go
+// Correct: generic client owns a context-carried request scope.
+tp := transport.New(transport.WithRequestReuse(enabled))
+ctx, closeScope := tp.WithRequestScope(ctx)
+defer closeScope()
+```
+
+---
+
 ## Tests Required
 
 For any provider integration:

@@ -140,6 +140,19 @@ func (t fakeStreamTransport) DoStream(context.Context, *channels.OutboundRequest
 	}, nil
 }
 
+type scopedFakeTransport struct {
+	fakeStreamTransport
+	scopes int
+	closes int
+}
+
+func (t *scopedFakeTransport) WithRequestScope(ctx context.Context) (context.Context, func()) {
+	t.scopes++
+	return ctx, func() {
+		t.closes++
+	}
+}
+
 func TestRunnerCallsFinalizerOnSuccess(t *testing.T) {
 	adapter := &fakeFinalizerAdapter{fakeAdapter: fakeAdapter{id: "demo"}}
 	runner, _, _, closeDB := newTestRunner(t, adapter, 100)
@@ -153,6 +166,19 @@ func TestRunnerCallsFinalizerOnSuccess(t *testing.T) {
 	}
 	if adapter.errs[0] != nil {
 		t.Fatalf("expected nil outcome err, got %v", adapter.errs[0])
+	}
+}
+
+func TestRunnerClosesRequestScopedTransportAfterExecute(t *testing.T) {
+	tp := &scopedFakeTransport{}
+	runner, _, _, closeDB := newTestRunnerWithTransport(t, fakeAdapter{id: "demo"}, 100, tp)
+	defer closeDB()
+
+	if _, err := runner.Execute(context.Background(), inbound("demo")); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if tp.scopes != 1 || tp.closes != 1 {
+		t.Fatalf("scopes/closes = %d/%d, want 1/1", tp.scopes, tp.closes)
 	}
 }
 
@@ -197,6 +223,27 @@ func TestRunnerStreamCallsFinalizerOnSuccess(t *testing.T) {
 	}
 	if adapter.errs[0] != nil {
 		t.Fatalf("expected nil finalizer err, got %v", adapter.errs[0])
+	}
+}
+
+func TestRunnerClosesRequestScopedTransportAfterStreamPump(t *testing.T) {
+	adapter := &fakeStreamFinalizerAdapter{fakeFinalizerAdapter: fakeFinalizerAdapter{fakeAdapter: fakeAdapter{id: "demo"}}}
+	tp := &scopedFakeTransport{fakeStreamTransport: fakeStreamTransport{body: []byte("data: one\n\n")}}
+	runner, _, _, closeDB := newTestRunnerWithTransport(t, adapter, 100, tp)
+	defer closeDB()
+
+	execution, err := runner.ExecuteStream(context.Background(), inbound("demo"))
+	if err != nil {
+		t.Fatalf("execute stream: %v", err)
+	}
+	if tp.scopes != 1 || tp.closes != 0 {
+		t.Fatalf("before pump scopes/closes = %d/%d, want 1/0", tp.scopes, tp.closes)
+	}
+	if _, err := execution.Pump(&bufferStreamSink{}); err != nil {
+		t.Fatalf("pump: %v", err)
+	}
+	if tp.closes != 1 {
+		t.Fatalf("closes after pump = %d, want 1", tp.closes)
 	}
 }
 

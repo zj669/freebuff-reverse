@@ -57,6 +57,7 @@ func main() {
 	tp := transport.New(
 		transport.WithTimeout(60*time.Second),
 		transport.WithBodyPreviewBytes(8192),
+		transport.WithRequestReuse(cfg.TransportRequestReuse),
 	)
 
 	sm := session.NewManager(registry, pool, tp, session.Config{
@@ -132,6 +133,7 @@ type config struct {
 	FreeBuffAutoLoginPython      string
 	FreeBuffAutoLoginScript      string
 	FreeBuffAutoLoginProfileRoot string
+	TransportRequestReuse        bool
 }
 
 func loadConfig() config {
@@ -144,6 +146,9 @@ func loadConfig() config {
 		FreeBuffAutoLoginPython:      getenv("FREEBUFF_AUTO_LOGIN_PYTHON", "python3"),
 		FreeBuffAutoLoginScript:      getenv("FREEBUFF_AUTO_LOGIN_SCRIPT", "./scripts/freebuff_auto_login.py"),
 		FreeBuffAutoLoginProfileRoot: getenv("FREEBUFF_AUTO_LOGIN_PROFILE_ROOT", "./data/freebuff-login-profiles"),
+		TransportRequestReuse: getenvBool("TRANSPORT_REQUEST_REUSE", false) ||
+			getenvBool("FREEBUFF_TRANSPORT_REUSE", false) ||
+			getenv("FREEBUFF_TRANSPORT_REUSE_SCOPE", "") == "request",
 	}
 	return c
 }
@@ -153,6 +158,14 @@ func getenv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func getenvBool(key string, fallback bool) bool {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	return v == "true" || v == "1" || v == "yes"
 }
 
 func withRequestLogger(h http.Handler) http.Handler {

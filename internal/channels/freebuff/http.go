@@ -2,6 +2,8 @@ package freebuff
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -45,7 +47,7 @@ func (a *Adapter) fetchActiveSession(ctx context.Context, tp channels.Transport,
 		URL:              joinURL(baseURL, "/api/v1/freebuff/session"),
 		Headers:          headers,
 		Timeout:          30 * time.Second,
-		TransportProfile: freebuffSessionTransportProfile(),
+		TransportProfile: freebuffSessionTransportProfile(credential),
 	})
 	if err != nil {
 		return upstreamSession{}, fmt.Errorf("freebuff: check session: %w", err)
@@ -76,7 +78,7 @@ func (a *Adapter) joinSession(ctx context.Context, tp channels.Transport, baseUR
 		URL:              joinURL(baseURL, "/api/v1/freebuff/session"),
 		Headers:          headers,
 		Timeout:          30 * time.Second,
-		TransportProfile: freebuffSessionTransportProfile(),
+		TransportProfile: freebuffSessionTransportProfile(credential),
 	})
 	if err != nil {
 		return upstreamSession{}, fmt.Errorf("freebuff: join session: %w", err)
@@ -100,7 +102,7 @@ func (a *Adapter) releaseSession(ctx context.Context, tp channels.Transport, bas
 		URL:              joinURL(baseURL, "/api/v1/freebuff/session"),
 		Headers:          headers,
 		Timeout:          30 * time.Second,
-		TransportProfile: freebuffSessionTransportProfile(),
+		TransportProfile: freebuffSessionTransportProfile(credential),
 	})
 	if err != nil {
 		return upstreamSession{}, fmt.Errorf("freebuff: release session: %w", err)
@@ -283,7 +285,7 @@ func (a *Adapter) postJSON(ctx context.Context, tp channels.Transport, baseURL, 
 		Headers:          codebuffAPIHeaders(credential),
 		Body:             payload,
 		Timeout:          30 * time.Second,
-		TransportProfile: freebuffAPITransportProfile(),
+		TransportProfile: freebuffAPITransportProfile(credential),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("freebuff: post %s: %w", path, err)
@@ -355,9 +357,10 @@ func freebuffChatTransportProfile() channels.TransportProfile {
 	}
 }
 
-func freebuffAPITransportProfile() channels.TransportProfile {
+func freebuffAPITransportProfile(credential string) channels.TransportProfile {
 	return channels.TransportProfile{
 		TLSClientProfile:        "chrome_146",
+		ReuseKey:                freebuffReuseKey("freebuff_api", credential),
 		RandomTLSExtensionOrder: true,
 		DisableHTTP3:            true,
 		HeaderOrder: []string{
@@ -372,9 +375,10 @@ func freebuffAPITransportProfile() channels.TransportProfile {
 	}
 }
 
-func freebuffSessionTransportProfile() channels.TransportProfile {
+func freebuffSessionTransportProfile(credential string) channels.TransportProfile {
 	return channels.TransportProfile{
 		TLSClientProfile:        "chrome_146",
+		ReuseKey:                freebuffReuseKey("freebuff_session", credential),
 		RandomTLSExtensionOrder: true,
 		DisableHTTP3:            true,
 		HeaderOrder: []string{
@@ -391,12 +395,18 @@ func freebuffSessionTransportProfile() channels.TransportProfile {
 	}
 }
 
+func freebuffReuseKey(prefix, credential string) string {
+	sum := sha256.Sum256([]byte(credential))
+	return prefix + ":" + hex.EncodeToString(sum[:8])
+}
+
 func (a *Adapter) fetchMe(ctx context.Context, tp channels.Transport, baseURL, credential string) (meInfo, error) {
 	resp, err := tp.Do(ctx, &channels.OutboundRequest{
-		Method:  http.MethodGet,
-		URL:     joinURL(baseURL, "/api/v1/me?fields=id%2Cemail"),
-		Headers: sessionHeaders(credential),
-		Timeout: 15 * time.Second,
+		Method:           http.MethodGet,
+		URL:              joinURL(baseURL, "/api/v1/me?fields=id%2Cemail"),
+		Headers:          sessionHeaders(credential),
+		Timeout:          15 * time.Second,
+		TransportProfile: freebuffAPITransportProfile(credential),
 	})
 	if err != nil {
 		return meInfo{}, fmt.Errorf("freebuff: fetch me: %w", err)
@@ -435,11 +445,12 @@ func (a *Adapter) doAdsRequest(ctx context.Context, tp channels.Transport, baseU
 		return nil, fmt.Errorf("freebuff: marshal ads: %w", err)
 	}
 	return tp.Do(ctx, &channels.OutboundRequest{
-		Method:  http.MethodPost,
-		URL:     joinURL(baseURL, "/api/v1/ads"),
-		Headers: adsHeaders(credential),
-		Body:    payload,
-		Timeout: 15 * time.Second,
+		Method:           http.MethodPost,
+		URL:              joinURL(baseURL, "/api/v1/ads"),
+		Headers:          adsHeaders(credential),
+		Body:             payload,
+		Timeout:          15 * time.Second,
+		TransportProfile: freebuffAPITransportProfile(credential),
 	})
 }
 
@@ -453,11 +464,12 @@ func (a *Adapter) postAdImpression(ctx context.Context, tp channels.Transport, b
 		return fmt.Errorf("freebuff: marshal impression: %w", err)
 	}
 	resp, err := tp.Do(ctx, &channels.OutboundRequest{
-		Method:  http.MethodPost,
-		URL:     joinURL(baseURL, "/api/v1/ads/impression"),
-		Headers: adsHeaders(credential),
-		Body:    payload,
-		Timeout: 15 * time.Second,
+		Method:           http.MethodPost,
+		URL:              joinURL(baseURL, "/api/v1/ads/impression"),
+		Headers:          adsHeaders(credential),
+		Body:             payload,
+		Timeout:          15 * time.Second,
+		TransportProfile: freebuffAPITransportProfile(credential),
 	})
 	if err != nil {
 		return fmt.Errorf("freebuff: post impression: %w", err)
@@ -535,10 +547,11 @@ func (a *Adapter) sendHealthz(ctx context.Context, tp channels.Transport, baseUR
 	h.Set("Connection", "keep-alive")
 	h.Set("Host", "www.codebuff.com")
 	_, _ = tp.Do(ctx, &channels.OutboundRequest{
-		Method:  http.MethodGet,
-		URL:     joinURL(baseURL, "/api/healthz"),
-		Headers: h,
-		Timeout: 10 * time.Second,
+		Method:           http.MethodGet,
+		URL:              joinURL(baseURL, "/api/healthz"),
+		Headers:          h,
+		Timeout:          10 * time.Second,
+		TransportProfile: freebuffAPITransportProfile("healthz"),
 	})
 }
 

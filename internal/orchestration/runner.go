@@ -74,6 +74,8 @@ func (r *Runner) Execute(ctx context.Context, in *channels.InboundRequest) (*Out
 	started := time.Now()
 	trace := phasetiming.New(started)
 	ctx = phasetiming.ContextWithTrace(ctx, trace)
+	ctx, closeTransportScope := r.requestScopedTransportContext(ctx)
+	defer closeTransportScope()
 
 	adapter, ok := r.registry.Get(in.ChannelID)
 	if !ok {
@@ -169,10 +171,25 @@ func (r *Runner) Execute(ctx context.Context, in *channels.InboundRequest) (*Out
 	return &Outcome{Response: resp, Class: class, Lease: lease}, nil
 }
 
+func (r *Runner) requestScopedTransportContext(ctx context.Context) (context.Context, func()) {
+	scoped, ok := r.transport.(channels.RequestScopedTransport)
+	if !ok {
+		return ctx, func() {}
+	}
+	return scoped.WithRequestScope(ctx)
+}
+
 func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest) (*StreamExecution, error) {
 	started := time.Now()
 	trace := phasetiming.New(started)
 	ctx = phasetiming.ContextWithTrace(ctx, trace)
+	ctx, closeTransportScope := r.requestScopedTransportContext(ctx)
+	scopeHandedToPump := false
+	defer func() {
+		if !scopeHandedToPump {
+			closeTransportScope()
+		}
+	}()
 
 	adapter, ok := r.registry.Get(in.ChannelID)
 	if !ok {
@@ -273,7 +290,9 @@ func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest)
 		Headers: cloneHeader(resp.Headers),
 		Class:   class,
 	}
+	scopeHandedToPump = true
 	execution.pump = func(sink channels.StreamWriter) (*StreamOutcome, error) {
+		defer closeTransportScope()
 		pumpStarted := time.Now()
 		tokens, pumpErr := pumpStreamBody(ctx, adapter, lease, in, class, resp.Body, sink)
 		if resp.Body != nil {

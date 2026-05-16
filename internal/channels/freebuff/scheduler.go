@@ -23,12 +23,12 @@ const (
 )
 
 type SchedulerConfig struct {
-	PremiumCoreRatio            float64
-	PremiumMaxRatio             float64
-	UnlimitedReserveRatio       float64
-	UnlimitedMinReserveAccounts int
-	PremiumBurstQueueThreshold  int
-	PremiumQueueTimeout         time.Duration
+	PremiumCoreRatio            float64       `json:"premium_core_ratio"`
+	PremiumMaxRatio             float64       `json:"premium_max_ratio"`
+	UnlimitedReserveRatio       float64       `json:"unlimited_reserve_ratio"`
+	UnlimitedMinReserveAccounts int           `json:"unlimited_min_reserve_accounts"`
+	PremiumBurstQueueThreshold  int           `json:"premium_burst_queue_threshold"`
+	PremiumQueueTimeout         time.Duration `json:"premium_queue_timeout"`
 }
 
 type premiumScheduler struct {
