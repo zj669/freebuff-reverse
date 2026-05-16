@@ -1,0 +1,13 @@
+{"file":".trellis/spec/backend/provider-integration-boundaries.md","reason":"Required boundary rules: adapters own provider grammar, runner owns lifecycle, transport owns mechanics."}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Lease lifecycle, constructor patterns, no casual deps, and backend validation expectations for refactors."}
+{"file":".trellis/spec/backend/error-handling.md","reason":"Preserve quota-exceeded and invalid-window HTTP error translation."}
+{"file":".trellis/spec/backend/database-guidelines.md","reason":"Confirm no schema/migration expansion is needed for the behavior-preserving boundary refactor."}
+{"file":".trellis/spec/frontend/state-and-api.md","reason":"If frontend changes are needed, preserve page -> store -> service -> apiClient layering."}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Frontend build, i18n, strict TS, no dependency drift, generated web/index.html rules."}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Feature crosses orchestration, accounts, metrics, API, and UI read models."}
+{"file":".trellis/spec/guides/code-reuse-thinking-guide.md","reason":"Avoid duplicating quota/time-window/token fanout helpers while refactoring."}
+{"file":".trellis/tasks/archive/2026-05/05-16-account-metrics-and-quota/prd.md","reason":"Original requirements and external behavior for metrics and quota must remain intact."}
+{"file":".trellis/tasks/archive/2026-05/05-16-account-metrics-and-quota/design.md","reason":"Current v1 token/quota/metrics design to refactor without behavior drift."}
+{"file":".trellis/tasks/05-16-aether-style-local-streaming-execution/prd.md","reason":"FreeBuff streaming task expanded the execution paths that the usage boundary must cover."}
+{"file":".trellis/tasks/05-16-aether-style-local-streaming-execution/design.md","reason":"Stream/finalizer/rewrite lifecycle must remain intact while decoupling usage accounting."}
+{"file":".trellis/tasks/05-16-decouple-usage-metrics-quota/research.md","reason":"Aether-specific findings and boundary recommendations for this refactor."}

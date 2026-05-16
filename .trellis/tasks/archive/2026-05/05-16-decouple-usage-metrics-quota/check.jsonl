@@ -1,0 +1,9 @@
+{"file":".trellis/spec/backend/provider-integration-boundaries.md","reason":"Check no provider-specific behavior leaked into generic layers."}
+{"file":".trellis/spec/backend/quality-guidelines.md","reason":"Check lease/resource lifecycle and no new direct dependencies."}
+{"file":".trellis/spec/backend/error-handling.md","reason":"Check quota and metrics endpoint error responses remain stable."}
+{"file":".trellis/spec/frontend/state-and-api.md","reason":"Check frontend layering if any UI source changes."}
+{"file":".trellis/spec/frontend/quality-guidelines.md","reason":"Check lint/type/build and generated web/index.html expectations."}
+{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Check data contracts across usage event, logs, metrics, quota, and UI."}
+{"file":".trellis/tasks/archive/2026-05/05-16-account-metrics-and-quota/prd.md","reason":"Regression check against original account metrics and quota acceptance criteria."}
+{"file":".trellis/tasks/05-16-aether-style-local-streaming-execution/prd.md","reason":"Regression check that streaming/finalizer behavior remains stable."}
+{"file":".trellis/tasks/05-16-decouple-usage-metrics-quota/prd.md","reason":"Primary acceptance criteria for this decoupling task."}
