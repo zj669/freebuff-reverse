@@ -108,3 +108,46 @@ Added CPA-style admin monitoring and account overview, persistent usage analytic
 ### Next Steps
 
 - None - task complete
+
+
+## Session 4: Channel account pool management
+
+**Date**: 2026-05-16
+**Task**: Channel account pool management
+**Branch**: `main`
+
+### Summary
+
+Refactored channel management and account onboarding toward an Aether-style account pool workflow. Channel management now shows operational pool stats instead of internal account/concurrency limits, account creation only onboards/imports accounts, and account scheduling/quota changes are handled through batch pool operations.
+
+### Main Changes
+
+- Added channel account/request/token aggregation in admin channel responses.
+- Added `POST /api/admin/accounts/batch` for enable/disable, priority, RPM, quota, quota clearing, and quota reset.
+- Simplified create-account payload and UI so new accounts only join the pool.
+- Added account-page row/card selection and batch operation controls.
+- Updated Trellis frontend/backend specs and regenerated `web/index.html`.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `9d31247` | feat(admin): align account pool management |
+| `46d6941` | chore(task): archive 05-16-channel-account-pool-management |
+
+### Testing
+
+- [OK] `go test ./...`
+- [OK] `cd webui && npm run type-check`
+- [OK] `cd webui && npm run lint` (existing Fast Refresh warning only)
+- [OK] `cd webui && npm run build`
+- [OK] Browser screenshots for `/#/channels` and `/#/accounts` on desktop and mobile.
+- [OK] `gitnexus detect_changes` reviewed; broad/critical scope was expected for API plus frontend contract changes.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
