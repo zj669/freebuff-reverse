@@ -65,10 +65,12 @@ func New(opts ...Option) *Client {
 }
 
 func (c *Client) Do(ctx context.Context, req *channels.OutboundRequest) (*channels.OutboundResponse, error) {
+	started := time.Now()
 	resp, client, cancel, err := c.execute(ctx, req, c.timeout)
 	if err != nil {
 		return nil, err
 	}
+	firstResponseMS := time.Since(started).Milliseconds()
 	body := responseReadCloser{ReadCloser: resp.Body, cancel: cancel, client: client}
 	defer body.Close()
 
@@ -81,10 +83,11 @@ func (c *Client) Do(ctx context.Context, req *channels.OutboundRequest) (*channe
 		preview = preview[:c.bodyPreviewBytes]
 	}
 	return &channels.OutboundResponse{
-		Status:      resp.StatusCode,
-		Headers:     cloneResponseHeaders(resp.Header),
-		Body:        bodyBytes,
-		BodyPreview: preview,
+		Status:          resp.StatusCode,
+		Headers:         cloneResponseHeaders(resp.Header),
+		Body:            bodyBytes,
+		BodyPreview:     preview,
+		FirstResponseMS: firstResponseMS,
 	}, nil
 }
 
@@ -96,10 +99,12 @@ func methodOrDefault(method string) string {
 }
 
 func (c *Client) DoStream(ctx context.Context, req *channels.OutboundRequest) (*channels.OutboundStreamResponse, error) {
+	started := time.Now()
 	resp, client, cancel, err := c.execute(ctx, req, 0)
 	if err != nil {
 		return nil, err
 	}
+	firstResponseMS := time.Since(started).Milliseconds()
 	body := responseReadCloser{ReadCloser: resp.Body, cancel: cancel, client: client}
 	headers := cloneResponseHeaders(resp.Header)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -112,16 +117,18 @@ func (c *Client) DoStream(ctx context.Context, req *channels.OutboundRequest) (*
 			return nil, closeErr
 		}
 		return &channels.OutboundStreamResponse{
-			Status:      resp.StatusCode,
-			Headers:     headers,
-			Body:        io.NopCloser(bytes.NewReader(preview)),
-			BodyPreview: preview,
+			Status:          resp.StatusCode,
+			Headers:         headers,
+			Body:            io.NopCloser(bytes.NewReader(preview)),
+			BodyPreview:     preview,
+			FirstResponseMS: firstResponseMS,
 		}, nil
 	}
 	return &channels.OutboundStreamResponse{
-		Status:  resp.StatusCode,
-		Headers: headers,
-		Body:    body,
+		Status:          resp.StatusCode,
+		Headers:         headers,
+		Body:            body,
+		FirstResponseMS: firstResponseMS,
 	}, nil
 }
 

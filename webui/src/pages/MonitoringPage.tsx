@@ -278,6 +278,11 @@ export function MonitoringPage() {
       render: (row) => <span className="mono">{fmtLatency(row.latency_ms)}</span>,
     },
     {
+      key: 'first_response',
+      header: t('monitoring.events.col.firstResponse'),
+      render: (row) => <span className="mono">{fmtLatency(row.first_response_ms)}</span>,
+    },
+    {
       key: 'tokens',
       header: t('monitoring.events.col.tokens'),
       render: (row) => <span className="mono">{fmtCompact(row.tokens_total)}</span>,

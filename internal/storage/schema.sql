@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS request_logs (
     status          INTEGER NOT NULL,
     response_class  TEXT NOT NULL,
     latency_ms      INTEGER NOT NULL,
+    first_response_ms INTEGER,
     tokens_in       INTEGER,
     tokens_out      INTEGER,
     error           TEXT,

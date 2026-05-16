@@ -974,24 +974,25 @@ type usageAccountView struct {
 }
 
 type usageEventView struct {
-	ID            string `json:"id"`
-	ChannelID     string `json:"channel_id"`
-	AccountID     string `json:"account_id,omitempty"`
-	AccountName   string `json:"account_name,omitempty"`
-	SessionID     string `json:"session_id,omitempty"`
-	Method        string `json:"method"`
-	Path          string `json:"path"`
-	Stream        bool   `json:"stream"`
-	SelectionKey  string `json:"selection_key,omitempty"`
-	Model         string `json:"model,omitempty"`
-	Status        int    `json:"status"`
-	ResponseClass string `json:"response_class"`
-	LatencyMS     int64  `json:"latency_ms"`
-	TokensIn      int    `json:"tokens_in,omitempty"`
-	TokensOut     int    `json:"tokens_out,omitempty"`
-	TokensTotal   int    `json:"tokens_total"`
-	Error         string `json:"error,omitempty"`
-	CreatedAt     int64  `json:"created_at"`
+	ID              string `json:"id"`
+	ChannelID       string `json:"channel_id"`
+	AccountID       string `json:"account_id,omitempty"`
+	AccountName     string `json:"account_name,omitempty"`
+	SessionID       string `json:"session_id,omitempty"`
+	Method          string `json:"method"`
+	Path            string `json:"path"`
+	Stream          bool   `json:"stream"`
+	SelectionKey    string `json:"selection_key,omitempty"`
+	Model           string `json:"model,omitempty"`
+	Status          int    `json:"status"`
+	ResponseClass   string `json:"response_class"`
+	LatencyMS       int64  `json:"latency_ms"`
+	FirstResponseMS int64  `json:"first_response_ms"`
+	TokensIn        int    `json:"tokens_in,omitempty"`
+	TokensOut       int    `json:"tokens_out,omitempty"`
+	TokensTotal     int    `json:"tokens_total"`
+	Error           string `json:"error,omitempty"`
+	CreatedAt       int64  `json:"created_at"`
 }
 
 func (h *AdminHandler) ListUsageSummary(w http.ResponseWriter, r *http.Request) {
@@ -1131,24 +1132,25 @@ func (h *AdminHandler) ListUsageEvents(w http.ResponseWriter, r *http.Request) {
 	out := make([]usageEventView, 0, len(entries))
 	for _, entry := range entries {
 		out = append(out, usageEventView{
-			ID:            entry.ID,
-			ChannelID:     entry.ChannelID,
-			AccountID:     entry.AccountID,
-			AccountName:   accountNames[entry.AccountID],
-			SessionID:     entry.SessionID,
-			Method:        entry.Method,
-			Path:          entry.Path,
-			Stream:        entry.Stream,
-			SelectionKey:  entry.SelectionKey,
-			Model:         entry.Model,
-			Status:        entry.Status,
-			ResponseClass: entry.ResponseClass,
-			LatencyMS:     entry.LatencyMS,
-			TokensIn:      entry.TokensIn,
-			TokensOut:     entry.TokensOut,
-			TokensTotal:   entry.TokensIn + entry.TokensOut,
-			Error:         entry.Error,
-			CreatedAt:     entry.CreatedAt,
+			ID:              entry.ID,
+			ChannelID:       entry.ChannelID,
+			AccountID:       entry.AccountID,
+			AccountName:     accountNames[entry.AccountID],
+			SessionID:       entry.SessionID,
+			Method:          entry.Method,
+			Path:            entry.Path,
+			Stream:          entry.Stream,
+			SelectionKey:    entry.SelectionKey,
+			Model:           entry.Model,
+			Status:          entry.Status,
+			ResponseClass:   entry.ResponseClass,
+			LatencyMS:       entry.LatencyMS,
+			FirstResponseMS: entry.FirstResponseMS,
+			TokensIn:        entry.TokensIn,
+			TokensOut:       entry.TokensOut,
+			TokensTotal:     entry.TokensIn + entry.TokensOut,
+			Error:           entry.Error,
+			CreatedAt:       entry.CreatedAt,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)

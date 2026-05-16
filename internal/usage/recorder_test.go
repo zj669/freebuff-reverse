@@ -51,16 +51,17 @@ func TestRecorderFansOutSuccessfulTokenUsage(t *testing.T) {
 	recorder := NewRecorder(logSink, metricSink, resultSink)
 
 	recorder.Record(Event{
-		ChannelID:  "demo",
-		AccountID:  "acct",
-		SessionID:  "sess",
-		Method:     "POST",
-		Path:       "/v1/chat",
-		Status:     200,
-		Class:      channels.ClassOk,
-		ClassKnown: true,
-		LatencyMS:  12,
-		Tokens:     Tokens{In: 4, Out: 6, Known: true},
+		ChannelID:       "demo",
+		AccountID:       "acct",
+		SessionID:       "sess",
+		Method:          "POST",
+		Path:            "/v1/chat",
+		Status:          200,
+		Class:           channels.ClassOk,
+		ClassKnown:      true,
+		LatencyMS:       12,
+		FirstResponseMS: 5,
+		Tokens:          Tokens{In: 4, Out: 6, Known: true},
 	})
 
 	if resultSink.calls != 1 || resultSink.class != channels.ClassOk || len(resultSink.deltas) != 1 || resultSink.deltas[0] != 10 {
@@ -73,7 +74,7 @@ func TestRecorderFansOutSuccessfulTokenUsage(t *testing.T) {
 		t.Fatalf("expected one log entry, got %d", len(logSink.entries))
 	}
 	entry := logSink.entries[0]
-	if entry.ResponseClass != "ok" || entry.TokensIn != 4 || entry.TokensOut != 6 || !entry.TokensKnown {
+	if entry.ResponseClass != "ok" || entry.FirstResponseMS != 5 || entry.TokensIn != 4 || entry.TokensOut != 6 || !entry.TokensKnown {
 		t.Fatalf("unexpected log entry: %+v", entry)
 	}
 }

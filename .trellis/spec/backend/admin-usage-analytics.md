@@ -52,7 +52,11 @@ DB signature:
 request_logs(
   stream INTEGER NOT NULL DEFAULT 0,
   selection_key TEXT,
-  model TEXT
+  model TEXT,
+  latency_ms INTEGER NOT NULL,
+  first_response_ms INTEGER,
+  tokens_in INTEGER,
+  tokens_out INTEGER
 )
 ```
 
@@ -66,6 +70,8 @@ request_logs(
 - `accounts` response merges persisted account records and runtime snapshots with log rollups.
   Accounts with no matching logs may still be returned when their account fields match `search`.
 - `events` response enriches `account_name` from the account repository when available.
+- `events` response includes `latency_ms`, `first_response_ms`, `tokens_in`, `tokens_out`,
+  and `tokens_total`. Missing `first_response_ms` from old rows is represented as `0`.
 - `ChannelUsage` groups by `channel_id` and returns request counts plus token totals; `/api/admin/channels`
   combines it with account counts and active session counts. The admin channel list must not expose
   scheduling internals such as per-account or per-session concurrency limits.
@@ -74,6 +80,13 @@ request_logs(
   quota usage. Unknown account IDs return 404 instead of silently skipping.
 - `model` attribution is best-effort: prefer lease state key `model`, then any state string key
   ending in `_model`, then parse selection keys shaped like `prefix|model`.
+- `first_response_ms` measures time from inbound execution start until upstream response headers
+  are available. Transports should report their upstream time-to-first-response; orchestration adds
+  any pre-transport preparation time before recording the request log.
+- Stream token usage is terminal data. A provider stream rewriter that can observe final usage must
+  implement `channels.StreamUsageRewriter` and return provider-neutral `channels.TokenUsage` after
+  pumping the stream. Generic usage fanout must record that token usage exactly once with the final
+  stream log event.
 
 ### 4. Validation & Error Matrix
 
@@ -86,6 +99,9 @@ request_logs(
 | `limit > 500` | clamp to `500` |
 | `h.logs == nil` | return an empty summary or empty arrays, not `null` |
 | Missing account name for an event | keep `account_name` empty; do not fail the whole response |
+| Old log row without `first_response_ms` | return `first_response_ms: 0`; frontend renders `-` |
+| Stream completes with final usage event | record `tokens_in`, `tokens_out`, metrics TPM, and quota delta from terminal usage |
+| Stream completes without known usage | keep token columns `NULL`; quota falls back to one request unit |
 | Missing asset route in web UI | return 404; only non-asset SPA routes fall back to `index.html` |
 | Batch account update with no IDs | `400 {"error":"account_ids required"}` |
 | Batch account update with no patch fields | `400 {"error":"patch required"}` |
@@ -96,17 +112,25 @@ request_logs(
 
 - Good: `/api/admin/usage/accounts?range=all&search=/v1/chat` returns an account row when
   matching logs exist, even if the account name itself does not contain `/v1/chat`.
+- Good: a streaming OpenAI-compatible response whose final SSE payload contains
+  `usage.prompt_tokens` and `usage.completion_tokens` produces non-null request-log token columns.
 - Base: an account with no request logs still appears in account usage with quota/runtime fields
   and zero request counts when no search filter excludes it.
+- Base: an old request log without `first_response_ms` remains readable and displays `-` in the UI.
 - Bad: a request for `/missing.js` must not serve `index.html`; otherwise real asset failures are
   hidden during frontend debugging.
 
 ### 6. Tests Required
 
-- Storage migration test: existing DBs receive `stream`, `selection_key`, and `model` columns.
+- Storage migration test: existing DBs receive `stream`, `selection_key`, `model`, and
+  `first_response_ms` columns.
 - Log repo round-trip test: metadata survives `Append` -> `Run` -> `List`.
-- Analytics test: summary, account rollup, top model, and event rows match known fixtures.
+- Analytics test: summary, account rollup, top model, token totals, first-response latency, and
+  event rows match known fixtures.
+- Orchestration test: stream rewriters that return terminal token usage update logs, metrics, and
+  quota with the final usage value.
 - Admin handler test: account usage rows are enriched with account data and runtime state.
+- Admin handler test: usage event rows include `first_response_ms` and `tokens_total`.
 - Admin handler test: channel list returns account count, active account count, request count, and
   token count, and no longer returns channel scheduling limits.
 - Admin handler test: batch account updates validate quota period and mutate only selected accounts.

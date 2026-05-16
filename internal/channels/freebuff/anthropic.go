@@ -431,8 +431,13 @@ func normalizeOpenAIToolMessages(messages []any) []any {
 }
 
 func (a *Adapter) RewriteStream(ctx context.Context, lease *channels.Lease, in *channels.InboundRequest, upstream io.Reader, downstream channels.StreamWriter) error {
+	_, err := a.RewriteStreamWithUsage(ctx, lease, in, upstream, downstream)
+	return err
+}
+
+func (a *Adapter) RewriteStreamWithUsage(ctx context.Context, lease *channels.Lease, in *channels.InboundRequest, upstream io.Reader, downstream channels.StreamWriter) (channels.TokenUsage, error) {
 	if in == nil || in.Path != "/v1/messages" {
-		return copyStream(ctx, upstream, downstream)
+		return copyOpenAIStreamWithUsage(ctx, upstream, downstream)
 	}
 	return translateOpenAIStreamToAnthropic(ctx, in.Body, upstream, downstream)
 }
@@ -448,6 +453,7 @@ type anthropicStreamState struct {
 	toolCalls       map[int]*toolCallState
 	finalStopReason string
 	usage           map[string]any
+	tokenUsage      channels.TokenUsage
 	upstreamDone    bool
 	finishSeen      bool
 }
@@ -460,7 +466,7 @@ type toolCallState struct {
 	blockClosed bool
 }
 
-func translateOpenAIStreamToAnthropic(ctx context.Context, rawRequest []byte, upstream io.Reader, downstream channels.StreamWriter) error {
+func translateOpenAIStreamToAnthropic(ctx context.Context, rawRequest []byte, upstream io.Reader, downstream channels.StreamWriter) (channels.TokenUsage, error) {
 	_, requestedModel, _, _ := decodeAnthropicBody(rawRequest)
 	state := &anthropicStreamState{
 		toolCalls:       make(map[int]*toolCallState),
@@ -483,31 +489,31 @@ func translateOpenAIStreamToAnthropic(ctx context.Context, rawRequest []byte, up
 			},
 		},
 	}); err != nil {
-		return err
+		return channels.TokenUsage{}, err
 	}
 	reader := bufio.NewReaderSize(upstream, 32*1024)
 	for {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return channels.TokenUsage{}, ctx.Err()
 		}
 		line, err := reader.ReadString('\n')
 		if len(line) > 0 {
 			if handleErr := handleOpenAISSELine(downstream, line, state); handleErr != nil {
-				return handleErr
+				return state.tokenUsage, handleErr
 			}
 		}
 		if err != nil {
 			if err == io.EOF {
 				break
 			}
-			return err
+			return state.tokenUsage, err
 		}
 	}
 	if !state.terminalSeen() {
-		return fmt.Errorf("freebuff: upstream stream ended before terminal event")
+		return state.tokenUsage, fmt.Errorf("freebuff: upstream stream ended before terminal event")
 	}
 	if err := state.closeAll(downstream); err != nil {
-		return err
+		return state.tokenUsage, err
 	}
 	if err := writeSSEEvent(downstream, "message_delta", map[string]any{
 		"type": "message_delta",
@@ -517,9 +523,12 @@ func translateOpenAIStreamToAnthropic(ctx context.Context, rawRequest []byte, up
 		},
 		"usage": state.messageDeltaUsage(),
 	}); err != nil {
-		return err
+		return state.tokenUsage, err
 	}
-	return writeSSEEvent(downstream, "message_stop", map[string]any{"type": "message_stop"})
+	if err := writeSSEEvent(downstream, "message_stop", map[string]any{"type": "message_stop"}); err != nil {
+		return state.tokenUsage, err
+	}
+	return state.tokenUsage, nil
 }
 
 func handleOpenAISSELine(downstream channels.StreamWriter, line string, state *anthropicStreamState) error {
@@ -549,6 +558,7 @@ func handleOpenAISSELine(downstream channels.StreamWriter, line string, state *a
 	}
 	if usage, ok := parsed["usage"].(map[string]any); ok && len(usage) > 0 {
 		state.usage = openAIUsageToAnthropic(usage)
+		state.tokenUsage = openAITokenUsage(usage)
 	}
 	if delta == nil {
 		return nil
@@ -805,25 +815,70 @@ func writeSSEEvent(w channels.StreamWriter, event string, data any) error {
 	return nil
 }
 
-func copyStream(ctx context.Context, r io.Reader, w channels.StreamWriter) error {
-	buf := make([]byte, 32*1024)
+func copyOpenAIStreamWithUsage(ctx context.Context, r io.Reader, w channels.StreamWriter) (channels.TokenUsage, error) {
+	reader := bufio.NewReaderSize(r, 32*1024)
+	var tokens channels.TokenUsage
 	for {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return tokens, ctx.Err()
 		}
-		n, readErr := r.Read(buf)
-		if n > 0 {
-			if _, err := w.Write(buf[:n]); err != nil {
-				return err
+		line, err := reader.ReadString('\n')
+		if len(line) > 0 {
+			if _, writeErr := w.Write([]byte(line)); writeErr != nil {
+				return tokens, writeErr
 			}
 			w.Flush()
-		}
-		if readErr != nil {
-			if readErr == io.EOF {
-				return nil
+			if parsed := openAITokenUsageFromSSELine(line); parsed.Known {
+				tokens = parsed
 			}
-			return readErr
 		}
+		if err != nil {
+			if err == io.EOF {
+				return tokens, nil
+			}
+			return tokens, err
+		}
+	}
+}
+
+func openAITokenUsageFromSSELine(line string) channels.TokenUsage {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "data:") {
+		return channels.TokenUsage{}
+	}
+	data := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+	if data == "" || data == "[DONE]" {
+		return channels.TokenUsage{}
+	}
+	var parsed map[string]any
+	dec := json.NewDecoder(strings.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&parsed); err != nil {
+		return channels.TokenUsage{}
+	}
+	usage, ok := parsed["usage"].(map[string]any)
+	if !ok || len(usage) == 0 {
+		return channels.TokenUsage{}
+	}
+	return openAITokenUsage(usage)
+}
+
+func openAITokenUsage(usage map[string]any) channels.TokenUsage {
+	inputTokens, hasInputTokens := intValueOK(usage["prompt_tokens"])
+	if !hasInputTokens {
+		inputTokens, hasInputTokens = intValueOK(usage["input_tokens"])
+	}
+	outputTokens, hasOutputTokens := intValueOK(usage["completion_tokens"])
+	if !hasOutputTokens {
+		outputTokens, hasOutputTokens = intValueOK(usage["output_tokens"])
+	}
+	if !hasInputTokens && !hasOutputTokens {
+		return channels.TokenUsage{}
+	}
+	return channels.TokenUsage{
+		InputTokens:  int(inputTokens),
+		OutputTokens: int(outputTokens),
+		Known:        true,
 	}
 }
 

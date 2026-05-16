@@ -107,7 +107,9 @@ func (r *Runner) Execute(ctx context.Context, in *channels.InboundRequest) (*Out
 		return nil, fmt.Errorf("orchestration: prepare outbound: %w", err)
 	}
 
+	transportStarted := time.Now()
 	resp, err := r.transport.Do(ctx, outbound)
+	responseReceived := time.Now()
 	if err != nil {
 		finalizeErr := r.finalize(ctx, adapter, lease, channels.FinalizeOutcome{
 			Request: outbound,
@@ -131,6 +133,7 @@ func (r *Runner) Execute(ctx context.Context, in *channels.InboundRequest) (*Out
 	}
 
 	tokens := tokenUsageFromCounter(adapter, outbound, resp)
+	firstResponseMS := firstResponseLatency(started, transportStarted, responseReceived, resp.FirstResponseMS)
 	class := adapter.ClassifyResponse(resp.Status, resp.Headers, resp.BodyPreview)
 	finalizeErr := r.finalize(ctx, adapter, lease, channels.FinalizeOutcome{
 		Request:  outbound,
@@ -141,16 +144,17 @@ func (r *Runner) Execute(ctx context.Context, in *channels.InboundRequest) (*Out
 	verdict := adapter.SessionPolicy().ClassifySessionHealth(lease.State, class)
 	lease.Release(verdict)
 	r.recordUsage(in, usage.Event{
-		AccountID:    lease.AccountID,
-		SessionID:    lease.SessionID,
-		SelectionKey: lease.Key,
-		Model:        modelFromLease(lease),
-		Status:       resp.Status,
-		Class:        class,
-		ClassKnown:   true,
-		LatencyMS:    time.Since(started).Milliseconds(),
-		Tokens:       tokens,
-		Err:          finalizeErr,
+		AccountID:       lease.AccountID,
+		SessionID:       lease.SessionID,
+		SelectionKey:    lease.Key,
+		Model:           modelFromLease(lease),
+		Status:          resp.Status,
+		Class:           class,
+		ClassKnown:      true,
+		LatencyMS:       time.Since(started).Milliseconds(),
+		FirstResponseMS: firstResponseMS,
+		Tokens:          tokens,
+		Err:             finalizeErr,
 	})
 
 	return &Outcome{Response: resp, Class: class, Lease: lease}, nil
@@ -220,7 +224,9 @@ func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest)
 		return nil, fmt.Errorf("orchestration: prepare stream outbound: %w", err)
 	}
 
+	transportStarted := time.Now()
 	resp, err := streamTransport.DoStream(ctx, outbound)
+	responseReceived := time.Now()
 	if err != nil {
 		finalizeErr := r.finalize(ctx, adapter, lease, channels.FinalizeOutcome{
 			Request: outbound,
@@ -244,13 +250,14 @@ func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest)
 		return nil, fmt.Errorf("orchestration: stream transport: %w", err)
 	}
 	class := streamAdapter.ClassifyStreamResponse(resp.Status, resp.Headers, resp.BodyPreview)
+	firstResponseMS := firstResponseLatency(started, transportStarted, responseReceived, resp.FirstResponseMS)
 	execution := &StreamExecution{
 		Status:  resp.Status,
 		Headers: cloneHeader(resp.Headers),
 		Class:   class,
 	}
 	execution.pump = func(sink channels.StreamWriter) (*StreamOutcome, error) {
-		pumpErr := pumpStreamBody(ctx, adapter, lease, in, class, resp.Body, sink)
+		tokens, pumpErr := pumpStreamBody(ctx, adapter, lease, in, class, resp.Body, sink)
 		if resp.Body != nil {
 			if closeErr := resp.Body.Close(); closeErr != nil {
 				pumpErr = errors.Join(pumpErr, closeErr)
@@ -274,16 +281,18 @@ func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest)
 		verdict := adapter.SessionPolicy().ClassifySessionHealth(lease.State, resultClass)
 		lease.Release(verdict)
 		r.recordUsage(in, usage.Event{
-			AccountID:    lease.AccountID,
-			SessionID:    lease.SessionID,
-			Status:       resp.Status,
-			Stream:       true,
-			SelectionKey: lease.Key,
-			Model:        modelFromLease(lease),
-			Class:        resultClass,
-			ClassKnown:   true,
-			LatencyMS:    time.Since(started).Milliseconds(),
-			Err:          outcomeErr,
+			AccountID:       lease.AccountID,
+			SessionID:       lease.SessionID,
+			Status:          resp.Status,
+			Stream:          true,
+			SelectionKey:    lease.Key,
+			Model:           modelFromLease(lease),
+			Class:           resultClass,
+			ClassKnown:      true,
+			LatencyMS:       time.Since(started).Milliseconds(),
+			FirstResponseMS: firstResponseMS,
+			Tokens:          tokens,
+			Err:             outcomeErr,
 		})
 		outcome := &StreamOutcome{
 			Status: resp.Status,
@@ -354,6 +363,21 @@ func tokenUsageFromCounter(
 	return usage.Tokens{In: tokensIn, Out: tokensOut, Known: true}
 }
 
+func usageTokensFromChannel(tokens channels.TokenUsage) usage.Tokens {
+	return usage.Tokens{In: tokens.InputTokens, Out: tokens.OutputTokens, Known: tokens.Known}
+}
+
+func firstResponseLatency(started, transportStarted, responseReceived time.Time, upstreamMS int64) int64 {
+	if upstreamMS > 0 {
+		firstResponseMS := transportStarted.Sub(started).Milliseconds() + upstreamMS
+		if firstResponseMS < 0 {
+			return 0
+		}
+		return firstResponseMS
+	}
+	return responseReceived.Sub(started).Milliseconds()
+}
+
 func joinedErr(primary, secondary error) error {
 	return errors.Join(primary, secondary)
 }
@@ -380,16 +404,20 @@ func isClientDisconnect(err error) bool {
 		strings.Contains(text, "context canceled")
 }
 
-func pumpStreamBody(ctx context.Context, adapter channels.ChannelAdapter, lease *channels.Lease, in *channels.InboundRequest, class channels.ResponseClass, body io.Reader, sink channels.StreamWriter) error {
+func pumpStreamBody(ctx context.Context, adapter channels.ChannelAdapter, lease *channels.Lease, in *channels.InboundRequest, class channels.ResponseClass, body io.Reader, sink channels.StreamWriter) (usage.Tokens, error) {
 	if sink == nil {
-		return fmt.Errorf("orchestration: nil stream sink")
+		return usage.Tokens{}, fmt.Errorf("orchestration: nil stream sink")
 	}
 	if body == nil {
-		return nil
+		return usage.Tokens{}, nil
 	}
 	if class == channels.ClassOk {
+		if rewriter, ok := adapter.(channels.StreamUsageRewriter); ok {
+			tokens, err := rewriter.RewriteStreamWithUsage(ctx, lease, in, body, sink)
+			return usageTokensFromChannel(tokens), err
+		}
 		if rewriter, ok := adapter.(channels.StreamRewriter); ok {
-			return rewriter.RewriteStream(ctx, lease, in, body, sink)
+			return usage.Tokens{}, rewriter.RewriteStream(ctx, lease, in, body, sink)
 		}
 	}
 	buf := make([]byte, 32*1024)
@@ -399,17 +427,17 @@ func pumpStreamBody(ctx context.Context, adapter channels.ChannelAdapter, lease 
 			written, writeErr := sink.Write(buf[:n])
 			sink.Flush()
 			if writeErr != nil {
-				return fmt.Errorf("orchestration: stream write: %w", writeErr)
+				return usage.Tokens{}, fmt.Errorf("orchestration: stream write: %w", writeErr)
 			}
 			if written != n {
-				return io.ErrShortWrite
+				return usage.Tokens{}, io.ErrShortWrite
 			}
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
-				return nil
+				return usage.Tokens{}, nil
 			}
-			return fmt.Errorf("orchestration: stream read: %w", readErr)
+			return usage.Tokens{}, fmt.Errorf("orchestration: stream read: %w", readErr)
 		}
 	}
 }

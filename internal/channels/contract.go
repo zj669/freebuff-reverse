@@ -57,6 +57,10 @@ type StreamRewriter interface {
 	RewriteStream(ctx context.Context, lease *Lease, in *InboundRequest, upstream io.Reader, downstream StreamWriter) error
 }
 
+type StreamUsageRewriter interface {
+	RewriteStreamWithUsage(ctx context.Context, lease *Lease, in *InboundRequest, upstream io.Reader, downstream StreamWriter) (TokenUsage, error)
+}
+
 type FinalizeOutcome struct {
 	Request  *OutboundRequest
 	Response *OutboundResponse

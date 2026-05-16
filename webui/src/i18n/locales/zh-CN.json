@@ -487,6 +487,7 @@
         "status": "状态",
         "class": "分类",
         "latency": "耗时",
+        "firstResponse": "首字响应",
         "tokens": "Tokens"
       }
     }
@@ -527,6 +528,7 @@
       "status": "状态",
       "class": "分类",
       "latency": "耗时",
+      "firstResponse": "首字响应",
       "account": "账号",
       "error": "错误"
     },

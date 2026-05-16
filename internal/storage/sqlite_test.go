@@ -60,6 +60,7 @@ CREATE TABLE request_logs (
 		{table: "request_logs", column: "stream"},
 		{table: "request_logs", column: "selection_key"},
 		{table: "request_logs", column: "model"},
+		{table: "request_logs", column: "first_response_ms"},
 		{table: "accounts", column: "quota_total"},
 		{table: "accounts", column: "quota_period"},
 		{table: "accounts", column: "quota_used"},

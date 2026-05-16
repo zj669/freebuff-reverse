@@ -55,7 +55,7 @@ type ChannelUsage struct {
 	LastRequestAt int64  `json:"last_request_at"`
 }
 
-const usageEntryColumns = `id, channel_id, account_id, session_id, method, path, stream, selection_key, model, status, response_class, latency_ms, tokens_in, tokens_out, error, created_at`
+const usageEntryColumns = `id, channel_id, account_id, session_id, method, path, stream, selection_key, model, status, response_class, latency_ms, first_response_ms, tokens_in, tokens_out, error, created_at`
 
 func (r *Repo) UsageSummary(q UsageQuery) (UsageSummary, error) {
 	where, args := usageWhere(q)
@@ -252,11 +252,12 @@ func scanEntries(rows *sql.Rows) ([]Entry, error) {
 		var e Entry
 		var accID, sessID, selectionKey, model, errStr sql.NullString
 		var stream int
+		var firstResponseMS sql.NullInt64
 		var tokensIn, tokensOut sql.NullInt64
 		if err := rows.Scan(
 			&e.ID, &e.ChannelID, &accID, &sessID, &e.Method, &e.Path,
 			&stream, &selectionKey, &model, &e.Status, &e.ResponseClass, &e.LatencyMS,
-			&tokensIn, &tokensOut, &errStr, &e.CreatedAt,
+			&firstResponseMS, &tokensIn, &tokensOut, &errStr, &e.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -266,6 +267,9 @@ func scanEntries(rows *sql.Rows) ([]Entry, error) {
 		e.SelectionKey = selectionKey.String
 		e.Model = model.String
 		e.Error = errStr.String
+		if firstResponseMS.Valid {
+			e.FirstResponseMS = firstResponseMS.Int64
+		}
 		if tokensIn.Valid || tokensOut.Valid {
 			e.TokensKnown = true
 			e.TokensIn = int(tokensIn.Int64)

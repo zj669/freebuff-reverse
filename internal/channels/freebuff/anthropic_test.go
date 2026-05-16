@@ -207,7 +207,7 @@ func TestAnthropicStreamRewriterConvertsReasoningContent(t *testing.T) {
 	}, "\n"))
 	sink := &testStreamSink{}
 
-	if err := translateOpenAIStreamToAnthropic(context.Background(), requestBody, upstream, sink); err != nil {
+	if _, err := translateOpenAIStreamToAnthropic(context.Background(), requestBody, upstream, sink); err != nil {
 		t.Fatalf("translate stream: %v", err)
 	}
 	got := sink.String()
@@ -241,8 +241,12 @@ func TestAnthropicStreamRewriterMapsUsage(t *testing.T) {
 	}, "\n"))
 	sink := &testStreamSink{}
 
-	if err := translateOpenAIStreamToAnthropic(context.Background(), requestBody, upstream, sink); err != nil {
+	tokens, err := translateOpenAIStreamToAnthropic(context.Background(), requestBody, upstream, sink)
+	if err != nil {
 		t.Fatalf("translate stream: %v", err)
+	}
+	if !tokens.Known || tokens.InputTokens != 100 || tokens.OutputTokens != 20 {
+		t.Fatalf("tokens = %+v, want 100/20 known", tokens)
 	}
 	got := sink.String()
 	required := []string{
@@ -257,6 +261,30 @@ func TestAnthropicStreamRewriterMapsUsage(t *testing.T) {
 	}
 }
 
+func TestOpenAIStreamCopyReturnsUsage(t *testing.T) {
+	upstream := strings.NewReader(strings.Join([]string{
+		`data: {"choices":[{"delta":{"content":"answer"},"finish_reason":null}],"usage":null}`,
+		``,
+		`data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":13}}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n"))
+	sink := &testStreamSink{}
+
+	tokens, err := copyOpenAIStreamWithUsage(context.Background(), upstream, sink)
+	if err != nil {
+		t.Fatalf("copy stream: %v", err)
+	}
+	if !tokens.Known || tokens.InputTokens != 11 || tokens.OutputTokens != 13 {
+		t.Fatalf("tokens = %+v, want 11/13 known", tokens)
+	}
+	got := sink.String()
+	if !strings.Contains(got, `"prompt_tokens":11`) || !strings.Contains(got, "data: [DONE]") {
+		t.Fatalf("stream output not copied:\n%s", got)
+	}
+}
+
 func TestAnthropicStreamRewriterRejectsEarlyEOFWithoutTerminalEvent(t *testing.T) {
 	requestBody := []byte(`{"model":"deepseek/deepseek-v4-flash","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 	upstream := strings.NewReader(strings.Join([]string{
@@ -265,7 +293,7 @@ func TestAnthropicStreamRewriterRejectsEarlyEOFWithoutTerminalEvent(t *testing.T
 	}, "\n"))
 	sink := &testStreamSink{}
 
-	err := translateOpenAIStreamToAnthropic(context.Background(), requestBody, upstream, sink)
+	_, err := translateOpenAIStreamToAnthropic(context.Background(), requestBody, upstream, sink)
 	if err == nil {
 		t.Fatal("expected terminal event error")
 	}
@@ -291,7 +319,7 @@ func TestAnthropicStreamRewriterAcceptsDoneWithoutFinishReason(t *testing.T) {
 	}, "\n"))
 	sink := &testStreamSink{}
 
-	if err := translateOpenAIStreamToAnthropic(context.Background(), requestBody, upstream, sink); err != nil {
+	if _, err := translateOpenAIStreamToAnthropic(context.Background(), requestBody, upstream, sink); err != nil {
 		t.Fatalf("translate stream: %v", err)
 	}
 	got := sink.String()
@@ -314,7 +342,7 @@ func TestAnthropicStreamRewriterConvertsToolCalls(t *testing.T) {
 	}, "\n"))
 	sink := &testStreamSink{}
 
-	if err := translateOpenAIStreamToAnthropic(context.Background(), requestBody, upstream, sink); err != nil {
+	if _, err := translateOpenAIStreamToAnthropic(context.Background(), requestBody, upstream, sink); err != nil {
 		t.Fatalf("translate stream: %v", err)
 	}
 	got := sink.String()

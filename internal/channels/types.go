@@ -91,17 +91,25 @@ type TransportProfile struct {
 }
 
 type OutboundResponse struct {
-	Status      int
-	Headers     http.Header
-	Body        []byte
-	BodyPreview []byte
+	Status          int
+	Headers         http.Header
+	Body            []byte
+	BodyPreview     []byte
+	FirstResponseMS int64
 }
 
 type OutboundStreamResponse struct {
-	Status      int
-	Headers     http.Header
-	Body        io.ReadCloser
-	BodyPreview []byte
+	Status          int
+	Headers         http.Header
+	Body            io.ReadCloser
+	BodyPreview     []byte
+	FirstResponseMS int64
+}
+
+type TokenUsage struct {
+	InputTokens  int
+	OutputTokens int
+	Known        bool
 }
 
 type Transport interface {

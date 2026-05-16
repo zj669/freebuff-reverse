@@ -791,6 +791,64 @@ func TestListUsageAccountsEnrichesLogStatsWithAccounts(t *testing.T) {
 	}
 }
 
+func TestListUsageEventsIncludesFirstResponseAndTokens(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "usage-events-api.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	accountRepo := accounts.NewRepo(db)
+	account := &accounts.Record{
+		ChannelID:  "demo",
+		Name:       "Ada",
+		Credential: "secret",
+		IsActive:   true,
+	}
+	if err := accountRepo.Create(account); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	logRepo := logs.NewRepo(db)
+	logRepo.Append(logs.Entry{
+		ChannelID:       "demo",
+		AccountID:       account.ID,
+		Method:          "POST",
+		Path:            "/v1/chat",
+		Stream:          true,
+		Model:           "model-a",
+		Status:          200,
+		ResponseClass:   "ok",
+		LatencyMS:       45,
+		FirstResponseMS: 11,
+		TokensIn:        7,
+		TokensOut:       9,
+		TokensKnown:     true,
+		CreatedAt:       time.Now().Unix(),
+	})
+	logRepo.Run(doneNow{})
+
+	handler := NewAdminHandler(nil, accounts.NewPool(accountRepo), nil, logRepo, nil, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/admin/usage/events?range=all", nil)
+	rec := httptest.NewRecorder()
+
+	handler.ListUsageEvents(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var body []usageEventView
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if len(body) != 1 {
+		t.Fatalf("body count = %d, want 1: %+v", len(body), body)
+	}
+	got := body[0]
+	if got.AccountName != "Ada" || got.FirstResponseMS != 11 || got.TokensIn != 7 || got.TokensOut != 9 || got.TokensTotal != 16 {
+		t.Fatalf("unexpected usage event body: %+v", got)
+	}
+}
+
 type doneNow struct{}
 
 func (doneNow) Done() <-chan struct{} {

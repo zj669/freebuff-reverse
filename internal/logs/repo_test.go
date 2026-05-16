@@ -16,20 +16,21 @@ func TestAppendListWithTokens(t *testing.T) {
 
 	repo := NewRepo(db)
 	repo.Append(Entry{
-		ChannelID:     "demo",
-		AccountID:     "acc",
-		SessionID:     "sess",
-		Method:        "POST",
-		Path:          "/v1/chat",
-		Stream:        true,
-		SelectionKey:  "demo|model-a",
-		Model:         "model-a",
-		Status:        200,
-		ResponseClass: "ok",
-		LatencyMS:     12,
-		TokensIn:      3,
-		TokensOut:     9,
-		TokensKnown:   true,
+		ChannelID:       "demo",
+		AccountID:       "acc",
+		SessionID:       "sess",
+		Method:          "POST",
+		Path:            "/v1/chat",
+		Stream:          true,
+		SelectionKey:    "demo|model-a",
+		Model:           "model-a",
+		Status:          200,
+		ResponseClass:   "ok",
+		LatencyMS:       12,
+		FirstResponseMS: 5,
+		TokensIn:        3,
+		TokensOut:       9,
+		TokensKnown:     true,
 	})
 	repo.flushOnce()
 
@@ -46,6 +47,9 @@ func TestAppendListWithTokens(t *testing.T) {
 	if !rows[0].Stream || rows[0].SelectionKey != "demo|model-a" || rows[0].Model != "model-a" {
 		t.Fatalf("metadata did not round-trip: %+v", rows[0])
 	}
+	if rows[0].FirstResponseMS != 5 {
+		t.Fatalf("first response latency did not round-trip: %+v", rows[0])
+	}
 }
 
 func TestUsageAnalytics(t *testing.T) {
@@ -58,61 +62,65 @@ func TestUsageAnalytics(t *testing.T) {
 	repo := NewRepo(db)
 	for _, entry := range []Entry{
 		{
-			ChannelID:     "demo",
-			AccountID:     "acc-1",
-			Method:        "POST",
-			Path:          "/v1/chat",
-			Model:         "model-a",
-			Status:        200,
-			ResponseClass: "ok",
-			LatencyMS:     20,
-			TokensIn:      3,
-			TokensOut:     7,
-			TokensKnown:   true,
-			CreatedAt:     120,
+			ChannelID:       "demo",
+			AccountID:       "acc-1",
+			Method:          "POST",
+			Path:            "/v1/chat",
+			Model:           "model-a",
+			Status:          200,
+			ResponseClass:   "ok",
+			LatencyMS:       20,
+			FirstResponseMS: 8,
+			TokensIn:        3,
+			TokensOut:       7,
+			TokensKnown:     true,
+			CreatedAt:       120,
 		},
 		{
-			ChannelID:     "demo",
-			AccountID:     "acc-1",
-			Method:        "POST",
-			Path:          "/v1/chat",
-			Model:         "model-a",
-			Status:        500,
-			ResponseClass: "retryable",
-			LatencyMS:     40,
-			TokensIn:      1,
-			TokensOut:     2,
-			TokensKnown:   true,
-			CreatedAt:     180,
+			ChannelID:       "demo",
+			AccountID:       "acc-1",
+			Method:          "POST",
+			Path:            "/v1/chat",
+			Model:           "model-a",
+			Status:          500,
+			ResponseClass:   "retryable",
+			LatencyMS:       40,
+			FirstResponseMS: 12,
+			TokensIn:        1,
+			TokensOut:       2,
+			TokensKnown:     true,
+			CreatedAt:       180,
 		},
 		{
-			ChannelID:     "demo",
-			AccountID:     "acc-2",
-			Method:        "POST",
-			Path:          "/v1/messages",
-			Stream:        true,
-			Model:         "model-b",
-			Status:        200,
-			ResponseClass: "ok",
-			LatencyMS:     60,
-			TokensIn:      5,
-			TokensOut:     10,
-			TokensKnown:   true,
-			CreatedAt:     220,
+			ChannelID:       "demo",
+			AccountID:       "acc-2",
+			Method:          "POST",
+			Path:            "/v1/messages",
+			Stream:          true,
+			Model:           "model-b",
+			Status:          200,
+			ResponseClass:   "ok",
+			LatencyMS:       60,
+			FirstResponseMS: 15,
+			TokensIn:        5,
+			TokensOut:       10,
+			TokensKnown:     true,
+			CreatedAt:       220,
 		},
 		{
-			ChannelID:     "demo",
-			AccountID:     "outside",
-			Method:        "POST",
-			Path:          "/v1/chat",
-			Model:         "model-c",
-			Status:        200,
-			ResponseClass: "ok",
-			LatencyMS:     10,
-			TokensIn:      100,
-			TokensOut:     100,
-			TokensKnown:   true,
-			CreatedAt:     90,
+			ChannelID:       "demo",
+			AccountID:       "outside",
+			Method:          "POST",
+			Path:            "/v1/chat",
+			Model:           "model-c",
+			Status:          200,
+			ResponseClass:   "ok",
+			LatencyMS:       10,
+			FirstResponseMS: 4,
+			TokensIn:        100,
+			TokensOut:       100,
+			TokensKnown:     true,
+			CreatedAt:       90,
 		},
 	} {
 		repo.Append(entry)
@@ -152,5 +160,8 @@ func TestUsageAnalytics(t *testing.T) {
 	}
 	if len(events) != 1 || events[0].AccountID != "acc-2" || !events[0].Stream {
 		t.Fatalf("unexpected filtered events: %+v", events)
+	}
+	if events[0].FirstResponseMS != 15 {
+		t.Fatalf("unexpected first response latency: %+v", events[0])
 	}
 }

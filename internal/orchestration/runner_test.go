@@ -86,10 +86,24 @@ func (a *fakeStreamRewriterAdapter) RewriteStream(_ context.Context, _ *channels
 	return nil
 }
 
-type fakeTransport struct{}
+type fakeStreamUsageRewriterAdapter struct {
+	fakeStreamFinalizerAdapter
+}
 
-func (fakeTransport) Do(context.Context, *channels.OutboundRequest) (*channels.OutboundResponse, error) {
-	return &channels.OutboundResponse{Status: 200, Headers: http.Header{}, Body: []byte(`ok`), BodyPreview: []byte(`ok`)}, nil
+func (a *fakeStreamUsageRewriterAdapter) RewriteStreamWithUsage(_ context.Context, _ *channels.Lease, _ *channels.InboundRequest, _ io.Reader, downstream channels.StreamWriter) (channels.TokenUsage, error) {
+	if _, err := downstream.Write([]byte("rewritten")); err != nil {
+		return channels.TokenUsage{}, err
+	}
+	downstream.Flush()
+	return channels.TokenUsage{InputTokens: 5, OutputTokens: 8, Known: true}, nil
+}
+
+type fakeTransport struct {
+	firstResponseMS int64
+}
+
+func (t fakeTransport) Do(context.Context, *channels.OutboundRequest) (*channels.OutboundResponse, error) {
+	return &channels.OutboundResponse{Status: 200, Headers: http.Header{}, Body: []byte(`ok`), BodyPreview: []byte(`ok`), FirstResponseMS: t.firstResponseMS}, nil
 }
 
 type errTransport struct{}
@@ -99,13 +113,14 @@ func (errTransport) Do(context.Context, *channels.OutboundRequest) (*channels.Ou
 }
 
 type fakeStreamTransport struct {
-	status int
-	body   []byte
-	err    error
+	status          int
+	body            []byte
+	err             error
+	firstResponseMS int64
 }
 
 func (t fakeStreamTransport) Do(context.Context, *channels.OutboundRequest) (*channels.OutboundResponse, error) {
-	return &channels.OutboundResponse{Status: 200, Headers: http.Header{}, Body: []byte(`ok`), BodyPreview: []byte(`ok`)}, nil
+	return &channels.OutboundResponse{Status: 200, Headers: http.Header{}, Body: []byte(`ok`), BodyPreview: []byte(`ok`), FirstResponseMS: t.firstResponseMS}, nil
 }
 
 func (t fakeStreamTransport) DoStream(context.Context, *channels.OutboundRequest) (*channels.OutboundStreamResponse, error) {
@@ -117,10 +132,11 @@ func (t fakeStreamTransport) DoStream(context.Context, *channels.OutboundRequest
 		status = 200
 	}
 	return &channels.OutboundStreamResponse{
-		Status:      status,
-		Headers:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body:        io.NopCloser(bytes.NewReader(t.body)),
-		BodyPreview: t.body,
+		Status:          status,
+		Headers:         http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:            io.NopCloser(bytes.NewReader(t.body)),
+		BodyPreview:     t.body,
+		FirstResponseMS: t.firstResponseMS,
 	}, nil
 }
 
@@ -266,6 +282,37 @@ func TestRunnerStreamRecordsUsage(t *testing.T) {
 	}
 }
 
+func TestRunnerStreamRecordsTokenUsageFromRewriter(t *testing.T) {
+	adapter := &fakeStreamUsageRewriterAdapter{fakeStreamFinalizerAdapter: fakeStreamFinalizerAdapter{fakeFinalizerAdapter: fakeFinalizerAdapter{fakeAdapter: fakeAdapter{id: "demo"}}}}
+	runner, logRepo, metricsAgg, closeDB := newTestRunnerWithTransport(t, adapter, 100, fakeStreamTransport{body: []byte("data: one\n\n"), firstResponseMS: 17})
+	defer closeDB()
+
+	execution, err := runner.ExecuteStream(context.Background(), inbound("demo"))
+	if err != nil {
+		t.Fatalf("execute stream: %v", err)
+	}
+	if _, err := execution.Pump(&bufferStreamSink{}); err != nil {
+		t.Fatalf("pump: %v", err)
+	}
+
+	rows := metricsAgg.Snapshot(time.Minute)
+	if len(rows) != 1 || rows[0].RPM != 1 || rows[0].TPM != 13 {
+		t.Fatalf("unexpected metrics rows: %+v", rows)
+	}
+
+	logRepo.Run(testDone{})
+	entries, err := logRepo.List(logs.Query{Limit: 10})
+	if err != nil {
+		t.Fatalf("list logs: %v", err)
+	}
+	if len(entries) != 1 || entries[0].TokensIn != 5 || entries[0].TokensOut != 8 || !entries[0].TokensKnown {
+		t.Fatalf("unexpected token log entries: %+v", entries)
+	}
+	if entries[0].FirstResponseMS < 17 {
+		t.Fatalf("first response latency = %d, want at least 17", entries[0].FirstResponseMS)
+	}
+}
+
 func TestRunnerBlocksQuotaOnReusedSession(t *testing.T) {
 	runner, _, _, closeDB := newTestRunner(t, fakeAdapter{id: "demo"}, 2)
 	defer closeDB()
@@ -299,6 +346,24 @@ func TestRunnerRecordsTokenMetrics(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].TokensIn != 4 || entries[0].TokensOut != 6 || !entries[0].TokensKnown {
 		t.Fatalf("unexpected log entries: %+v", entries)
+	}
+}
+
+func TestRunnerRecordsFirstResponseLatency(t *testing.T) {
+	runner, logRepo, _, closeDB := newTestRunnerWithTransport(t, fakeTokenAdapter{fakeAdapter: fakeAdapter{id: "demo"}}, 100, fakeTransport{firstResponseMS: 23})
+	defer closeDB()
+
+	if _, err := runner.Execute(context.Background(), inbound("demo")); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+
+	logRepo.Run(testDone{})
+	entries, err := logRepo.List(logs.Query{Limit: 10})
+	if err != nil {
+		t.Fatalf("list logs: %v", err)
+	}
+	if len(entries) != 1 || entries[0].FirstResponseMS < 23 {
+		t.Fatalf("unexpected first response latency entries: %+v", entries)
 	}
 }
 

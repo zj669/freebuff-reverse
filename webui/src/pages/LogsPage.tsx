@@ -36,6 +36,13 @@ function classVariant(cls: ResponseClass): 'ok' | 'warn' | 'bad' | 'muted' {
   return 'muted';
 }
 
+function fmtLatency(ms: number | null | undefined): string {
+  const value = Number(ms ?? 0);
+  if (value <= 0) return '-';
+  if (value < 1000) return `${value.toFixed(0)}ms`;
+  return `${(value / 1000).toFixed(2)}s`;
+}
+
 function clampLimit(raw: number): number {
   if (!Number.isFinite(raw)) return LOG_DEFAULT_LIMIT;
   const n = Math.floor(raw);
@@ -131,7 +138,12 @@ export function LogsPage() {
     {
       key: 'latency_ms',
       header: t('logs.col.latency'),
-      render: (row) => <span className="mono">{`${row.latency_ms}ms`}</span>,
+      render: (row) => <span className="mono">{fmtLatency(row.latency_ms)}</span>,
+    },
+    {
+      key: 'first_response_ms',
+      header: t('logs.col.firstResponse'),
+      render: (row) => <span className="mono">{fmtLatency(row.first_response_ms)}</span>,
     },
     {
       key: 'account_id',

@@ -62,6 +62,7 @@ export interface UsageEvent {
   status: number;
   response_class: ResponseClass;
   latency_ms: number;
+  first_response_ms: number;
   tokens_in?: number;
   tokens_out?: number;
   tokens_total: number;
