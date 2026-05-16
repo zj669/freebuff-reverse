@@ -19,5 +19,25 @@
 .content {
   flex: 1;
   overflow: auto;
-  padding: $spacing-md;
+  padding: $spacing-lg;
+}
+
+@media (max-width: $breakpoint-tablet) {
+  .content {
+    padding: $spacing-md;
+  }
+}
+
+@media (max-width: $breakpoint-mobile) {
+  .root {
+    flex-direction: column;
+  }
+
+  .column {
+    min-height: 0;
+  }
+
+  .content {
+    padding: $spacing-sm;
+  }
 }

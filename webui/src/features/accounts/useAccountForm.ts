@@ -1,5 +1,11 @@
 import { useCallback, useMemo, useState } from 'react';
-import type { Account, AccountInput, ConfiguredQuotaPeriod, QuotaPeriod } from '@/types';
+import type {
+  Account,
+  AccountInput,
+  AccountLoginStartInput,
+  ConfiguredQuotaPeriod,
+  QuotaPeriod,
+} from '@/types';
 
 export interface FormValues {
   channel_id: string;
@@ -16,6 +22,11 @@ export interface FormValues {
 export type MetadataParseResult =
   | { ok: true; value: Record<string, unknown> | null }
   | { ok: false; error: string };
+
+interface LoginStartInputOptions {
+  includeName?: boolean;
+  includeMetadata?: boolean;
+}
 
 function makeInitial(editing?: Account): FormValues {
   if (!editing) {
@@ -55,9 +66,7 @@ function quotaInput(values: FormValues): Pick<AccountInput, 'quota_total' | 'quo
   return {
     quota_total: Math.floor(quotaNum),
     quota_period:
-      values.quota_period === ''
-        ? null
-        : (values.quota_period as ConfiguredQuotaPeriod),
+      values.quota_period === '' ? null : (values.quota_period as ConfiguredQuotaPeriod),
   };
 }
 
@@ -66,11 +75,7 @@ function parseMetadata(text: string): MetadataParseResult {
   if (trimmed === '') return { ok: true, value: null };
   try {
     const parsed: unknown = JSON.parse(trimmed);
-    if (
-      parsed === null ||
-      typeof parsed !== 'object' ||
-      Array.isArray(parsed)
-    ) {
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { ok: false, error: 'metadataJson' };
     }
     return { ok: true, value: parsed as Record<string, unknown> };
@@ -85,18 +90,16 @@ export interface UseAccountFormResult {
   reset: (editing?: Account) => void;
   parsedMetadata: MetadataParseResult;
   toCreateInput: () => AccountInput;
+  toLoginStartInput: (methodId: string, options?: LoginStartInputOptions) => AccountLoginStartInput;
   toUpdateInput: () => Partial<AccountInput>;
 }
 
 export function useAccountForm(editing?: Account): UseAccountFormResult {
   const [values, setValues] = useState<FormValues>(() => makeInitial(editing));
 
-  const setField = useCallback(
-    <K extends keyof FormValues>(key: K, value: FormValues[K]) => {
-      setValues((prev) => ({ ...prev, [key]: value }));
-    },
-    []
-  );
+  const setField = useCallback(<K extends keyof FormValues>(key: K, value: FormValues[K]) => {
+    setValues((prev) => ({ ...prev, [key]: value }));
+  }, []);
 
   const reset = useCallback((next?: Account) => {
     setValues(makeInitial(next));
@@ -118,6 +121,30 @@ export function useAccountForm(editing?: Account): UseAccountFormResult {
       metadata: parsedMetadata.ok ? parsedMetadata.value : null,
     };
   }, [values, parsedMetadata]);
+
+  const toLoginStartInput = useCallback(
+    (methodId: string, options: LoginStartInputOptions = {}): AccountLoginStartInput => {
+      const priorityNum = Number(values.priority);
+      const rpmNum = Number(values.rpm_limit);
+      const includeName = options.includeName ?? true;
+      const includeMetadata = options.includeMetadata ?? true;
+      const input: AccountLoginStartInput = {
+        method_id: methodId,
+        priority: Number.isFinite(priorityNum) ? priorityNum : 0,
+        rpm_limit: Number.isFinite(rpmNum) ? rpmNum : 0,
+        ...quotaInput(values),
+        is_active: values.is_active,
+      };
+      if (includeName) {
+        input.name = values.name.trim();
+      }
+      if (includeMetadata) {
+        input.metadata = parsedMetadata.ok ? parsedMetadata.value : null;
+      }
+      return input;
+    },
+    [values, parsedMetadata]
+  );
 
   const toUpdateInput = useCallback((): Partial<AccountInput> => {
     const priorityNum = Number(values.priority);
@@ -142,6 +169,7 @@ export function useAccountForm(editing?: Account): UseAccountFormResult {
     reset,
     parsedMetadata,
     toCreateInput,
+    toLoginStartInput,
     toUpdateInput,
   };
 }

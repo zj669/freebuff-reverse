@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useThemeStore } from '@/stores';
 import styles from './TopBar.module.scss';
 
 function formatClock(date: Date): string {
@@ -9,7 +10,10 @@ function formatClock(date: Date): string {
 
 export function TopBar() {
   const { t } = useTranslation();
+  const theme = useThemeStore((s) => s.theme);
+  const toggleTheme = useThemeStore((s) => s.toggleTheme);
   const [clock, setClock] = useState<string>(() => formatClock(new Date()));
+  const nextTheme = theme === 'light' ? 'dark' : 'light';
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -25,6 +29,35 @@ export function TopBar() {
       <div className={styles.title}>{t('app.title')}</div>
       <div className={styles.meta}>
         <span className={styles.subtitle}>{t('app.subtitle')}</span>
+        <span className={styles.separator}>·</span>
+        <button
+          type="button"
+          className={styles.themeToggle}
+          aria-label={t(`app.theme.toggleTo.${nextTheme}`)}
+          aria-pressed={theme === 'dark'}
+          onClick={toggleTheme}
+        >
+          <span
+            className={[
+              styles.themeOption,
+              theme === 'light' ? styles.themeOptionActive : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+          >
+            {t('app.theme.light')}
+          </span>
+          <span
+            className={[
+              styles.themeOption,
+              theme === 'dark' ? styles.themeOptionActive : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+          >
+            {t('app.theme.dark')}
+          </span>
+        </button>
         <span className={styles.separator}>·</span>
         <span className={styles.connected}>
           <span className={styles.indicator} aria-hidden="true" />

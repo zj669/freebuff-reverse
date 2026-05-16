@@ -1,5 +1,11 @@
 @use 'variables' as *;
 
 .body {
-  padding: $spacing-md;
+  padding: $spacing-lg;
+}
+
+@media (max-width: $breakpoint-mobile) {
+  .body {
+    padding: $spacing-md;
+  }
 }

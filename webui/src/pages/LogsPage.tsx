@@ -6,17 +6,8 @@ import { Badge } from '@/components/ui/Badge';
 import { Select } from '@/components/ui/Select';
 import { Input } from '@/components/ui/Input';
 import { Table, type TableColumn } from '@/components/ui/Table';
-import {
-  useChannelsStore,
-  useLogsStore,
-  useNotificationsStore,
-} from '@/stores';
-import {
-  LOG_DEFAULT_LIMIT,
-  LOG_MAX_LIMIT,
-  LOG_MIN_LIMIT,
-  POLL_SLOW_MS,
-} from '@/utils/constants';
+import { useChannelsStore, useLogsStore, useNotificationsStore } from '@/stores';
+import { LOG_DEFAULT_LIMIT, LOG_MAX_LIMIT, LOG_MIN_LIMIT, POLL_SLOW_MS } from '@/utils/constants';
 import { fmtShortId, fmtTime } from '@/utils/format';
 import type { LogEntry, ResponseClass } from '@/types';
 import styles from './LogsPage.module.scss';
@@ -46,7 +37,7 @@ function clampLimit(raw: number): number {
 
 export function LogsPage() {
   const { t } = useTranslation();
-  const logs = useLogsStore((s) => s.list);
+  const logs = useLogsStore((s) => s.list ?? []);
   const loading = useLogsStore((s) => s.loading);
   const fetchLogs = useLogsStore((s) => s.fetch);
   const channels = useChannelsStore((s) => s.list);
@@ -117,9 +108,7 @@ export function LogsPage() {
     {
       key: 'status',
       header: t('logs.col.status'),
-      render: (row) => (
-        <Badge variant={statusVariant(row.status)}>{row.status}</Badge>
-      ),
+      render: (row) => <Badge variant={statusVariant(row.status)}>{row.status}</Badge>,
     },
     {
       key: 'response_class',
@@ -167,8 +156,7 @@ export function LogsPage() {
                 channel: channelFilter || undefined,
                 limit,
               }).catch((err: unknown) => {
-                const message =
-                  err instanceof Error ? err.message : t('common.error.generic');
+                const message = err instanceof Error ? err.message : t('common.error.generic');
                 useNotificationsStore.getState().notify({ kind: 'error', message });
               });
             }}

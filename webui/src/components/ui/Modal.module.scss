@@ -2,17 +2,20 @@
 
 .dialog {
   padding: 0;
-  min-width: 360px;
-  max-width: 560px;
+  width: min(720px, calc(100vw - 32px));
+  min-width: min(360px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
   background: var(--panel);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: $radius-md;
   box-shadow: var(--shadow-lg);
+  overflow: hidden;
 
   &::backdrop {
-    background: rgb(0 0 0 / 0.55);
-    backdrop-filter: blur(2px);
+    background: var(--overlay);
+    backdrop-filter: blur(3px);
   }
 }
 
@@ -20,15 +23,14 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 16px;
+  padding: 14px 18px;
   border-bottom: 1px solid var(--border);
   background: var(--panel-2);
 }
 
 .title {
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
+  font-size: 15px;
+  font-weight: 700;
   margin: 0;
   color: var(--text);
 }
@@ -49,14 +51,21 @@
   transition: background-color $transition-fast;
 
   &:hover {
-    background: var(--border);
+    background: var(--hover);
     color: var(--text);
+  }
+
+  &:focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
   }
 }
 
 .body {
-  padding: $spacing-md;
-  font-size: 13px;
+  max-height: calc(100vh - 150px);
+  overflow: auto;
+  padding: $spacing-lg;
+  font-size: 14px;
   color: var(--text);
 }
 
@@ -64,7 +73,17 @@
   display: flex;
   justify-content: flex-end;
   gap: $spacing-sm;
-  padding: 12px 16px;
+  padding: 14px 18px;
   border-top: 1px solid var(--border);
   background: var(--panel-2);
+}
+
+@media (max-width: $breakpoint-mobile) {
+  .body {
+    padding: $spacing-md;
+  }
+
+  .footer {
+    flex-wrap: wrap;
+  }
 }

@@ -3,7 +3,7 @@
 .page {
   display: flex;
   flex-direction: column;
-  gap: $spacing-md;
+  gap: $spacing-lg;
 }
 
 .toolbar {
@@ -11,6 +11,11 @@
   align-items: flex-end;
   gap: $spacing-md;
   flex-wrap: wrap;
+  margin-bottom: $spacing-md;
+  padding: $spacing-md;
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+  background: var(--panel-2);
 }
 
 .filterChannel {
@@ -19,4 +24,17 @@
 
 .filterLimit {
   width: 120px;
+}
+
+@media (max-width: $breakpoint-mobile) {
+  .toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .filterChannel,
+  .filterLimit {
+    width: auto;
+    min-width: 0;
+  }
 }

@@ -1,66 +1,94 @@
 @use 'variables' as *;
 
 .sidebar {
-  width: 220px;
+  width: 232px;
   flex-shrink: 0;
   background: var(--panel);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  padding: $spacing-md 0;
+  padding: $spacing-lg $spacing-md;
+  box-shadow: var(--shadow-sm);
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: $spacing-sm;
-  padding: 0 $spacing-md $spacing-md;
+  gap: 10px;
+  padding: 0 2px $spacing-lg;
   border-bottom: 1px solid var(--border);
-  margin-bottom: $spacing-sm;
+  margin-bottom: $spacing-md;
 }
 
 .dot {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
   background: var(--accent);
   border-radius: $radius-full;
-  box-shadow: 0 0 8px var(--accent);
+  box-shadow: 0 0 0 5px var(--accent-soft);
 }
 
 .brandText {
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
-  letter-spacing: 0.05em;
   color: var(--text);
 }
 
 .nav {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 0 $spacing-sm;
+  gap: $spacing-xs;
 }
 
 .link {
-  display: block;
-  padding: 8px 12px;
-  font-size: 12px;
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 13px;
+  font-weight: 600;
   color: var(--muted);
   border-radius: $radius-md;
   text-decoration: none;
   transition:
     color $transition-fast,
-    background-color $transition-fast;
+    background-color $transition-fast,
+    box-shadow $transition-fast;
 
   &:hover {
     color: var(--text);
-    background: var(--panel-2);
+    background: var(--hover);
   }
 }
 
 .active {
   color: var(--text);
-  background: var(--panel-2);
-  border-left: 2px solid var(--accent);
-  padding-left: 10px;
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+@media (max-width: $breakpoint-mobile) {
+  .sidebar {
+    width: 100%;
+    padding: $spacing-sm;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .brand {
+    padding: 0 0 $spacing-sm;
+    margin-bottom: $spacing-sm;
+  }
+
+  .nav {
+    flex-direction: row;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+
+  .link {
+    flex: 0 0 auto;
+    min-height: 32px;
+    white-space: nowrap;
+  }
 }

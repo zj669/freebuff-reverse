@@ -18,7 +18,7 @@ export const useLogsStore = create<LogsState>((set) => ({
     set({ loading: true, error: null });
     try {
       const list = await logsApi.list(q);
-      set({ list, loading: false });
+      set({ list: Array.isArray(list) ? list : [], loading: false });
     } catch (err) {
       set({
         loading: false,

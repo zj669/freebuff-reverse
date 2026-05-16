@@ -3,6 +3,7 @@ export { useAccountsStore } from './useAccountsStore';
 export { useSessionsStore } from './useSessionsStore';
 export { useLogsStore } from './useLogsStore';
 export { useMetricsStore } from './useMetricsStore';
+export { useThemeStore, type ThemeMode } from './useThemeStore';
 export {
   useNotificationsStore,
   type Notification,

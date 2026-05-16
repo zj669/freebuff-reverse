@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
@@ -6,9 +6,10 @@ import { Input } from '@/components/ui/Input';
 import { Select } from '@/components/ui/Select';
 import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
 import { useAccountsStore, useNotificationsStore } from '@/stores';
-import type { Account, Channel } from '@/types';
+import type { Account, Channel, AccountAuthMethod, AccountLoginStartInput } from '@/types';
 import { useAccountForm } from './useAccountForm';
 import { validateCreate, validateUpdate, type ValidationErrors } from './accountValidation';
+import { ExternalAccountLoginPanel } from './ExternalAccountLoginPanel';
 import styles from './AccountFormDialog.module.scss';
 
 interface AccountFormDialogProps {
@@ -18,6 +19,153 @@ interface AccountFormDialogProps {
   channels: Channel[];
 }
 
+const fallbackCredentialMethod: AccountAuthMethod = {
+  id: 'credential',
+  label: 'Credential',
+  kind: 'credential',
+  requires_credential: true,
+};
+
+interface CredentialImportPanelProps {
+  value: string;
+  method: AccountAuthMethod;
+  error?: string;
+  disabled?: boolean;
+  onChange: (value: string) => void;
+}
+
+function authMethodLabel(
+  method: AccountAuthMethod,
+  t: (key: string, options?: { defaultValue?: string }) => string
+) {
+  return t(`accounts.form.authMethod.${method.id}`, {
+    defaultValue: method.label || method.id,
+  });
+}
+
+function isAcceptedCredentialFile(file: File): boolean {
+  const name = file.name.toLowerCase();
+  const type = file.type.toLowerCase();
+  return (
+    name.endsWith('.json') ||
+    name.endsWith('.txt') ||
+    type === 'application/json' ||
+    type === 'text/plain'
+  );
+}
+
+function CredentialImportPanel({
+  value,
+  method,
+  error,
+  disabled = false,
+  onChange,
+}: CredentialImportPanelProps) {
+  const { t } = useTranslation();
+  const notify = useNotificationsStore((s) => s.notify);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const readFile = async (file: File) => {
+    if (!isAcceptedCredentialFile(file)) {
+      notify({
+        kind: 'error',
+        message: t('accounts.form.credentialImport.error.fileType'),
+      });
+      return;
+    }
+    try {
+      onChange(await file.text());
+    } catch {
+      notify({
+        kind: 'error',
+        message: t('accounts.form.credentialImport.error.fileRead'),
+      });
+    } finally {
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handleFileSelect = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    void readFile(file);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    setDragging(false);
+    const file = event.dataTransfer.files?.[0];
+    if (!file) return;
+    void readFile(file);
+  };
+
+  return (
+    <div className={styles.credentialImportPanel}>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".json,.txt,application/json,text/plain"
+        className={styles.hiddenFileInput}
+        onChange={handleFileSelect}
+      />
+      <button
+        type="button"
+        className={[
+          styles.credentialDropZone,
+          dragging ? styles.credentialDropZoneActive : '',
+        ]
+          .filter(Boolean)
+          .join(' ')}
+        disabled={disabled}
+        onClick={() => fileInputRef.current?.click()}
+        onDragOver={(event) => {
+          event.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={handleDrop}
+      >
+        <span className={styles.credentialDropTitle}>
+          {t('accounts.form.credentialImport.dropTitle', {
+            defaultValue: method.credential_drop_title,
+          })}
+        </span>
+        <span className={styles.credentialDropHint}>
+          {t('accounts.form.credentialImport.dropHint', {
+            defaultValue: method.credential_drop_hint,
+          })}
+        </span>
+      </button>
+
+      <div className={styles.row}>
+        <label className={styles.label} htmlFor="account-credential-import">
+          {t('accounts.form.credentialImport.manualLabel')}
+        </label>
+        <textarea
+          id="account-credential-import"
+          className={styles.credentialImportTextarea}
+          value={value}
+          disabled={disabled}
+          placeholder={t('accounts.form.credentialImport.placeholder', {
+            defaultValue: method.credential_placeholder,
+          })}
+          spellCheck={false}
+          onChange={(e) => onChange(e.target.value)}
+        />
+        <span className={styles.loginHint}>
+          {t('accounts.form.credentialImport.hint', {
+            defaultValue: method.credential_import_hint,
+          })}
+        </span>
+        {error && <span className={styles.error}>{t(`accounts.form.error.${error}`)}</span>}
+      </div>
+    </div>
+  );
+}
+
 /**
  * AccountFormDialog is wrapped in a key-based remount by its parent
  * (`<AccountFormDialog key={...} />`) so that opening a different account or
@@ -25,17 +173,38 @@ interface AccountFormDialogProps {
  * That keeps form state derivation purely from props (via `useAccountForm`),
  * avoiding `useEffect`-driven resets.
  */
-export function AccountFormDialog({
-  open,
-  onClose,
-  editing,
-  channels,
-}: AccountFormDialogProps) {
+export function AccountFormDialog({ open, onClose, editing, channels }: AccountFormDialogProps) {
   const { t } = useTranslation();
-  const { values, setField, parsedMetadata, toCreateInput, toUpdateInput } =
+  const { values, setField, parsedMetadata, toCreateInput, toLoginStartInput, toUpdateInput } =
     useAccountForm(editing);
   const [errors, setErrors] = useState<ValidationErrors>({});
   const [submitting, setSubmitting] = useState(false);
+  const [authMethodId, setAuthMethodId] = useState(fallbackCredentialMethod.id);
+
+  const selectedChannel = useMemo(
+    () => channels.find((c) => c.id === values.channel_id),
+    [channels, values.channel_id]
+  );
+  const authMethods = useMemo(() => {
+    const methods = selectedChannel?.auth_methods;
+    return methods && methods.length > 0 ? methods : [fallbackCredentialMethod];
+  }, [selectedChannel]);
+  const effectiveAuthMethodId = authMethods.some((method) => method.id === authMethodId)
+    ? authMethodId
+    : (authMethods[0]?.id ?? fallbackCredentialMethod.id);
+  const selectedAuthMethod =
+    authMethods.find((method) => method.id === effectiveAuthMethodId) ??
+    authMethods[0] ??
+    fallbackCredentialMethod;
+  const externalMode = !editing && selectedAuthMethod.kind === 'external_link';
+  const credentialImportMode =
+    !editing &&
+    selectedAuthMethod.kind === 'credential' &&
+    selectedAuthMethod.credential_input_mode === 'import';
+  const showAdvancedFields = !!editing || (!externalMode && !credentialImportMode);
+  const showCredential = !!editing || (!externalMode && !credentialImportMode);
+  const showName = showAdvancedFields;
+  const showMetadata = showAdvancedFields;
 
   const channelOptions = (() => {
     const list = channels.map((c) => ({ value: c.id, label: c.id }));
@@ -53,18 +222,41 @@ export function AccountFormDialog({
     { value: 'month', label: t('accounts.form.period.month') },
   ];
 
+  const buildLoginInput = (): AccountLoginStartInput | null => {
+    const input = toLoginStartInput(selectedAuthMethod.id, {
+      includeName: false,
+      includeMetadata: false,
+    });
+    const validation = validateCreate(
+      {
+        channel_id: values.channel_id,
+        quota_total: input.quota_total,
+        quota_period: input.quota_period,
+      },
+      { requireCredential: false, requireName: false }
+    );
+    if (Object.keys(validation).length > 0) {
+      setErrors(validation);
+      return null;
+    }
+    setErrors({});
+    return input;
+  };
+
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (submitting) return;
+    if (externalMode) return;
 
-    if (!parsedMetadata.ok) {
+    if (!credentialImportMode && !parsedMetadata.ok) {
       setErrors({ metadata: parsedMetadata.error });
       return;
     }
 
+    const createInput = toCreateInput();
     const validation = editing
       ? validateUpdate(toUpdateInput())
-      : validateCreate(toCreateInput());
+      : validateCreate(createInput, { requireName: !credentialImportMode });
     if (Object.keys(validation).length > 0) {
       setErrors(validation);
       return;
@@ -78,22 +270,19 @@ export function AccountFormDialog({
         await useAccountsStore.getState().update(editing.id, toUpdateInput());
         notify({ kind: 'success', message: t('accounts.notify.updated') });
       } else {
-        await useAccountsStore.getState().create(toCreateInput());
+        await useAccountsStore.getState().create(createInput);
         notify({ kind: 'success', message: t('accounts.notify.created') });
       }
       onClose();
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : t('common.error.generic');
+      const message = err instanceof Error ? err.message : t('common.error.generic');
       notify({ kind: 'error', message });
     } finally {
       setSubmitting(false);
     }
   };
 
-  const title = editing
-    ? t('accounts.form.title.edit')
-    : t('accounts.form.title.create');
+  const title = editing ? t('accounts.form.title.edit') : t('accounts.form.title.create');
 
   return (
     <Modal
@@ -105,14 +294,11 @@ export function AccountFormDialog({
           <Button type="button" onClick={onClose} disabled={submitting}>
             {t('common.cancel')}
           </Button>
-          <Button
-            type="submit"
-            form="account-form"
-            variant="primary"
-            loading={submitting}
-          >
-            {t('common.save')}
-          </Button>
+          {!externalMode && (
+            <Button type="submit" form="account-form" variant="primary" loading={submitting}>
+              {credentialImportMode ? t('accounts.form.action.import') : t('common.save')}
+            </Button>
+          )}
         </>
       }
     >
@@ -126,103 +312,142 @@ export function AccountFormDialog({
           onChange={(e) => setField('channel_id', e.target.value)}
         />
 
-        <Input
-          label={t('accounts.form.field.name')}
-          value={values.name}
-          error={errors.name ? t(`accounts.form.error.${errors.name}`) : undefined}
-          onChange={(e) => setField('name', e.target.value)}
-        />
+        {!editing && authMethods.length > 1 && (
+          <div className={styles.row}>
+            <span className={styles.label}>{t('accounts.form.field.authMethod')}</span>
+            <div className={styles.methodSelector}>
+              {authMethods.map((method) => (
+                <button
+                  key={method.id}
+                  type="button"
+                  className={[
+                    styles.methodButton,
+                    method.id === selectedAuthMethod.id ? styles.methodButtonActive : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  onClick={() => setAuthMethodId(method.id)}
+                >
+                  {authMethodLabel(method, t)}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
-        <div className={styles.row}>
-          <label className={styles.label} htmlFor="account-credential">
-            {t('accounts.form.field.credential')}
-          </label>
-          <textarea
-            id="account-credential"
-            className={styles.textarea}
+        {showName && (
+          <Input
+            label={t('accounts.form.field.name')}
+            value={values.name}
+            error={errors.name ? t(`accounts.form.error.${errors.name}`) : undefined}
+            onChange={(e) => setField('name', e.target.value)}
+          />
+        )}
+
+        {credentialImportMode ? (
+          <CredentialImportPanel
             value={values.credential}
-            placeholder={
-              editing
-                ? t('accounts.form.hint.credentialEdit')
-                : t('accounts.form.placeholder.credential')
-            }
-            onChange={(e) => setField('credential', e.target.value)}
+            method={selectedAuthMethod}
+            error={errors.credential}
+            disabled={submitting}
+            onChange={(next) => setField('credential', next)}
           />
-          {errors.credential && (
-            <span className={styles.error}>
-              {t(`accounts.form.error.${errors.credential}`)}
-            </span>
-          )}
-        </div>
+        ) : showCredential ? (
+          <div className={styles.row}>
+            <label className={styles.label} htmlFor="account-credential">
+              {t('accounts.form.field.credential')}
+            </label>
+            <textarea
+              id="account-credential"
+              className={styles.textarea}
+              value={values.credential}
+              placeholder={
+                editing
+                  ? t('accounts.form.hint.credentialEdit')
+                  : t('accounts.form.placeholder.credential')
+              }
+              onChange={(e) => setField('credential', e.target.value)}
+            />
+            {errors.credential && (
+              <span className={styles.error}>{t(`accounts.form.error.${errors.credential}`)}</span>
+            )}
+          </div>
+        ) : (
+          <ExternalAccountLoginPanel
+            channelId={values.channel_id}
+            method={selectedAuthMethod}
+            buildInput={buildLoginInput}
+            onCompleted={onClose}
+          />
+        )}
 
-        <div className={styles.gridTwo}>
-          <Input
-            type="number"
-            label={t('accounts.form.field.priority')}
-            value={values.priority}
-            onChange={(e) => setField('priority', e.target.value)}
-          />
-          <Input
-            type="number"
-            label={t('accounts.form.field.rpmLimit')}
-            value={values.rpm_limit}
-            onChange={(e) => setField('rpm_limit', e.target.value)}
-          />
-        </div>
+        {showAdvancedFields && (
+          <>
+            <div className={styles.gridTwo}>
+              <Input
+                type="number"
+                label={t('accounts.form.field.priority')}
+                value={values.priority}
+                onChange={(e) => setField('priority', e.target.value)}
+              />
+              <Input
+                type="number"
+                label={t('accounts.form.field.rpmLimit')}
+                value={values.rpm_limit}
+                onChange={(e) => setField('rpm_limit', e.target.value)}
+              />
+            </div>
 
-        <div className={styles.toggleRow}>
-          <ToggleSwitch
-            checked={values.is_active}
-            onChange={(next) => setField('is_active', next)}
-            label={t('accounts.form.field.isActive')}
-          />
-        </div>
+            <div className={styles.toggleRow}>
+              <ToggleSwitch
+                checked={values.is_active}
+                onChange={(next) => setField('is_active', next)}
+                label={t('accounts.form.field.isActive')}
+              />
+            </div>
 
-        <div className={styles.gridTwo}>
-          <Input
-            type="number"
-            label={t('accounts.form.field.quotaTotal')}
-            value={values.quota_total}
-            min={0}
-            step={1}
-            onChange={(e) => setField('quota_total', e.target.value)}
-          />
-          <Select
-            label={t('accounts.form.field.quotaPeriod')}
-            value={values.quota_period}
-            options={quotaPeriodOptions}
-            disabled={!quotaEnabled}
-            error={
-              errors.quota_period
-                ? t(`accounts.form.error.${errors.quota_period}`)
-                : undefined
-            }
-            onChange={(e) =>
-              setField(
-                'quota_period',
-                e.target.value as '' | 'day' | 'week' | 'month'
-              )
-            }
-          />
-        </div>
+            <div className={styles.gridTwo}>
+              <Input
+                type="number"
+                label={t('accounts.form.field.quotaTotal')}
+                value={values.quota_total}
+                min={0}
+                step={1}
+                onChange={(e) => setField('quota_total', e.target.value)}
+              />
+              <Select
+                label={t('accounts.form.field.quotaPeriod')}
+                value={values.quota_period}
+                options={quotaPeriodOptions}
+                disabled={!quotaEnabled}
+                error={
+                  errors.quota_period ? t(`accounts.form.error.${errors.quota_period}`) : undefined
+                }
+                onChange={(e) =>
+                  setField('quota_period', e.target.value as '' | 'day' | 'week' | 'month')
+                }
+              />
+            </div>
+          </>
+        )}
 
-        <div className={styles.row}>
-          <label className={styles.label} htmlFor="account-metadata">
-            {t('accounts.form.field.metadata')}
-          </label>
-          <textarea
-            id="account-metadata"
-            className={styles.metadata}
-            value={values.metadata}
-            placeholder={t('accounts.form.placeholder.metadata')}
-            onChange={(e) => setField('metadata', e.target.value)}
-          />
-          {errors.metadata && (
-            <span className={styles.error}>
-              {t(`accounts.form.error.${errors.metadata}`)}
-            </span>
-          )}
-        </div>
+        {showMetadata && (
+          <div className={styles.row}>
+            <label className={styles.label} htmlFor="account-metadata">
+              {t('accounts.form.field.metadata')}
+            </label>
+            <textarea
+              id="account-metadata"
+              className={styles.metadata}
+              value={values.metadata}
+              placeholder={t('accounts.form.placeholder.metadata')}
+              onChange={(e) => setField('metadata', e.target.value)}
+            />
+            {errors.metadata && (
+              <span className={styles.error}>{t(`accounts.form.error.${errors.metadata}`)}</span>
+            )}
+          </div>
+        )}
       </form>
     </Modal>
   );

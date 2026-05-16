@@ -3,7 +3,7 @@
 .page {
   display: flex;
   flex-direction: column;
-  gap: $spacing-md;
+  gap: $spacing-lg;
 }
 
 .toolbar {
@@ -11,7 +11,11 @@
   align-items: flex-end;
   gap: $spacing-md;
   flex-wrap: wrap;
-  margin-bottom: $spacing-md;
+  margin-bottom: $spacing-lg;
+  padding: $spacing-md;
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+  background: var(--panel-2);
 }
 
 .filterChannel {
@@ -35,5 +39,24 @@
 
 .quotaMeta {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
+}
+
+@media (max-width: $breakpoint-mobile) {
+  .toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .filterChannel {
+    min-width: 0;
+  }
+
+  .spacer {
+    display: none;
+  }
+
+  .actionsCell {
+    flex-wrap: wrap;
+  }
 }

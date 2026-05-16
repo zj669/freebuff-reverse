@@ -2,15 +2,20 @@ import type { AccountInput } from '@/types';
 
 export type ValidationErrors = Partial<Record<keyof AccountInput | 'metadata', string>>;
 
-export function validateCreate(input: Partial<AccountInput>): ValidationErrors {
+export function validateCreate(
+  input: Partial<AccountInput>,
+  opts: { requireCredential?: boolean; requireName?: boolean } = {}
+): ValidationErrors {
+  const requireCredential = opts.requireCredential ?? true;
+  const requireName = opts.requireName ?? true;
   const errors: ValidationErrors = {};
   if (!input.channel_id || input.channel_id.trim() === '') {
     errors.channel_id = 'channelRequired';
   }
-  if (!input.name || input.name.trim() === '') {
+  if (requireName && (!input.name || input.name.trim() === '')) {
     errors.name = 'nameRequired';
   }
-  if (!input.credential || input.credential.trim() === '') {
+  if (requireCredential && (!input.credential || input.credential.trim() === '')) {
     errors.credential = 'credentialRequired';
   }
   validateQuota(input, errors);

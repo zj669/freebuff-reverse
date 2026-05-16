@@ -40,7 +40,7 @@
 
   &:checked + .track .thumb {
     transform: translateX(14px);
-    background: #fff;
+    background: var(--on-accent);
   }
 }
 

@@ -3,8 +3,9 @@
 .form {
   display: flex;
   flex-direction: column;
-  gap: $spacing-md;
-  min-width: 420px;
+  gap: $spacing-lg;
+  width: 100%;
+  min-width: 0;
 }
 
 .row {
@@ -15,23 +16,29 @@
 
 .label {
   font-size: 12px;
+  font-weight: 600;
   color: var(--muted);
 }
 
 .textarea {
   width: 100%;
-  min-height: 80px;
-  background: var(--panel-2);
+  min-height: 92px;
+  background: var(--panel);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: $radius-md;
-  padding: 8px 10px;
+  padding: 10px 12px;
   font-family: $font-mono;
-  font-size: 12px;
+  font-size: 13px;
   resize: vertical;
+  transition:
+    border-color $transition-fast,
+    background-color $transition-fast,
+    box-shadow $transition-fast;
 
   &:focus {
-    outline: none;
+    outline: 3px solid var(--focus);
+    outline-offset: 1px;
     border-color: var(--accent);
   }
 }
@@ -41,8 +48,80 @@
   min-height: 110px;
 }
 
+.hiddenFileInput {
+  display: none;
+}
+
+.credentialImportPanel {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-md;
+  padding: $spacing-lg;
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+  background: var(--panel-2);
+}
+
+.credentialDropZone {
+  display: flex;
+  min-height: 96px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: $spacing-xs;
+  width: 100%;
+  border: 1px dashed var(--border);
+  border-radius: $radius-md;
+  background: var(--panel);
+  color: var(--text);
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    border-color $transition-fast,
+    background-color $transition-fast,
+    box-shadow $transition-fast;
+
+  &:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: var(--hover);
+  }
+
+  &:focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.65;
+  }
+}
+
+.credentialDropZoneActive {
+  border-color: var(--accent);
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.credentialDropTitle {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.credentialDropHint {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.credentialImportTextarea {
+  composes: textarea;
+  min-height: 180px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .error {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--bad);
 }
 
@@ -56,4 +135,132 @@
   display: flex;
   align-items: center;
   gap: $spacing-md;
+}
+
+.methodSelector {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+  background: var(--panel-2);
+}
+
+.methodButton {
+  min-height: 38px;
+  border: 1px solid transparent;
+  border-radius: $radius-sm;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    border-color $transition-fast,
+    color $transition-fast,
+    background-color $transition-fast;
+
+  &:hover {
+    color: var(--text);
+    background: var(--hover);
+  }
+
+  &:focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+  }
+}
+
+.methodButtonActive {
+  color: var(--text);
+  border-color: var(--border);
+  background: var(--panel);
+  box-shadow: var(--shadow-sm);
+}
+
+.loginPanel {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-md;
+  padding: $spacing-lg;
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+  background: var(--panel-2);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--panel) 72%, transparent);
+}
+
+.loginHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $spacing-sm;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.loginStatus {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  border-radius: $radius-full;
+  background: var(--badge-info-bg);
+  color: var(--info);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.loginLinkBox {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-sm;
+  min-width: 0;
+  padding: $spacing-md;
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+  background: var(--panel);
+
+  a {
+    color: var(--accent);
+    font-family: $font-mono;
+    font-size: 12px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+}
+
+.loginActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: $spacing-xs;
+}
+
+.loginHint {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+@media (max-width: $breakpoint-mobile) {
+  .gridTwo {
+    grid-template-columns: 1fr;
+  }
+
+  .methodSelector {
+    grid-template-columns: 1fr;
+  }
+
+  .loginPanel {
+    padding: $spacing-md;
+  }
+
+  .credentialImportPanel {
+    padding: $spacing-md;
+  }
+
+  .loginHeader {
+    align-items: flex-start;
+    flex-direction: column;
+  }
 }

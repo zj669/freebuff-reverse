@@ -2,7 +2,15 @@
   "app": {
     "title": "any-reverse · 反代控制面",
     "subtitle": "管理后台",
-    "connected": "已连接"
+    "connected": "已连接",
+    "theme": {
+      "light": "亮色",
+      "dark": "暗色",
+      "toggleTo": {
+        "light": "切换到亮色模式",
+        "dark": "切换到暗色模式"
+      }
+    }
   },
   "nav": {
     "overview": "总览",
@@ -88,8 +96,12 @@
         "create": "新建账号",
         "edit": "编辑账号"
       },
+      "action": {
+        "import": "导入"
+      },
       "field": {
         "channel": "渠道",
+        "authMethod": "登录方式",
         "name": "名称",
         "credential": "凭据",
         "priority": "优先级",
@@ -112,6 +124,21 @@
         "channelLocked": "编辑模式下渠道不可修改",
         "credentialEdit": "保留为空则不更新凭据"
       },
+      "authMethod": {
+        "credential": "凭据",
+        "github": "GitHub"
+      },
+      "credentialImport": {
+        "dropTitle": "拖入凭证文件或点击选择",
+        "dropHint": "支持 .json / .txt",
+        "manualLabel": "凭证 JSON / Token",
+        "placeholder": "粘贴 FreeBuff 凭证 JSON、authToken 或 Token",
+        "hint": "导入后会自动解析账号名称和非敏感身份信息；密钥不会在页面回显。",
+        "error": {
+          "fileType": "仅支持 .json 或 .txt 文件",
+          "fileRead": "文件读取失败"
+        }
+      },
       "error": {
         "metadataJson": "元数据必须是合法 JSON 对象",
         "required": "此字段必填",
@@ -119,6 +146,42 @@
         "nameRequired": "请输入名称",
         "credentialRequired": "请输入凭据",
         "quotaPeriodRequired": "配置配额时必须选择周期"
+      }
+    },
+    "external": {
+      "action": {
+        "start": "开始授权",
+        "open": "打开",
+        "copy": "复制",
+        "complete": "完成授权"
+      },
+      "field": {
+        "callbackUrl": "回调链接"
+      },
+      "placeholder": {
+        "callbackUrl": "粘贴浏览器最终跳转后的完整 URL"
+      },
+      "status": {
+        "idle": "未开始",
+        "starting": "生成链接中",
+        "pending": "等待授权",
+        "completing": "完成中",
+        "completed": "已完成",
+        "expired": "已过期",
+        "error": "失败"
+      },
+      "hint": {
+        "polling": "授权完成后会自动检测状态。",
+        "completedUser": "已授权 {{user}}。"
+      },
+      "notify": {
+        "completed": "账号已创建",
+        "copied": "授权链接已复制"
+      },
+      "error": {
+        "expired": "授权已过期，请重新开始。",
+        "copy": "复制失败",
+        "callbackRequired": "请粘贴回调链接"
       }
     }
   },

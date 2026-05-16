@@ -7,19 +7,19 @@
 }
 
 .label {
-  font-size: 11px;
-  letter-spacing: 0.04em;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--muted);
-  text-transform: uppercase;
 }
 
 .select {
   display: block;
   width: 100%;
-  padding: 6px 10px;
-  font-size: 12px;
+  min-height: 36px;
+  padding: 7px 10px;
+  font-size: 13px;
   font-family: inherit;
-  background: var(--panel-2);
+  background: var(--panel);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: $radius-md;
@@ -27,7 +27,8 @@
   appearance: auto;
 
   &:focus {
-    outline: none;
+    outline: 3px solid var(--focus);
+    outline-offset: 1px;
     border-color: var(--accent);
   }
 
@@ -46,11 +47,11 @@
 }
 
 .error {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--bad);
 }
 
 .hint {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
 }

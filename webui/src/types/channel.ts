@@ -1,3 +1,5 @@
+import type { AccountAuthMethod } from './accountLogin';
+
 export interface Channel {
   id: string;
   inbound_path: string;
@@ -6,4 +8,5 @@ export interface Channel {
   max_per_account: number;
   max_concurrent_per_session: number;
   active_sessions: number;
+  auth_methods?: AccountAuthMethod[];
 }

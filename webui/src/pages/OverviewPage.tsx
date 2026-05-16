@@ -204,7 +204,7 @@ export function OverviewPage() {
   const channels = useChannelsStore((s) => s.list);
   const accounts = useAccountsStore((s) => s.list);
   const sessions = useSessionsStore((s) => s.list);
-  const logs = useLogsStore((s) => s.list);
+  const logs = useLogsStore((s) => s.list ?? []);
   const metrics = useMetricsStore((s) => s.list);
   const metricsSeries = useMetricsStore((s) => s.series);
   const metricsLoading = useMetricsStore((s) => s.loading);

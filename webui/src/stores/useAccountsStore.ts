@@ -1,6 +1,13 @@
 import { create } from 'zustand';
-import type { Account, AccountInput } from '@/types';
-import { accountsApi } from '@/services/api';
+import type {
+  Account,
+  AccountInput,
+  AccountLoginCompleteInput,
+  AccountLoginPollResult,
+  AccountLoginStartInput,
+  AccountLoginStartResult,
+} from '@/types';
+import { accountLoginsApi, accountsApi } from '@/services/api';
 
 interface AccountsState {
   list: Account[];
@@ -8,8 +15,27 @@ interface AccountsState {
   error: string | null;
   fetch: (channelId?: string) => Promise<void>;
   create: (input: AccountInput) => Promise<Account>;
+  startLogin: (
+    channelId: string,
+    input: AccountLoginStartInput
+  ) => Promise<AccountLoginStartResult>;
+  pollLogin: (
+    channelId: string,
+    sessionId: string
+  ) => Promise<AccountLoginPollResult>;
+  completeLogin: (
+    channelId: string,
+    sessionId: string,
+    input: AccountLoginCompleteInput
+  ) => Promise<AccountLoginPollResult>;
   update: (id: string, input: Partial<AccountInput>) => Promise<Account>;
   remove: (id: string) => Promise<void>;
+}
+
+function upsertAccount(list: Account[], account: Account): Account[] {
+  const found = list.some((item) => item.id === account.id);
+  if (!found) return [...list, account];
+  return list.map((item) => (item.id === account.id ? account : item));
 }
 
 export const useAccountsStore = create<AccountsState>((set, get) => ({
@@ -33,8 +59,26 @@ export const useAccountsStore = create<AccountsState>((set, get) => ({
 
   create: async (input) => {
     const created = await accountsApi.create(input);
-    set({ list: [...get().list, created] });
+    set({ list: upsertAccount(get().list, created) });
     return created;
+  },
+
+  startLogin: (channelId, input) => accountLoginsApi.start(channelId, input),
+
+  pollLogin: async (channelId, sessionId) => {
+    const result = await accountLoginsApi.poll(channelId, sessionId);
+    if (result.account) {
+      set({ list: upsertAccount(get().list, result.account) });
+    }
+    return result;
+  },
+
+  completeLogin: async (channelId, sessionId, input) => {
+    const result = await accountLoginsApi.complete(channelId, sessionId, input);
+    if (result.account) {
+      set({ list: upsertAccount(get().list, result.account) });
+    }
+    return result;
   },
 
   update: async (id, input) => {
