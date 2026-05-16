@@ -1,0 +1,270 @@
+@use 'variables' as *;
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-lg;
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: $spacing-lg;
+  padding: $spacing-lg;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+
+  h1 {
+    margin: 0;
+    color: var(--text);
+    font-size: 24px;
+    line-height: 1.2;
+  }
+
+  p {
+    margin: $spacing-xs 0 0;
+    color: var(--muted);
+    max-width: 720px;
+    overflow-wrap: anywhere;
+  }
+}
+
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: $spacing-sm;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: 160px 180px minmax(220px, 1fr) 160px;
+  gap: $spacing-md;
+  align-items: end;
+  padding: $spacing-md;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+  box-shadow: var(--shadow-sm);
+}
+
+.segmented {
+  display: inline-flex;
+  padding: 3px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: $radius-full;
+}
+
+.segment,
+.segmentActive {
+  min-height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: $radius-full;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.segmentActive {
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: var(--shadow-sm);
+}
+
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: $spacing-md;
+}
+
+.kpi {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-xs;
+  min-height: 104px;
+  padding: $spacing-md;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+  box-shadow: var(--shadow-sm);
+
+  span {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  strong {
+    color: var(--text);
+    font-size: 28px;
+    line-height: 1;
+  }
+
+  em {
+    color: var(--muted);
+    font-size: 12px;
+    font-style: normal;
+  }
+}
+
+.accountCell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+
+  strong {
+    color: var(--text);
+    font-size: 13px;
+  }
+}
+
+.rate {
+  color: var(--ok);
+  font-family: $font-mono;
+  font-weight: 700;
+}
+
+.accountGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(280px, 1fr));
+  gap: $spacing-md;
+}
+
+.accountCard {
+  display: flex;
+  flex-direction: column;
+  gap: $spacing-md;
+  min-height: 260px;
+  padding: $spacing-md;
+  border: 1px solid var(--border);
+  border-radius: $radius-md;
+  background: var(--panel);
+  box-shadow: var(--shadow-sm);
+
+  header,
+  footer {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: $spacing-sm;
+  }
+
+  header div,
+  footer {
+    min-width: 0;
+  }
+
+  header div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  header strong {
+    color: var(--text);
+    font-size: 15px;
+  }
+
+  header span,
+  footer span {
+    color: var(--muted);
+    font-size: 12px;
+  }
+}
+
+.healthStrip {
+  display: grid;
+  grid-template-columns: repeat(18, minmax(0, 1fr));
+  gap: 4px;
+  height: 8px;
+
+  span {
+    border-radius: $radius-full;
+  }
+}
+
+.healthGood {
+  background: var(--ok);
+}
+
+.healthBad {
+  background: var(--bad);
+}
+
+.healthIdle {
+  background: var(--panel-3);
+}
+
+.cardMetrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: $spacing-sm;
+
+  span {
+    display: flex;
+    flex-direction: column;
+    gap: $spacing-xs;
+    min-height: 68px;
+    padding: $spacing-sm;
+    border: 1px solid var(--border);
+    border-radius: $radius-md;
+    background: var(--panel-2);
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  strong {
+    color: var(--text);
+    font-size: 16px;
+    line-height: 1.2;
+  }
+}
+
+@media (max-width: $breakpoint-desktop) {
+  .accountGrid {
+    grid-template-columns: repeat(2, minmax(260px, 1fr));
+  }
+}
+
+@media (max-width: $breakpoint-tablet) {
+  .header {
+    flex-direction: column;
+  }
+
+  .headerActions {
+    justify-content: flex-start;
+  }
+
+  .filters,
+  .kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: $breakpoint-mobile) {
+  .header,
+  .filters {
+    padding: $spacing-md;
+  }
+
+  .filters,
+  .kpis,
+  .accountGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .header h1 {
+    font-size: 22px;
+  }
+}

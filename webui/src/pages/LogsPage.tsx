@@ -20,10 +20,19 @@ function statusVariant(status: number): 'ok' | 'warn' | 'bad' {
 
 function classVariant(cls: ResponseClass): 'ok' | 'warn' | 'bad' | 'muted' {
   if (cls === 'ok') return 'ok';
-  if (cls === 'rate_limited' || cls === 'auth_expired' || cls === 'retryable') {
+  if (
+    cls === 'rate_limited' ||
+    cls === 'auth_expired' ||
+    cls === 'retryable' ||
+    cls === 'lease_failed' ||
+    cls === 'prepare_failed' ||
+    cls === 'prepare_stream_failed' ||
+    cls === 'stream_unsupported' ||
+    cls === 'stream_transport_unsupported'
+  ) {
     return 'warn';
   }
-  if (cls === 'fatal') return 'bad';
+  if (cls === 'fatal' || cls === 'not_found' || cls === 'transport_error' || cls === 'stream_transport_error') return 'bad';
   return 'muted';
 }
 

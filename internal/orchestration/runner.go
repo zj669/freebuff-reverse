@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -95,11 +96,13 @@ func (r *Runner) Execute(ctx context.Context, in *channels.InboundRequest) (*Out
 	if err != nil {
 		lease.Release(channels.VerdictHealthy)
 		r.recordUsage(in, usage.Event{
-			AccountID:  lease.AccountID,
-			SessionID:  lease.SessionID,
-			ClassLabel: "prepare_failed",
-			LatencyMS:  time.Since(started).Milliseconds(),
-			Err:        err,
+			AccountID:    lease.AccountID,
+			SessionID:    lease.SessionID,
+			SelectionKey: lease.Key,
+			Model:        modelFromLease(lease),
+			ClassLabel:   "prepare_failed",
+			LatencyMS:    time.Since(started).Milliseconds(),
+			Err:          err,
 		})
 		return nil, fmt.Errorf("orchestration: prepare outbound: %w", err)
 	}
@@ -114,13 +117,15 @@ func (r *Runner) Execute(ctx context.Context, in *channels.InboundRequest) (*Out
 		})
 		lease.Release(channels.VerdictHealthy)
 		r.recordUsage(in, usage.Event{
-			AccountID:  lease.AccountID,
-			SessionID:  lease.SessionID,
-			Class:      channels.ClassRetryable,
-			ClassKnown: true,
-			ClassLabel: "transport_error",
-			LatencyMS:  time.Since(started).Milliseconds(),
-			Err:        joinedErr(err, finalizeErr),
+			AccountID:    lease.AccountID,
+			SessionID:    lease.SessionID,
+			SelectionKey: lease.Key,
+			Model:        modelFromLease(lease),
+			Class:        channels.ClassRetryable,
+			ClassKnown:   true,
+			ClassLabel:   "transport_error",
+			LatencyMS:    time.Since(started).Milliseconds(),
+			Err:          joinedErr(err, finalizeErr),
 		})
 		return nil, fmt.Errorf("orchestration: transport: %w", err)
 	}
@@ -136,14 +141,16 @@ func (r *Runner) Execute(ctx context.Context, in *channels.InboundRequest) (*Out
 	verdict := adapter.SessionPolicy().ClassifySessionHealth(lease.State, class)
 	lease.Release(verdict)
 	r.recordUsage(in, usage.Event{
-		AccountID:  lease.AccountID,
-		SessionID:  lease.SessionID,
-		Status:     resp.Status,
-		Class:      class,
-		ClassKnown: true,
-		LatencyMS:  time.Since(started).Milliseconds(),
-		Tokens:     tokens,
-		Err:        finalizeErr,
+		AccountID:    lease.AccountID,
+		SessionID:    lease.SessionID,
+		SelectionKey: lease.Key,
+		Model:        modelFromLease(lease),
+		Status:       resp.Status,
+		Class:        class,
+		ClassKnown:   true,
+		LatencyMS:    time.Since(started).Milliseconds(),
+		Tokens:       tokens,
+		Err:          finalizeErr,
 	})
 
 	return &Outcome{Response: resp, Class: class, Lease: lease}, nil
@@ -201,12 +208,14 @@ func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest)
 	if err != nil {
 		lease.Release(channels.VerdictHealthy)
 		r.recordUsage(in, usage.Event{
-			AccountID:  lease.AccountID,
-			SessionID:  lease.SessionID,
-			Stream:     true,
-			ClassLabel: "prepare_stream_failed",
-			LatencyMS:  time.Since(started).Milliseconds(),
-			Err:        err,
+			AccountID:    lease.AccountID,
+			SessionID:    lease.SessionID,
+			Stream:       true,
+			SelectionKey: lease.Key,
+			Model:        modelFromLease(lease),
+			ClassLabel:   "prepare_stream_failed",
+			LatencyMS:    time.Since(started).Milliseconds(),
+			Err:          err,
 		})
 		return nil, fmt.Errorf("orchestration: prepare stream outbound: %w", err)
 	}
@@ -221,14 +230,16 @@ func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest)
 		})
 		lease.Release(channels.VerdictHealthy)
 		r.recordUsage(in, usage.Event{
-			AccountID:  lease.AccountID,
-			SessionID:  lease.SessionID,
-			Stream:     true,
-			Class:      channels.ClassRetryable,
-			ClassKnown: true,
-			ClassLabel: "stream_transport_error",
-			LatencyMS:  time.Since(started).Milliseconds(),
-			Err:        joinedErr(err, finalizeErr),
+			AccountID:    lease.AccountID,
+			SessionID:    lease.SessionID,
+			Stream:       true,
+			SelectionKey: lease.Key,
+			Model:        modelFromLease(lease),
+			Class:        channels.ClassRetryable,
+			ClassKnown:   true,
+			ClassLabel:   "stream_transport_error",
+			LatencyMS:    time.Since(started).Milliseconds(),
+			Err:          joinedErr(err, finalizeErr),
 		})
 		return nil, fmt.Errorf("orchestration: stream transport: %w", err)
 	}
@@ -259,14 +270,16 @@ func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest)
 		verdict := adapter.SessionPolicy().ClassifySessionHealth(lease.State, resultClass)
 		lease.Release(verdict)
 		r.recordUsage(in, usage.Event{
-			AccountID:  lease.AccountID,
-			SessionID:  lease.SessionID,
-			Status:     resp.Status,
-			Stream:     true,
-			Class:      resultClass,
-			ClassKnown: true,
-			LatencyMS:  time.Since(started).Milliseconds(),
-			Err:        outcomeErr,
+			AccountID:    lease.AccountID,
+			SessionID:    lease.SessionID,
+			Status:       resp.Status,
+			Stream:       true,
+			SelectionKey: lease.Key,
+			Model:        modelFromLease(lease),
+			Class:        resultClass,
+			ClassKnown:   true,
+			LatencyMS:    time.Since(started).Milliseconds(),
+			Err:          outcomeErr,
 		})
 		outcome := &StreamOutcome{
 			Status: resp.Status,
@@ -300,6 +313,25 @@ func (r *Runner) recordUsage(in *channels.InboundRequest, event usage.Event) {
 	event.Method = in.Method
 	event.Path = in.Path
 	r.usage.Record(event)
+}
+
+func modelFromLease(lease *channels.Lease) string {
+	if lease == nil {
+		return ""
+	}
+	if model := lease.State.String("model"); model != "" {
+		return model
+	}
+	for key, value := range lease.State {
+		model, ok := value.(string)
+		if ok && model != "" && strings.HasSuffix(strings.ToLower(key), "_model") {
+			return model
+		}
+	}
+	if prefix, model, ok := strings.Cut(lease.Key, "|"); ok && prefix != "" && model != "" {
+		return model
+	}
+	return ""
 }
 
 func tokenUsageFromCounter(

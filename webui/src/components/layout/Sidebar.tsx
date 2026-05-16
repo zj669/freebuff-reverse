@@ -5,14 +5,16 @@ import styles from './Sidebar.module.scss';
 interface NavItem {
   to: string;
   i18nKey: string;
+  icon: string;
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { to: '/overview', i18nKey: 'nav.overview' },
-  { to: '/channels', i18nKey: 'nav.channels' },
-  { to: '/accounts', i18nKey: 'nav.accounts' },
-  { to: '/sessions', i18nKey: 'nav.sessions' },
-  { to: '/logs', i18nKey: 'nav.logs' },
+  { to: '/overview', i18nKey: 'nav.overview', icon: '01' },
+  { to: '/monitoring', i18nKey: 'nav.monitoring', icon: '02' },
+  { to: '/channels', i18nKey: 'nav.channels', icon: '03' },
+  { to: '/accounts', i18nKey: 'nav.accounts', icon: '04' },
+  { to: '/sessions', i18nKey: 'nav.sessions', icon: '05' },
+  { to: '/logs', i18nKey: 'nav.logs', icon: '06' },
 ];
 
 export function Sidebar() {
@@ -32,6 +34,9 @@ export function Sidebar() {
               isActive ? `${styles.link} ${styles.active}` : styles.link
             }
           >
+            <span className={styles.icon} aria-hidden="true">
+              {item.icon}
+            </span>
             {t(item.i18nKey)}
           </NavLink>
         ))}

@@ -4,6 +4,14 @@ export type ResponseClass =
   | 'auth_expired'
   | 'retryable'
   | 'fatal'
+  | 'not_found'
+  | 'lease_failed'
+  | 'prepare_failed'
+  | 'transport_error'
+  | 'stream_unsupported'
+  | 'stream_transport_unsupported'
+  | 'prepare_stream_failed'
+  | 'stream_transport_error'
   | 'unknown';
 
 export interface LogEntry {

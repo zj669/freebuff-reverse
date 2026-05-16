@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -357,6 +358,211 @@ func (h *AdminHandler) ListMetricSeries(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, h.metrics.Series(duration))
 }
 
+type usageAccountView struct {
+	AccountID           string             `json:"account_id"`
+	AccountName         string             `json:"account_name"`
+	ChannelID           string             `json:"channel_id"`
+	IsActive            bool               `json:"is_active"`
+	QuotaTotal          int64              `json:"quota_total"`
+	QuotaUsed           int64              `json:"quota_used"`
+	QuotaPeriod         string             `json:"quota_period"`
+	QuotaPeriodStart    int64              `json:"quota_period_start"`
+	Runtime             *accounts.Snapshot `json:"runtime,omitempty"`
+	TotalRequests       int64              `json:"total_requests"`
+	SuccessCount        int64              `json:"success_count"`
+	FailureCount        int64              `json:"failure_count"`
+	SuccessRate         float64            `json:"success_rate"`
+	TokensIn            int64              `json:"tokens_in"`
+	TokensOut           int64              `json:"tokens_out"`
+	TotalTokens         int64              `json:"total_tokens"`
+	AvgLatencyMS        float64            `json:"avg_latency_ms"`
+	LastRequestAt       int64              `json:"last_request_at"`
+	TopModel            string             `json:"top_model"`
+	ConsecutiveFailures int                `json:"consecutive_failures"`
+	OnCooldown          bool               `json:"on_cooldown"`
+}
+
+type usageEventView struct {
+	ID            string `json:"id"`
+	ChannelID     string `json:"channel_id"`
+	AccountID     string `json:"account_id,omitempty"`
+	AccountName   string `json:"account_name,omitempty"`
+	SessionID     string `json:"session_id,omitempty"`
+	Method        string `json:"method"`
+	Path          string `json:"path"`
+	Stream        bool   `json:"stream"`
+	SelectionKey  string `json:"selection_key,omitempty"`
+	Model         string `json:"model,omitempty"`
+	Status        int    `json:"status"`
+	ResponseClass string `json:"response_class"`
+	LatencyMS     int64  `json:"latency_ms"`
+	TokensIn      int    `json:"tokens_in,omitempty"`
+	TokensOut     int    `json:"tokens_out,omitempty"`
+	TokensTotal   int    `json:"tokens_total"`
+	Error         string `json:"error,omitempty"`
+	CreatedAt     int64  `json:"created_at"`
+}
+
+func (h *AdminHandler) ListUsageSummary(w http.ResponseWriter, r *http.Request) {
+	q, err := usageQueryFromRequest(r, 100)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if h.logs == nil {
+		writeJSON(w, http.StatusOK, logs.UsageSummary{
+			Range:   q.Range.Label,
+			StartAt: q.Range.StartAt,
+			EndAt:   q.Range.EndAt,
+		})
+		return
+	}
+	summary, err := h.logs.UsageSummary(q)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, summary)
+}
+
+func (h *AdminHandler) ListUsageAccounts(w http.ResponseWriter, r *http.Request) {
+	q, err := usageQueryFromRequest(r, 500)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	views := map[string]usageAccountView{}
+	if h.logs != nil {
+		stats, err := h.logs.AccountUsage(q)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		for _, item := range stats {
+			views[usageAccountKey(item.ChannelID, item.AccountID)] = usageAccountView{
+				AccountID:     item.AccountID,
+				ChannelID:     item.ChannelID,
+				TotalRequests: item.TotalRequests,
+				SuccessCount:  item.SuccessCount,
+				FailureCount:  item.FailureCount,
+				SuccessRate:   successRate(item.SuccessCount, item.FailureCount),
+				TokensIn:      item.TokensIn,
+				TokensOut:     item.TokensOut,
+				TotalTokens:   item.TotalTokens,
+				AvgLatencyMS:  item.AvgLatencyMS,
+				LastRequestAt: item.LastRequestAt,
+				TopModel:      item.TopModel,
+			}
+		}
+	}
+
+	if h.accounts != nil && h.accounts.Repo() != nil {
+		records, err := usageAccountRecords(h.accounts.Repo(), q.ChannelID)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		runtimes := map[string]accounts.Snapshot{}
+		for _, snapshot := range h.accounts.Snapshot() {
+			runtimes[snapshot.AccountID] = snapshot
+		}
+		for _, rec := range records {
+			key := usageAccountKey(rec.ChannelID, rec.ID)
+			view := views[key]
+			view.AccountID = rec.ID
+			view.AccountName = rec.Name
+			view.ChannelID = rec.ChannelID
+			view.IsActive = rec.IsActive
+			view.QuotaTotal = rec.QuotaTotal
+			view.QuotaUsed = rec.QuotaUsed
+			view.QuotaPeriod = rec.QuotaPeriod
+			view.QuotaPeriodStart = rec.QuotaPeriodStart
+			if runtime, ok := runtimes[rec.ID]; ok {
+				runtime := runtime
+				view.Runtime = &runtime
+				view.ConsecutiveFailures = runtime.ConsecutiveFailures
+				view.OnCooldown = runtime.OnCooldown
+			}
+			views[key] = view
+		}
+	}
+
+	out := make([]usageAccountView, 0, len(views))
+	for _, view := range views {
+		if q.Search != "" && view.TotalRequests == 0 && !usageAccountMatches(view, q.Search) {
+			continue
+		}
+		out = append(out, view)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].TotalRequests != out[j].TotalRequests {
+			return out[i].TotalRequests > out[j].TotalRequests
+		}
+		if out[i].LastRequestAt != out[j].LastRequestAt {
+			return out[i].LastRequestAt > out[j].LastRequestAt
+		}
+		if out[i].ChannelID != out[j].ChannelID {
+			return out[i].ChannelID < out[j].ChannelID
+		}
+		return out[i].AccountName < out[j].AccountName
+	})
+	if len(out) > q.Limit && q.Limit > 0 {
+		out = out[:q.Limit]
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (h *AdminHandler) ListUsageEvents(w http.ResponseWriter, r *http.Request) {
+	q, err := usageQueryFromRequest(r, 100)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if h.logs == nil {
+		writeJSON(w, http.StatusOK, []usageEventView{})
+		return
+	}
+	entries, err := h.logs.UsageEvents(q)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	accountNames := map[string]string{}
+	if h.accounts != nil && h.accounts.Repo() != nil {
+		records, err := h.accounts.Repo().ListAll()
+		if err == nil {
+			for _, rec := range records {
+				accountNames[rec.ID] = rec.Name
+			}
+		}
+	}
+	out := make([]usageEventView, 0, len(entries))
+	for _, entry := range entries {
+		out = append(out, usageEventView{
+			ID:            entry.ID,
+			ChannelID:     entry.ChannelID,
+			AccountID:     entry.AccountID,
+			AccountName:   accountNames[entry.AccountID],
+			SessionID:     entry.SessionID,
+			Method:        entry.Method,
+			Path:          entry.Path,
+			Stream:        entry.Stream,
+			SelectionKey:  entry.SelectionKey,
+			Model:         entry.Model,
+			Status:        entry.Status,
+			ResponseClass: entry.ResponseClass,
+			LatencyMS:     entry.LatencyMS,
+			TokensIn:      entry.TokensIn,
+			TokensOut:     entry.TokensOut,
+			TokensTotal:   entry.TokensIn + entry.TokensOut,
+			Error:         entry.Error,
+			CreatedAt:     entry.CreatedAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func parseMetricsWindow(window string) (time.Duration, error) {
 	if window == "" {
 		window = "1m"
@@ -369,6 +575,115 @@ func parseMetricsWindow(window string) (time.Duration, error) {
 	default:
 		return 0, errors.New("invalid window")
 	}
+}
+
+func usageQueryFromRequest(r *http.Request, defaultLimit int) (logs.UsageQuery, error) {
+	q := r.URL.Query()
+	rangeValue, err := parseUsageRange(q.Get("range"), q.Get("start"), q.Get("end"), time.Now())
+	if err != nil {
+		return logs.UsageQuery{}, err
+	}
+	return logs.UsageQuery{
+		Range:     rangeValue,
+		ChannelID: strings.TrimSpace(q.Get("channel")),
+		AccountID: strings.TrimSpace(q.Get("account")),
+		Search:    strings.TrimSpace(q.Get("search")),
+		Limit:     parseUsageLimit(q.Get("limit"), defaultLimit),
+	}, nil
+}
+
+func parseUsageRange(rangeName string, startRaw string, endRaw string, now time.Time) (logs.TimeRange, error) {
+	now = now.Local()
+	label := strings.TrimSpace(rangeName)
+	if label == "" {
+		label = "today"
+	}
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	out := logs.TimeRange{Label: label, EndAt: now.Unix()}
+	switch label {
+	case "today":
+		out.StartAt = today.Unix()
+	case "7d":
+		out.StartAt = today.AddDate(0, 0, -6).Unix()
+	case "14d":
+		out.StartAt = today.AddDate(0, 0, -13).Unix()
+	case "30d":
+		out.StartAt = today.AddDate(0, 0, -29).Unix()
+	case "all":
+		out.StartAt = 0
+	default:
+		return logs.TimeRange{}, errors.New("invalid range")
+	}
+	if startRaw != "" {
+		start, err := strconv.ParseInt(startRaw, 10, 64)
+		if err != nil || start < 0 {
+			return logs.TimeRange{}, errors.New("invalid start")
+		}
+		out.StartAt = start
+		out.Label = "custom"
+	}
+	if endRaw != "" {
+		end, err := strconv.ParseInt(endRaw, 10, 64)
+		if err != nil || end < 0 {
+			return logs.TimeRange{}, errors.New("invalid end")
+		}
+		out.EndAt = end
+		out.Label = "custom"
+	}
+	if out.StartAt > 0 && out.EndAt > 0 && out.StartAt > out.EndAt {
+		return logs.TimeRange{}, errors.New("invalid range bounds")
+	}
+	return out, nil
+}
+
+func parseUsageLimit(raw string, fallback int) int {
+	limit := fallback
+	if raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			limit = n
+		}
+	}
+	if limit <= 0 {
+		return fallback
+	}
+	if limit > 500 {
+		return 500
+	}
+	return limit
+}
+
+func usageAccountRecords(repo *accounts.Repo, channelID string) ([]*accounts.Record, error) {
+	if channelID != "" {
+		return repo.ListByChannel(channelID)
+	}
+	return repo.ListAll()
+}
+
+func usageAccountKey(channelID string, accountID string) string {
+	return channelID + "\x00" + accountID
+}
+
+func successRate(success int64, failure int64) float64 {
+	total := success + failure
+	if total <= 0 {
+		return 0
+	}
+	return float64(success) / float64(total) * 100
+}
+
+func usageAccountMatches(view usageAccountView, search string) bool {
+	search = strings.ToLower(strings.TrimSpace(search))
+	if search == "" {
+		return true
+	}
+	haystack := strings.ToLower(strings.Join([]string{
+		view.AccountID,
+		view.AccountName,
+		view.ChannelID,
+		view.TopModel,
+		view.QuotaPeriod,
+	}, " "))
+	return strings.Contains(haystack, search)
 }
 
 func normalizeQuota(total int64, period string, now time.Time) (int64, string, int64, int64, error) {

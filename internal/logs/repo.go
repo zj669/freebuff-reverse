@@ -15,6 +15,9 @@ type Entry struct {
 	SessionID     string `json:"session_id,omitempty"`
 	Method        string `json:"method"`
 	Path          string `json:"path"`
+	Stream        bool   `json:"stream"`
+	SelectionKey  string `json:"selection_key,omitempty"`
+	Model         string `json:"model,omitempty"`
 	Status        int    `json:"status"`
 	ResponseClass string `json:"response_class"`
 	LatencyMS     int64  `json:"latency_ms"`
@@ -88,8 +91,8 @@ func (r *Repo) flushOnce() {
 		return
 	}
 	stmt, err := tx.Prepare(`INSERT INTO request_logs
-		(id, channel_id, account_id, session_id, method, path, status, response_class, latency_ms, tokens_in, tokens_out, error, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		(id, channel_id, account_id, session_id, method, path, stream, selection_key, model, status, response_class, latency_ms, tokens_in, tokens_out, error, created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		_ = tx.Rollback()
 		return
@@ -97,7 +100,8 @@ func (r *Repo) flushOnce() {
 	for _, e := range batch {
 		_, err := stmt.Exec(
 			e.ID, e.ChannelID, nullString(e.AccountID), nullString(e.SessionID),
-			e.Method, e.Path, e.Status, e.ResponseClass, e.LatencyMS,
+			e.Method, e.Path, boolInt(e.Stream), nullString(e.SelectionKey), nullString(e.Model),
+			e.Status, e.ResponseClass, e.LatencyMS,
 			nullToken(e.TokensIn, e.TokensKnown), nullToken(e.TokensOut, e.TokensKnown),
 			nullString(e.Error), e.CreatedAt,
 		)
@@ -122,7 +126,7 @@ func (r *Repo) List(q Query) ([]Entry, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	base := `SELECT id, channel_id, account_id, session_id, method, path, status, response_class, latency_ms, tokens_in, tokens_out, error, created_at
+	base := `SELECT ` + usageEntryColumns + `
 			 FROM request_logs WHERE 1=1`
 	args := []any{}
 	if q.ChannelID != "" {
@@ -141,28 +145,7 @@ func (r *Repo) List(q Query) ([]Entry, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Entry
-	for rows.Next() {
-		var e Entry
-		var accID, sessID, errStr sql.NullString
-		var tokensIn, tokensOut sql.NullInt64
-		if err := rows.Scan(
-			&e.ID, &e.ChannelID, &accID, &sessID, &e.Method, &e.Path,
-			&e.Status, &e.ResponseClass, &e.LatencyMS, &tokensIn, &tokensOut, &errStr, &e.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		e.AccountID = accID.String
-		e.SessionID = sessID.String
-		e.Error = errStr.String
-		if tokensIn.Valid || tokensOut.Valid {
-			e.TokensKnown = true
-			e.TokensIn = int(tokensIn.Int64)
-			e.TokensOut = int(tokensOut.Int64)
-		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
+	return scanEntries(rows)
 }
 
 func nullString(s string) any {
@@ -177,4 +160,11 @@ func nullToken(n int, ok bool) any {
 		return nil
 	}
 	return n
+}
+
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
 }

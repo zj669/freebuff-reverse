@@ -1,6 +1,7 @@
 import { Navigate, type RouteObject } from 'react-router-dom';
 import { MainLayout } from '@/components/layout/MainLayout';
 import { OverviewPage } from '@/pages/OverviewPage';
+import { MonitoringPage } from '@/pages/MonitoringPage';
 import { ChannelsPage } from '@/pages/ChannelsPage';
 import { AccountsPage } from '@/pages/AccountsPage';
 import { SessionsPage } from '@/pages/SessionsPage';
@@ -13,6 +14,7 @@ export const mainRoutes: RouteObject[] = [
     children: [
       { index: true, element: <Navigate to="/overview" replace /> },
       { path: 'overview', element: <OverviewPage /> },
+      { path: 'monitoring', element: <MonitoringPage /> },
       { path: 'channels', element: <ChannelsPage /> },
       { path: 'accounts', element: <AccountsPage /> },
       { path: 'sessions', element: <SessionsPage /> },

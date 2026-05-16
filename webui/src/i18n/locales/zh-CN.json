@@ -14,6 +14,7 @@
   },
   "nav": {
     "overview": "总览",
+    "monitoring": "请求监控",
     "channels": "渠道",
     "accounts": "账号",
     "sessions": "会话",
@@ -56,15 +57,41 @@
   },
   "accounts": {
     "title": "账号",
+    "subtitle": "统一查看账号状态、运行会话、额度消耗和失败冷却，支持表格与卡片视图。",
     "create": "新建账号",
     "filter": {
-      "channel": "按渠道过滤"
+      "channel": "按渠道过滤",
+      "search": "搜索账号",
+      "searchPlaceholder": "名称 / ID / 渠道 / 状态"
+    },
+    "viewMode": {
+      "label": "账号视图",
+      "table": "表格",
+      "cards": "卡片"
+    },
+    "kpi": {
+      "total": "账号总数",
+      "active": "{{count}} 个启用",
+      "sessions": "运行会话",
+      "cooldown": "{{count}} 个冷却",
+      "quotaUsed": "额度已用",
+      "quotaTotal": "上限 {{count}}",
+      "channels": "覆盖渠道"
+    },
+    "metric": {
+      "priority": "优先级",
+      "rpm": "RPM",
+      "quota": "额度",
+      "sessions": "会话",
+      "failures": "连续失败",
+      "updated": "更新时间"
     },
     "cooldown": "冷却中",
     "col": {
       "name": "名称",
       "channel": "渠道",
       "priority": "优先级",
+      "rpm": "RPM",
       "quota": "额度",
       "status": "状态",
       "sessions": "会话",
@@ -78,7 +105,8 @@
     },
     "status": {
       "active": "启用",
-      "inactive": "停用"
+      "inactive": "停用",
+      "cooldown": "冷却中"
     },
     "deleteConfirm": {
       "title": "删除账号",
@@ -215,6 +243,85 @@
     },
     "recentLogs": "最近请求"
   },
+  "monitoring": {
+    "title": "请求监控",
+    "subtitle": "按账号、渠道、模型和请求事件追踪调用质量、Token、耗时与配额状态。",
+    "range": {
+      "today": "今天",
+      "7d": "7 天",
+      "14d": "14 天",
+      "30d": "30 天",
+      "all": "全部"
+    },
+    "autoRefresh": {
+      "off": "关闭",
+      "5s": "5 秒",
+      "10s": "10 秒",
+      "30s": "30 秒"
+    },
+    "viewMode": {
+      "label": "视图模式",
+      "table": "表格",
+      "cards": "卡片"
+    },
+    "filter": {
+      "range": "时间范围",
+      "channel": "渠道",
+      "search": "搜索",
+      "searchPlaceholder": "账号 / 模型 / 路径 / 状态",
+      "autoRefresh": "自动刷新"
+    },
+    "kpi": {
+      "requests": "总调用",
+      "failures": "失败 {{count}}",
+      "successRate": "成功率",
+      "successes": "成功 {{count}}",
+      "tokens": "总 Tokens",
+      "tokenSplit": "输入 {{input}} / 输出 {{output}}",
+      "latency": "平均耗时",
+      "window": "{{range}}窗口"
+    },
+    "account": {
+      "title": "账号汇总",
+      "empty": "暂无账号统计",
+      "status": {
+        "active": "启用",
+        "inactive": "停用",
+        "cooldown": "冷却"
+      },
+      "metric": {
+        "requests": "调用",
+        "success": "成功率",
+        "tokens": "Tokens",
+        "quota": "配额"
+      },
+      "col": {
+        "account": "账号 / 渠道",
+        "status": "状态",
+        "requests": "调用 / 失败",
+        "successRate": "成功率",
+        "tokens": "Tokens",
+        "quota": "配额",
+        "runtime": "会话 / 失败",
+        "model": "Top 模型",
+        "lastRequest": "最近请求"
+      }
+    },
+    "events": {
+      "title": "实时请求",
+      "empty": "暂无请求事件",
+      "col": {
+        "time": "时间",
+        "account": "账号 / 渠道",
+        "route": "接口",
+        "model": "模型",
+        "status": "状态",
+        "class": "分类",
+        "latency": "耗时",
+        "tokens": "Tokens"
+      }
+    }
+  },
   "sessions": {
     "title": "会话",
     "hint": "内存中的活跃会话（每 5s 自动刷新）",
@@ -260,6 +367,14 @@
       "auth_expired": "鉴权过期",
       "retryable": "可重试",
       "fatal": "致命",
+      "not_found": "未找到",
+      "lease_failed": "租约失败",
+      "prepare_failed": "构造失败",
+      "transport_error": "传输错误",
+      "stream_unsupported": "不支持流式",
+      "stream_transport_unsupported": "流式传输不可用",
+      "prepare_stream_failed": "流式构造失败",
+      "stream_transport_error": "流式传输错误",
       "unknown": "未知"
     }
   }

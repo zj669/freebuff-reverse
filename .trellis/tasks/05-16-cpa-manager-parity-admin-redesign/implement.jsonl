@@ -1,0 +1,7 @@
+{"_example": "Fill with {\"file\": \"<path>\", \"reason\": \"<why>\"}. Put spec/research files only — no code paths. Run `python3 .trellis/scripts/get_context.py --mode packages` to list available specs. Delete this line once real entries are added."}
+{"file": "/tmp/cpa-manager-reference/", "type": "directory", "reason": "CPA-Manager reference clone at commit 64912907e4a2688343e11b57a6b4064b7ac1c6bb"}
+{"file": "webui/src/", "type": "directory", "reason": "Frontend source for CPA parity redesign"}
+{"file": "internal/logs/", "type": "directory", "reason": "Persistent request log analytics source"}
+{"file": "internal/api/", "type": "directory", "reason": "Admin API route and handler surface"}
+{"file": "internal/orchestration/", "type": "directory", "reason": "Proxy request usage recording source"}
+{"file": "internal/storage/", "type": "directory", "reason": "SQLite schema and additive migrations"}

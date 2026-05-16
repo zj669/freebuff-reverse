@@ -37,12 +37,13 @@ Defined in `internal/storage/schema.sql`. Three tables:
 |-------|---------|-----------------|
 | `channels` | optional persisted channel config | `id TEXT PRIMARY KEY`, `config_json TEXT` |
 | `accounts` | upstream credential records | `id TEXT PRIMARY KEY`, `channel_id TEXT NOT NULL`, `credential_enc TEXT NOT NULL`, `priority INTEGER NOT NULL DEFAULT 50`, `rpm_limit INTEGER` (nullable) |
-| `request_logs` | proxied request audit trail | `id TEXT`, `channel_id`, `account_id` (nullable), `session_id` (nullable), `status`, `response_class`, `latency_ms`, `created_at` |
+| `request_logs` | proxied request audit trail | `id TEXT`, `channel_id`, `account_id` (nullable), `session_id` (nullable), `method`, `path`, `stream`, `selection_key`, `model`, `status`, `response_class`, `latency_ms`, `tokens_in`, `tokens_out`, `created_at` |
 
 Indexes:
 
 - `idx_accounts_channel ON accounts(channel_id, is_active)` — for `ListByChannel`.
 - `idx_logs_channel_time ON request_logs(channel_id, created_at DESC)` and `idx_logs_account_time` — for time-windowed list queries.
+- `idx_logs_model_time ON request_logs(model, created_at DESC)` — for usage analytics top-model lookups.
 
 ### Column conventions
 
@@ -132,14 +133,19 @@ stmt.Close(); tx.Commit()
 
 ## Migrations
 
-There is no migrations runner. To change schema:
+There is no full versioned migrations runner, but `storage.Open` applies a small additive
+migration list before serving traffic. To change schema:
 
 1. Edit `internal/storage/schema.sql` with **additive** statements only:
    - New `CREATE TABLE IF NOT EXISTS`.
    - New `CREATE INDEX IF NOT EXISTS`.
-   - New column: `ALTER TABLE foo ADD COLUMN bar TEXT;` wrapped in a comment block — SQLite will fail on re-add, so existing deployments need a one-off step (document it in the PR description).
-2. **Never drop or rename columns/tables** without an explicit migration plan; existing `.db` files will not be backfilled.
-3. The DB file path comes from env `DB_PATH` (default `./any-reverse.db`). Multi-process write to the same file is not safe — WAL only protects multi-reader.
+   - New column defaults in the `CREATE TABLE` definition for new DBs.
+2. Add the same new column to `applyAdditiveMigrations` through `addColumnIfMissing`.
+3. If an index depends on a newly migrated column, create that index after additive migrations
+   in `storage.Open`; do not put the index only in `schema.sql`, because old DBs will apply
+   schema before receiving the new column.
+4. **Never drop or rename columns/tables** without an explicit migration plan; existing `.db` files will not be backfilled.
+5. The DB file path comes from env `DB_PATH` (default `./any-reverse.db`). Multi-process write to the same file is not safe — WAL only protects multi-reader.
 
 ---
 

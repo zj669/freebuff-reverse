@@ -29,19 +29,21 @@ func (t Tokens) QuotaDelta() int64 {
 }
 
 type Event struct {
-	ChannelID  string
-	AccountID  string
-	SessionID  string
-	Method     string
-	Path       string
-	Status     int
-	Stream     bool
-	Class      channels.ResponseClass
-	ClassKnown bool
-	ClassLabel string
-	LatencyMS  int64
-	Tokens     Tokens
-	Err        error
+	ChannelID    string
+	AccountID    string
+	SessionID    string
+	Method       string
+	Path         string
+	Stream       bool
+	SelectionKey string
+	Model        string
+	Status       int
+	Class        channels.ResponseClass
+	ClassKnown   bool
+	ClassLabel   string
+	LatencyMS    int64
+	Tokens       Tokens
+	Err          error
 }
 
 type LogSink interface {
@@ -92,6 +94,9 @@ func logEntry(event Event) logs.Entry {
 		SessionID:     event.SessionID,
 		Method:        event.Method,
 		Path:          event.Path,
+		Stream:        event.Stream,
+		SelectionKey:  event.SelectionKey,
+		Model:         event.Model,
 		Status:        event.Status,
 		ResponseClass: responseClassLabel(event),
 		LatencyMS:     event.LatencyMS,

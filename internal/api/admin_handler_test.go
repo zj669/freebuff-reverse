@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +63,7 @@ func (a *fakeCredentialImportAdapter) ImportAccountCredential(raw string) (*chan
 }
 
 func TestListLogsReturnsEmptyArray(t *testing.T) {
-	db, err := storage.Open(":memory:")
+	db, err := storage.Open(filepath.Join(t.TempDir(), "usage-api.db"))
 	if err != nil {
 		t.Fatalf("open storage: %v", err)
 	}
@@ -133,4 +134,83 @@ func TestCreateAccountImportsProviderCredentialJSON(t *testing.T) {
 	if got.Metadata["auth_method"] != "credential" || got.Metadata["freebuff_user_email"] != "ada@example.test" {
 		t.Fatalf("metadata = %+v, want imported identity", got.Metadata)
 	}
+}
+
+func TestListUsageAccountsEnrichesLogStatsWithAccounts(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "usage-api.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	accountRepo := accounts.NewRepo(db)
+	account := &accounts.Record{
+		ChannelID:  "demo",
+		Name:       "Ada",
+		Credential: "secret",
+		IsActive:   true,
+	}
+	if err := accountRepo.Create(account); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	logRepo := logs.NewRepo(db)
+	logRepo.Append(logs.Entry{
+		ChannelID:     "demo",
+		AccountID:     account.ID,
+		Method:        "POST",
+		Path:          "/v1/chat",
+		Model:         "model-a",
+		Status:        200,
+		ResponseClass: "ok",
+		LatencyMS:     25,
+		TokensIn:      4,
+		TokensOut:     6,
+		TokensKnown:   true,
+		CreatedAt:     time.Now().Unix(),
+	})
+	logRepo.Run(doneNow{})
+
+	handler := NewAdminHandler(nil, accounts.NewPool(accountRepo), nil, logRepo, nil, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/admin/usage/accounts?range=all", nil)
+	rec := httptest.NewRecorder()
+
+	handler.ListUsageAccounts(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var body []usageAccountView
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if len(body) != 1 {
+		t.Fatalf("body count = %d, want 1: %+v", len(body), body)
+	}
+	if body[0].AccountName != "Ada" || body[0].TotalRequests != 1 || body[0].TopModel != "model-a" {
+		t.Fatalf("unexpected usage account body: %+v", body[0])
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/admin/usage/accounts?range=all&search=%2Fv1%2Fchat", nil)
+	rec = httptest.NewRecorder()
+
+	handler.ListUsageAccounts(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("search status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	body = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode search body: %v", err)
+	}
+	if len(body) != 1 || body[0].AccountID != account.ID {
+		t.Fatalf("search body = %+v, want matched account usage", body)
+	}
+}
+
+type doneNow struct{}
+
+func (doneNow) Done() <-chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
 }

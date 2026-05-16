@@ -140,7 +140,8 @@ One module per backend resource. Each exports a single object named `<resource>A
 
 ### `any-reverse` endpoint mapping
 
-The Go backend exposes 7 admin endpoints (see `internal/api/router.go`). Each maps to one service module:
+The Go backend exposes admin endpoints in `internal/api/router.go`. Each resource maps to one
+service module:
 
 ```ts
 // webui/src/services/api/channels.ts
@@ -195,6 +196,30 @@ export const logsApi = {
   },
 };
 ```
+
+```ts
+// webui/src/services/api/usage.ts
+import { apiClient } from './client';
+import type { UsageAccount, UsageEvent, UsageQuery, UsageSummary } from '@/types';
+
+export const usageApi = {
+  summary: (q: UsageQuery = {}) =>
+    apiClient.get<UsageSummary>(`/api/admin/usage/summary${buildUsageQuery(q)}`),
+  accounts: (q: UsageQuery = {}) =>
+    apiClient.get<UsageAccount[]>(`/api/admin/usage/accounts${buildUsageQuery(q)}`),
+  events: (q: UsageQuery = {}) =>
+    apiClient.get<UsageEvent[]>(`/api/admin/usage/events${buildUsageQuery(q)}`),
+};
+```
+
+Usage pages must follow the same direction as other pages:
+
+```text
+MonitoringPage -> useUsageStore.fetch(query) -> usageApi.summary/accounts/events -> apiClient
+```
+
+Do not have a page call multiple `usageApi` methods directly; the store owns fan-out,
+loading/error state, and response normalization.
 
 ### Service object contract
 

@@ -57,6 +57,9 @@ CREATE TABLE request_logs (
 	}{
 		{table: "request_logs", column: "tokens_in"},
 		{table: "request_logs", column: "tokens_out"},
+		{table: "request_logs", column: "stream"},
+		{table: "request_logs", column: "selection_key"},
+		{table: "request_logs", column: "model"},
 		{table: "accounts", column: "quota_total"},
 		{table: "accounts", column: "quota_period"},
 		{table: "accounts", column: "quota_used"},
