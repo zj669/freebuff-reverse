@@ -18,8 +18,11 @@ type Entry struct {
 	Status        int    `json:"status"`
 	ResponseClass string `json:"response_class"`
 	LatencyMS     int64  `json:"latency_ms"`
+	TokensIn      int    `json:"tokens_in,omitempty"`
+	TokensOut     int    `json:"tokens_out,omitempty"`
 	Error         string `json:"error,omitempty"`
 	CreatedAt     int64  `json:"created_at"`
+	TokensKnown   bool   `json:"-"`
 }
 
 type Repo struct {
@@ -85,8 +88,8 @@ func (r *Repo) flushOnce() {
 		return
 	}
 	stmt, err := tx.Prepare(`INSERT INTO request_logs
-		(id, channel_id, account_id, session_id, method, path, status, response_class, latency_ms, error, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+		(id, channel_id, account_id, session_id, method, path, status, response_class, latency_ms, tokens_in, tokens_out, error, created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		_ = tx.Rollback()
 		return
@@ -95,6 +98,7 @@ func (r *Repo) flushOnce() {
 		_, err := stmt.Exec(
 			e.ID, e.ChannelID, nullString(e.AccountID), nullString(e.SessionID),
 			e.Method, e.Path, e.Status, e.ResponseClass, e.LatencyMS,
+			nullToken(e.TokensIn, e.TokensKnown), nullToken(e.TokensOut, e.TokensKnown),
 			nullString(e.Error), e.CreatedAt,
 		)
 		if err != nil {
@@ -118,7 +122,7 @@ func (r *Repo) List(q Query) ([]Entry, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	base := `SELECT id, channel_id, account_id, session_id, method, path, status, response_class, latency_ms, error, created_at
+	base := `SELECT id, channel_id, account_id, session_id, method, path, status, response_class, latency_ms, tokens_in, tokens_out, error, created_at
 			 FROM request_logs WHERE 1=1`
 	args := []any{}
 	if q.ChannelID != "" {
@@ -141,15 +145,21 @@ func (r *Repo) List(q Query) ([]Entry, error) {
 	for rows.Next() {
 		var e Entry
 		var accID, sessID, errStr sql.NullString
+		var tokensIn, tokensOut sql.NullInt64
 		if err := rows.Scan(
 			&e.ID, &e.ChannelID, &accID, &sessID, &e.Method, &e.Path,
-			&e.Status, &e.ResponseClass, &e.LatencyMS, &errStr, &e.CreatedAt,
+			&e.Status, &e.ResponseClass, &e.LatencyMS, &tokensIn, &tokensOut, &errStr, &e.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
 		e.AccountID = accID.String
 		e.SessionID = sessID.String
 		e.Error = errStr.String
+		if tokensIn.Valid || tokensOut.Valid {
+			e.TokensKnown = true
+			e.TokensIn = int(tokensIn.Int64)
+			e.TokensOut = int(tokensOut.Int64)
+		}
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -160,4 +170,11 @@ func nullString(s string) any {
 		return nil
 	}
 	return s
+}
+
+func nullToken(n int, ok bool) any {
+	if !ok {
+		return nil
+	}
+	return n
 }

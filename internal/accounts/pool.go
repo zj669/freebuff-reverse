@@ -7,9 +7,13 @@ import (
 	"time"
 
 	"any-reverse/internal/channels"
+	"any-reverse/internal/quota"
 )
 
-var ErrNoEligibleAccount = errors.New("accounts: no eligible account")
+var (
+	ErrNoEligibleAccount = errors.New("accounts: no eligible account")
+	ErrQuotaExceeded     = errors.New("accounts: quota exceeded")
+)
 
 type runtime struct {
 	sessionCount        int
@@ -44,20 +48,35 @@ func (p *Pool) ReserveSlot(channelID string, maxPerAccount int) (channels.Accoun
 
 	now := time.Now()
 	eligible := make([]*Record, 0, len(records))
+	quotaBlocked := 0
+	otherBlocked := 0
 	for _, r := range records {
 		if !r.IsActive {
+			otherBlocked++
 			continue
 		}
 		rt := p.touch(r.ID)
 		if rt.sessionCount >= maxPerAccount {
+			otherBlocked++
 			continue
 		}
 		if now.Before(rt.cooldownUntil) {
+			otherBlocked++
 			continue
+		}
+		if err := p.ensureQuotaAvailableLocked(r, now); err != nil {
+			if errors.Is(err, ErrQuotaExceeded) {
+				quotaBlocked++
+				continue
+			}
+			return channels.Account{}, nil, err
 		}
 		eligible = append(eligible, r)
 	}
 	if len(eligible) == 0 {
+		if quotaBlocked > 0 && otherBlocked == 0 {
+			return channels.Account{}, nil, ErrQuotaExceeded
+		}
 		return channels.Account{}, nil, ErrNoEligibleAccount
 	}
 
@@ -90,7 +109,20 @@ func (p *Pool) ReserveSlot(channelID string, maxPerAccount int) (channels.Accoun
 	return chosen.ToChannel(), release, nil
 }
 
-func (p *Pool) MarkResult(accountID string, class channels.ResponseClass) {
+func (p *Pool) EnsureQuotaAvailable(accountID string) error {
+	if accountID == "" {
+		return nil
+	}
+	rec, err := p.repo.Get(accountID)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ensureQuotaAvailableLocked(rec, time.Now())
+}
+
+func (p *Pool) MarkResult(accountID string, class channels.ResponseClass, quotaDeltas ...int64) {
 	if accountID == "" {
 		return
 	}
@@ -100,6 +132,11 @@ func (p *Pool) MarkResult(accountID string, class channels.ResponseClass) {
 	switch class {
 	case channels.ClassOk:
 		rt.consecutiveFailures = 0
+		by := int64(1)
+		if len(quotaDeltas) > 0 && quotaDeltas[0] > 0 {
+			by = quotaDeltas[0]
+		}
+		_ = p.repo.IncrementQuotaUsed(accountID, by)
 	case channels.ClassRateLimited:
 		rt.consecutiveFailures++
 		rt.cooldownUntil = time.Now().Add(60 * time.Second)
@@ -151,6 +188,32 @@ func (p *Pool) touch(accountID string) *runtime {
 		p.runtimes[accountID] = rt
 	}
 	return rt
+}
+
+func (p *Pool) ensureQuotaAvailableLocked(rec *Record, now time.Time) error {
+	if rec.QuotaTotal <= 0 {
+		return nil
+	}
+	if quota.NeedsRollover(rec.QuotaPeriodStart, rec.QuotaPeriod, now) {
+		start := quota.BucketStart(now, rec.QuotaPeriod)
+		if err := p.repo.RollQuota(rec.ID, start); err != nil {
+			return err
+		}
+		rec.QuotaUsed = 0
+		rec.QuotaPeriodStart = start
+	}
+	if rec.QuotaUsed >= rec.QuotaTotal {
+		return ErrQuotaExceeded
+	}
+	return nil
+}
+
+func IsQuotaPeriod(period string) bool {
+	return quota.IsPeriod(period)
+}
+
+func QuotaBucketStart(now time.Time, period string) int64 {
+	return quota.BucketStart(now, period)
 }
 
 func unixOrZero(t time.Time) int64 {

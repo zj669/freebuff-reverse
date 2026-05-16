@@ -13,11 +13,14 @@ import (
 	"any-reverse/internal/accounts"
 	"any-reverse/internal/api"
 	"any-reverse/internal/channels"
+	_ "any-reverse/internal/channels/freebuff"
 	"any-reverse/internal/logs"
+	"any-reverse/internal/metrics"
 	"any-reverse/internal/orchestration"
 	"any-reverse/internal/session"
 	"any-reverse/internal/storage"
 	"any-reverse/internal/transport"
+	"any-reverse/internal/usage"
 	"any-reverse/web"
 )
 
@@ -31,8 +34,9 @@ func main() {
 	defer db.Close()
 
 	registry := channels.NewRegistry()
-	// channel adapters self-register via internal/channels/<name>/init.go in the future.
-	// example: _ = registry.Register(freebuff.New(...))
+	if err := registry.RegisterBuiltins(); err != nil {
+		log.Fatalf("channels: %v", err)
+	}
 
 	accountRepo := accounts.NewRepo(db)
 	pool := accounts.NewPool(accountRepo)
@@ -48,9 +52,11 @@ func main() {
 	})
 
 	logRepo := logs.NewRepo(db)
+	metricsAgg := metrics.NewAggregator()
+	usageRecorder := usage.NewRecorder(logRepo, metricsAgg, pool)
 
-	runner := orchestration.NewRunner(registry, sm, pool, tp, logRepo)
-	adminHandler := api.NewAdminHandler(registry, pool, sm, logRepo)
+	runner := orchestration.NewRunner(registry, sm, tp, usageRecorder)
+	adminHandler := api.NewAdminHandler(registry, pool, sm, logRepo, metricsAgg)
 	proxyHandler := api.NewProxyHandler(registry, runner)
 
 	mux := api.BuildRouter(adminHandler, proxyHandler, web.FS)

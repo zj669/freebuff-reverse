@@ -2,31 +2,36 @@ package orchestration
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"sync"
 	"time"
 
-	"any-reverse/internal/accounts"
 	"any-reverse/internal/channels"
-	"any-reverse/internal/logs"
 	"any-reverse/internal/session"
+	"any-reverse/internal/usage"
 )
+
+type UsageRecorder interface {
+	Record(usage.Event)
+}
 
 type Runner struct {
 	registry  *channels.Registry
 	sessions  *session.Manager
-	pool      *accounts.Pool
 	transport channels.Transport
-	logs      *logs.Repo
+	usage     UsageRecorder
 }
 
 func NewRunner(
 	reg *channels.Registry,
 	sm *session.Manager,
-	pool *accounts.Pool,
 	tp channels.Transport,
-	lr *logs.Repo,
+	recorder UsageRecorder,
 ) *Runner {
-	return &Runner{registry: reg, sessions: sm, pool: pool, transport: tp, logs: lr}
+	return &Runner{registry: reg, sessions: sm, transport: tp, usage: recorder}
 }
 
 type Outcome struct {
@@ -35,68 +40,325 @@ type Outcome struct {
 	Lease    *channels.Lease
 }
 
+type StreamExecution struct {
+	Status  int
+	Headers http.Header
+	Class   channels.ResponseClass
+
+	once    sync.Once
+	pump    func(channels.StreamWriter) (*StreamOutcome, error)
+	outcome *StreamOutcome
+	err     error
+}
+
+func (e *StreamExecution) Pump(sink channels.StreamWriter) (*StreamOutcome, error) {
+	if e == nil || e.pump == nil {
+		return nil, fmt.Errorf("orchestration: nil stream execution")
+	}
+	e.once.Do(func() {
+		e.outcome, e.err = e.pump(sink)
+	})
+	return e.outcome, e.err
+}
+
+type StreamOutcome struct {
+	Status int
+	Class  channels.ResponseClass
+	Lease  *channels.Lease
+	Err    error
+}
+
 func (r *Runner) Execute(ctx context.Context, in *channels.InboundRequest) (*Outcome, error) {
 	started := time.Now()
 
 	adapter, ok := r.registry.Get(in.ChannelID)
 	if !ok {
-		r.logResult(in, "", "", 0, "not_found", started, fmt.Errorf("channel %q not registered", in.ChannelID))
+		r.recordUsage(in, usage.Event{
+			ClassLabel: "not_found",
+			LatencyMS:  time.Since(started).Milliseconds(),
+			Err:        fmt.Errorf("channel %q not registered", in.ChannelID),
+		})
 		return nil, fmt.Errorf("orchestration: channel %q not registered", in.ChannelID)
 	}
 
 	lease, err := r.sessions.Acquire(ctx, in.ChannelID, in)
 	if err != nil {
-		r.logResult(in, "", "", 0, "lease_failed", started, err)
+		r.recordUsage(in, usage.Event{
+			ClassLabel: "lease_failed",
+			LatencyMS:  time.Since(started).Milliseconds(),
+			Err:        err,
+		})
 		return nil, fmt.Errorf("orchestration: acquire lease: %w", err)
 	}
 
 	outbound, err := adapter.PrepareOutbound(ctx, lease, in)
 	if err != nil {
 		lease.Release(channels.VerdictHealthy)
-		r.logResult(in, lease.AccountID, lease.SessionID, 0, "prepare_failed", started, err)
+		r.recordUsage(in, usage.Event{
+			AccountID:  lease.AccountID,
+			SessionID:  lease.SessionID,
+			ClassLabel: "prepare_failed",
+			LatencyMS:  time.Since(started).Milliseconds(),
+			Err:        err,
+		})
 		return nil, fmt.Errorf("orchestration: prepare outbound: %w", err)
 	}
 
 	resp, err := r.transport.Do(ctx, outbound)
 	if err != nil {
+		finalizeErr := r.finalize(ctx, adapter, lease, channels.FinalizeOutcome{
+			Request: outbound,
+			Status:  0,
+			Class:   channels.ClassRetryable,
+			Err:     err,
+		})
 		lease.Release(channels.VerdictHealthy)
-		r.pool.MarkResult(lease.AccountID, channels.ClassRetryable)
-		r.logResult(in, lease.AccountID, lease.SessionID, 0, "transport_error", started, err)
+		r.recordUsage(in, usage.Event{
+			AccountID:  lease.AccountID,
+			SessionID:  lease.SessionID,
+			Class:      channels.ClassRetryable,
+			ClassKnown: true,
+			ClassLabel: "transport_error",
+			LatencyMS:  time.Since(started).Milliseconds(),
+			Err:        joinedErr(err, finalizeErr),
+		})
 		return nil, fmt.Errorf("orchestration: transport: %w", err)
 	}
 
+	tokens := tokenUsageFromCounter(adapter, outbound, resp)
 	class := adapter.ClassifyResponse(resp.Status, resp.Headers, resp.BodyPreview)
+	finalizeErr := r.finalize(ctx, adapter, lease, channels.FinalizeOutcome{
+		Request:  outbound,
+		Response: resp,
+		Status:   resp.Status,
+		Class:    class,
+	})
 	verdict := adapter.SessionPolicy().ClassifySessionHealth(lease.State, class)
 	lease.Release(verdict)
-	r.pool.MarkResult(lease.AccountID, class)
-	r.logResult(in, lease.AccountID, lease.SessionID, resp.Status, class.String(), started, nil)
+	r.recordUsage(in, usage.Event{
+		AccountID:  lease.AccountID,
+		SessionID:  lease.SessionID,
+		Status:     resp.Status,
+		Class:      class,
+		ClassKnown: true,
+		LatencyMS:  time.Since(started).Milliseconds(),
+		Tokens:     tokens,
+		Err:        finalizeErr,
+	})
 
 	return &Outcome{Response: resp, Class: class, Lease: lease}, nil
 }
 
-func (r *Runner) logResult(
-	in *channels.InboundRequest,
-	accountID, sessionID string,
-	status int,
-	class string,
-	started time.Time,
-	err error,
-) {
-	if r.logs == nil {
+func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest) (*StreamExecution, error) {
+	started := time.Now()
+
+	adapter, ok := r.registry.Get(in.ChannelID)
+	if !ok {
+		err := fmt.Errorf("orchestration: channel %q not registered", in.ChannelID)
+		r.recordUsage(in, usage.Event{
+			Stream:     true,
+			ClassLabel: "not_found",
+			LatencyMS:  time.Since(started).Milliseconds(),
+			Err:        err,
+		})
+		return nil, err
+	}
+	streamAdapter, ok := adapter.(channels.StreamAdapter)
+	if !ok {
+		err := fmt.Errorf("orchestration: channel %q does not support streaming", in.ChannelID)
+		r.recordUsage(in, usage.Event{
+			Stream:     true,
+			ClassLabel: "stream_unsupported",
+			LatencyMS:  time.Since(started).Milliseconds(),
+			Err:        err,
+		})
+		return nil, err
+	}
+	streamTransport, ok := r.transport.(channels.StreamTransport)
+	if !ok {
+		err := fmt.Errorf("orchestration: transport does not support streaming")
+		r.recordUsage(in, usage.Event{
+			Stream:     true,
+			ClassLabel: "stream_transport_unsupported",
+			LatencyMS:  time.Since(started).Milliseconds(),
+			Err:        err,
+		})
+		return nil, err
+	}
+
+	lease, err := r.sessions.Acquire(ctx, in.ChannelID, in)
+	if err != nil {
+		r.recordUsage(in, usage.Event{
+			Stream:     true,
+			ClassLabel: "lease_failed",
+			LatencyMS:  time.Since(started).Milliseconds(),
+			Err:        err,
+		})
+		return nil, fmt.Errorf("orchestration: acquire lease: %w", err)
+	}
+
+	outbound, err := streamAdapter.PrepareStreamOutbound(ctx, lease, in)
+	if err != nil {
+		lease.Release(channels.VerdictHealthy)
+		r.recordUsage(in, usage.Event{
+			AccountID:  lease.AccountID,
+			SessionID:  lease.SessionID,
+			Stream:     true,
+			ClassLabel: "prepare_stream_failed",
+			LatencyMS:  time.Since(started).Milliseconds(),
+			Err:        err,
+		})
+		return nil, fmt.Errorf("orchestration: prepare stream outbound: %w", err)
+	}
+
+	resp, err := streamTransport.DoStream(ctx, outbound)
+	if err != nil {
+		finalizeErr := r.finalize(ctx, adapter, lease, channels.FinalizeOutcome{
+			Request: outbound,
+			Status:  0,
+			Class:   channels.ClassRetryable,
+			Err:     err,
+		})
+		lease.Release(channels.VerdictHealthy)
+		r.recordUsage(in, usage.Event{
+			AccountID:  lease.AccountID,
+			SessionID:  lease.SessionID,
+			Stream:     true,
+			Class:      channels.ClassRetryable,
+			ClassKnown: true,
+			ClassLabel: "stream_transport_error",
+			LatencyMS:  time.Since(started).Milliseconds(),
+			Err:        joinedErr(err, finalizeErr),
+		})
+		return nil, fmt.Errorf("orchestration: stream transport: %w", err)
+	}
+	class := streamAdapter.ClassifyStreamResponse(resp.Status, resp.Headers, resp.BodyPreview)
+	execution := &StreamExecution{
+		Status:  resp.Status,
+		Headers: cloneHeader(resp.Headers),
+		Class:   class,
+	}
+	execution.pump = func(sink channels.StreamWriter) (*StreamOutcome, error) {
+		pumpErr := pumpStreamBody(ctx, adapter, lease, in, class, resp.Body, sink)
+		if resp.Body != nil {
+			if closeErr := resp.Body.Close(); closeErr != nil {
+				pumpErr = errors.Join(pumpErr, closeErr)
+			}
+		}
+		resultClass := class
+		if pumpErr != nil && resultClass == channels.ClassOk {
+			resultClass = channels.ClassRetryable
+		}
+		finalizeErr := r.finalize(ctx, adapter, lease, channels.FinalizeOutcome{
+			Request: outbound,
+			Status:  resp.Status,
+			Class:   resultClass,
+			Err:     pumpErr,
+		})
+		outcomeErr := errors.Join(pumpErr, finalizeErr)
+		verdict := adapter.SessionPolicy().ClassifySessionHealth(lease.State, resultClass)
+		lease.Release(verdict)
+		r.recordUsage(in, usage.Event{
+			AccountID:  lease.AccountID,
+			SessionID:  lease.SessionID,
+			Status:     resp.Status,
+			Stream:     true,
+			Class:      resultClass,
+			ClassKnown: true,
+			LatencyMS:  time.Since(started).Milliseconds(),
+			Err:        outcomeErr,
+		})
+		outcome := &StreamOutcome{
+			Status: resp.Status,
+			Class:  resultClass,
+			Lease:  lease,
+			Err:    outcomeErr,
+		}
+		return outcome, outcomeErr
+	}
+	return execution, nil
+}
+
+func (r *Runner) finalize(ctx context.Context, adapter channels.ChannelAdapter, lease *channels.Lease, outcome channels.FinalizeOutcome) error {
+	finalizer, ok := adapter.(channels.Finalizer)
+	if !ok {
+		return nil
+	}
+	finalizeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := finalizer.Finalize(finalizeCtx, lease, outcome); err != nil {
+		return fmt.Errorf("orchestration: finalize: %w", err)
+	}
+	return nil
+}
+
+func (r *Runner) recordUsage(in *channels.InboundRequest, event usage.Event) {
+	if r.usage == nil {
 		return
 	}
-	entry := logs.Entry{
-		ChannelID:     in.ChannelID,
-		AccountID:     accountID,
-		SessionID:     sessionID,
-		Method:        in.Method,
-		Path:          in.Path,
-		Status:        status,
-		ResponseClass: class,
-		LatencyMS:     time.Since(started).Milliseconds(),
+	event.ChannelID = in.ChannelID
+	event.Method = in.Method
+	event.Path = in.Path
+	r.usage.Record(event)
+}
+
+func tokenUsageFromCounter(
+	adapter channels.ChannelAdapter,
+	req *channels.OutboundRequest,
+	resp *channels.OutboundResponse,
+) usage.Tokens {
+	tc, ok := adapter.(channels.TokenCounter)
+	if !ok {
+		return usage.Tokens{}
 	}
-	if err != nil {
-		entry.Error = err.Error()
+	tokensIn, tokensOut, counted := tc.TokenUsage(req, resp)
+	if !counted {
+		return usage.Tokens{}
 	}
-	r.logs.Append(entry)
+	return usage.Tokens{In: tokensIn, Out: tokensOut, Known: true}
+}
+
+func joinedErr(primary, secondary error) error {
+	return errors.Join(primary, secondary)
+}
+
+func pumpStreamBody(ctx context.Context, adapter channels.ChannelAdapter, lease *channels.Lease, in *channels.InboundRequest, class channels.ResponseClass, body io.Reader, sink channels.StreamWriter) error {
+	if sink == nil {
+		return fmt.Errorf("orchestration: nil stream sink")
+	}
+	if body == nil {
+		return nil
+	}
+	if class == channels.ClassOk {
+		if rewriter, ok := adapter.(channels.StreamRewriter); ok {
+			return rewriter.RewriteStream(ctx, lease, in, body, sink)
+		}
+	}
+	buf := make([]byte, 32*1024)
+	for {
+		n, readErr := body.Read(buf)
+		if n > 0 {
+			written, writeErr := sink.Write(buf[:n])
+			sink.Flush()
+			if writeErr != nil {
+				return fmt.Errorf("orchestration: stream write: %w", writeErr)
+			}
+			if written != n {
+				return io.ErrShortWrite
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return nil
+			}
+			return fmt.Errorf("orchestration: stream read: %w", readErr)
+		}
+	}
+}
+
+func cloneHeader(h http.Header) http.Header {
+	if h == nil {
+		return http.Header{}
+	}
+	return h.Clone()
 }

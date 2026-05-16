@@ -1,0 +1,465 @@
+package freebuff
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"any-reverse/internal/channels"
+)
+
+const (
+	ID = "freebuff"
+
+	defaultBaseURL = "https://www.codebuff.com"
+	userAgent      = "any-reverse/freebuff"
+
+	agentID = "base2-free"
+
+	stateInstanceID    = "freebuff_instance_id"
+	stateModel         = "freebuff_model"
+	stateExpiresAtUnix = "freebuff_expires_at_unix"
+	stateBaseURL       = "freebuff_base_url"
+
+	keyPrefix      = ID + "|"
+	keyInvalidJSON = ID + "|__invalid_json__"
+	keyUnsupported = ID + "|__unsupported__"
+)
+
+var (
+	ErrUnsupportedPath = errors.New("freebuff: unsupported path")
+	ErrStreaming       = errors.New("freebuff: streaming is not supported by the buffered transport")
+	ErrInvalidJSON     = errors.New("freebuff: invalid json body")
+)
+
+type Option func(*Adapter)
+
+type Adapter struct {
+	baseURL    string
+	sessionTTL time.Duration
+
+	mu       sync.Mutex
+	runtimes map[string]runtime
+}
+
+type runtime struct {
+	credential string
+	baseURL    string
+	transport  channels.Transport
+	runID      string
+}
+
+func New(opts ...Option) *Adapter {
+	a := &Adapter{
+		baseURL:    defaultBaseURL,
+		sessionTTL: 6 * time.Hour,
+		runtimes:   make(map[string]runtime),
+	}
+	for _, opt := range opts {
+		opt(a)
+	}
+	return a
+}
+
+func WithBaseURL(raw string) Option {
+	return func(a *Adapter) {
+		if normalized := normalizeBaseURL(raw); normalized != "" {
+			a.baseURL = normalized
+		}
+	}
+}
+
+func WithSessionTTL(ttl time.Duration) Option {
+	return func(a *Adapter) {
+		if ttl > 0 {
+			a.sessionTTL = ttl
+		}
+	}
+}
+
+func (a *Adapter) ID() string { return ID }
+
+func (a *Adapter) InboundPathPrefix() string { return "/channels/" + ID }
+
+func (a *Adapter) SessionPolicy() channels.SessionPolicy { return a }
+
+func (a *Adapter) AuthFlow() channels.AuthFlow { return nil }
+
+func (a *Adapter) SelectionKey(in *channels.InboundRequest) string {
+	if in == nil {
+		return keyUnsupported
+	}
+	switch in.Path {
+	case "/v1/chat/completions":
+		_, model, _, err := decodeChatBody(in.Body)
+		if err != nil {
+			return keyInvalidJSON
+		}
+		return keyPrefix + model
+	case "/v1/messages":
+		_, model, stream, err := decodeAnthropicBody(in.Body)
+		if err != nil {
+			return keyInvalidJSON
+		}
+		if !stream {
+			return keyUnsupported
+		}
+		return keyPrefix + model
+	default:
+		return keyUnsupported
+	}
+}
+
+func (a *Adapter) SessionTTL() time.Duration { return a.sessionTTL }
+
+func (a *Adapter) MaxSessionsPerAccount() int { return 1 }
+
+func (a *Adapter) MaxConcurrentPerSession() int { return 1 }
+
+func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key string, tp channels.Transport) (channels.State, error) {
+	model, err := modelFromKey(key)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(acc.Credential) == "" {
+		return nil, fmt.Errorf("freebuff: account %q has empty credential", acc.ID)
+	}
+	baseURL := a.baseURLFor(acc)
+
+	session, err := a.fetchActiveSession(ctx, tp, baseURL, acc.Credential, "")
+	if err != nil {
+		return nil, err
+	}
+	if session.InstanceID != "" {
+		if session.Model == model {
+			state := sessionState(baseURL, session)
+			a.setRuntime(acc.ID, key, runtime{credential: acc.Credential, baseURL: baseURL, transport: tp})
+			return state, nil
+		}
+		return nil, fmt.Errorf("freebuff: active session model %q does not match requested %q", session.Model, model)
+	}
+
+	created, err := a.joinSession(ctx, tp, baseURL, acc.Credential, model)
+	if err != nil {
+		return nil, err
+	}
+	if created.InstanceID == "" {
+		return nil, fmt.Errorf("freebuff: session response missing instance id")
+	}
+	if created.Model != "" && created.Model != model {
+		return nil, fmt.Errorf("freebuff: assigned model %q does not match requested %q", created.Model, model)
+	}
+	if created.Model == "" {
+		created.Model = model
+	}
+
+	state := sessionState(baseURL, created)
+	a.setRuntime(acc.ID, key, runtime{credential: acc.Credential, baseURL: baseURL, transport: tp})
+	return state, nil
+}
+
+func (a *Adapter) ClassifySessionHealth(_ channels.State, c channels.ResponseClass) channels.Verdict {
+	switch c {
+	case channels.ClassAuthExpired, channels.ClassFatal:
+		return channels.VerdictExpire
+	default:
+		return channels.VerdictHealthy
+	}
+}
+
+func (a *Adapter) Heartbeat(_ context.Context, _ channels.Account, _ channels.State, _ channels.Transport) error {
+	return nil
+}
+
+func (a *Adapter) PrepareOutbound(ctx context.Context, lease *channels.Lease, in *channels.InboundRequest) (*channels.OutboundRequest, error) {
+	if in == nil || in.Path != "/v1/chat/completions" {
+		return nil, ErrUnsupportedPath
+	}
+	body, model, stream, err := decodeChatBody(in.Body)
+	if err != nil {
+		return nil, err
+	}
+	if stream {
+		return nil, ErrStreaming
+	}
+	if lease == nil {
+		return nil, fmt.Errorf("freebuff: nil lease")
+	}
+	if stateModel := lease.State.String(stateModel); stateModel != "" && stateModel != model {
+		return nil, fmt.Errorf("freebuff: lease model %q does not match request model %q", stateModel, model)
+	}
+	rt, ok := a.runtimeFor(lease.AccountID, lease.Key)
+	if !ok {
+		return nil, fmt.Errorf("freebuff: runtime not found for session")
+	}
+
+	runID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential)
+	if err != nil {
+		return nil, err
+	}
+	a.setRunID(lease.AccountID, lease.Key, runID)
+
+	instanceID := lease.State.String(stateInstanceID)
+	if instanceID == "" {
+		return nil, fmt.Errorf("freebuff: session missing instance id")
+	}
+	outBody := buildCodebuffBody(body, model, runID, instanceID, false)
+	payload, err := json.Marshal(outBody)
+	if err != nil {
+		return nil, fmt.Errorf("freebuff: marshal outbound: %w", err)
+	}
+
+	return &channels.OutboundRequest{
+		Method:  http.MethodPost,
+		URL:     joinURL(rt.baseURL, "/api/v1/chat/completions"),
+		Headers: codebuffHeaders(rt.credential),
+		Body:    payload,
+	}, nil
+}
+
+func (a *Adapter) PrepareStreamOutbound(ctx context.Context, lease *channels.Lease, in *channels.InboundRequest) (*channels.OutboundRequest, error) {
+	if in == nil {
+		return nil, ErrUnsupportedPath
+	}
+	var body map[string]any
+	var model string
+	var stream bool
+	var err error
+	switch in.Path {
+	case "/v1/chat/completions":
+		body, model, stream, err = decodeChatBody(in.Body)
+	case "/v1/messages":
+		anthropicBody, anthropicModel, anthropicStream, decodeErr := decodeAnthropicBody(in.Body)
+		if decodeErr != nil {
+			return nil, decodeErr
+		}
+		body = anthropicToOpenAI(anthropicBody, anthropicModel)
+		model = anthropicModel
+		stream = anthropicStream
+	default:
+		return nil, ErrUnsupportedPath
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !stream {
+		return nil, fmt.Errorf("freebuff: request is not streaming")
+	}
+	if lease == nil {
+		return nil, fmt.Errorf("freebuff: nil lease")
+	}
+	if stateModel := lease.State.String(stateModel); stateModel != "" && stateModel != model {
+		return nil, fmt.Errorf("freebuff: lease model %q does not match request model %q", stateModel, model)
+	}
+	rt, ok := a.runtimeFor(lease.AccountID, lease.Key)
+	if !ok {
+		return nil, fmt.Errorf("freebuff: runtime not found for session")
+	}
+
+	runID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential)
+	if err != nil {
+		return nil, err
+	}
+	a.setRunID(lease.AccountID, lease.Key, runID)
+
+	instanceID := lease.State.String(stateInstanceID)
+	if instanceID == "" {
+		return nil, fmt.Errorf("freebuff: session missing instance id")
+	}
+	outBody := buildCodebuffBody(body, model, runID, instanceID, true)
+	payload, err := json.Marshal(outBody)
+	if err != nil {
+		return nil, fmt.Errorf("freebuff: marshal stream outbound: %w", err)
+	}
+	headers := codebuffHeaders(rt.credential)
+	headers.Set("Accept", "text/event-stream")
+	headers.Set("Accept-Encoding", "identity")
+	return &channels.OutboundRequest{
+		Method:  http.MethodPost,
+		URL:     joinURL(rt.baseURL, "/api/v1/chat/completions"),
+		Headers: headers,
+		Body:    payload,
+	}, nil
+}
+
+func (a *Adapter) ClassifyStreamResponse(status int, headers http.Header, bodyPreview []byte) channels.ResponseClass {
+	return a.ClassifyResponse(status, headers, bodyPreview)
+}
+
+func (a *Adapter) ClassifyResponse(status int, _ http.Header, bodyPreview []byte) channels.ResponseClass {
+	body := strings.ToLower(string(bodyPreview))
+	if strings.Contains(body, "deployment_outside_hours") {
+		return channels.ClassRetryable
+	}
+	switch {
+	case status >= 200 && status < 300:
+		return channels.ClassOk
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		return channels.ClassAuthExpired
+	case status == http.StatusTooManyRequests:
+		return channels.ClassRateLimited
+	case status >= 500:
+		return channels.ClassRetryable
+	case strings.Contains(body, "rate limit") || strings.Contains(body, "too many requests"):
+		return channels.ClassRateLimited
+	default:
+		return channels.ClassFatal
+	}
+}
+
+func (a *Adapter) Finalize(ctx context.Context, lease *channels.Lease, outcome channels.FinalizeOutcome) error {
+	if lease == nil || lease.State == nil {
+		return nil
+	}
+	runID := a.popRunID(lease.AccountID, lease.Key)
+	if runID == "" {
+		return nil
+	}
+
+	rt, ok := a.runtimeFor(lease.AccountID, lease.Key)
+	if !ok {
+		return fmt.Errorf("freebuff: runtime not found for finalizer")
+	}
+	status := "failed"
+	steps := 0
+	if outcome.Err == nil && outcome.Class == channels.ClassOk && outcome.Status >= 200 && outcome.Status < 300 {
+		status = "completed"
+		steps = 1
+	}
+	return a.finishRun(ctx, rt.transport, rt.baseURL, rt.credential, runID, status, steps)
+}
+
+func (a *Adapter) TokenUsage(_ *channels.OutboundRequest, resp *channels.OutboundResponse) (int, int, bool) {
+	if resp == nil || len(resp.Body) == 0 {
+		return 0, 0, false
+	}
+	var decoded struct {
+		Usage struct {
+			PromptTokens     json.Number `json:"prompt_tokens"`
+			CompletionTokens json.Number `json:"completion_tokens"`
+		} `json:"usage"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(resp.Body))
+	dec.UseNumber()
+	if err := dec.Decode(&decoded); err != nil {
+		return 0, 0, false
+	}
+	in, inOK := numberInt(decoded.Usage.PromptTokens)
+	out, outOK := numberInt(decoded.Usage.CompletionTokens)
+	if !inOK && !outOK {
+		return 0, 0, false
+	}
+	return in, out, true
+}
+
+func (a *Adapter) baseURLFor(acc channels.Account) string {
+	if acc.Metadata != nil {
+		if v, ok := acc.Metadata["base_url"].(string); ok {
+			if normalized := normalizeBaseURL(v); normalized != "" {
+				return normalized
+			}
+		}
+	}
+	return a.baseURL
+}
+
+func (a *Adapter) setRuntime(accountID, key string, rt runtime) {
+	a.mu.Lock()
+	a.runtimes[runtimeKey(accountID, key)] = rt
+	a.mu.Unlock()
+}
+
+func (a *Adapter) runtimeFor(accountID, key string) (runtime, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rt, ok := a.runtimes[runtimeKey(accountID, key)]
+	return rt, ok
+}
+
+func (a *Adapter) setRunID(accountID, key, runID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rtKey := runtimeKey(accountID, key)
+	rt, ok := a.runtimes[rtKey]
+	if !ok {
+		return
+	}
+	rt.runID = runID
+	a.runtimes[rtKey] = rt
+}
+
+func (a *Adapter) popRunID(accountID, key string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rtKey := runtimeKey(accountID, key)
+	rt, ok := a.runtimes[rtKey]
+	if !ok {
+		return ""
+	}
+	runID := rt.runID
+	rt.runID = ""
+	a.runtimes[rtKey] = rt
+	return runID
+}
+
+func runtimeKey(accountID, key string) string { return accountID + "|" + key }
+
+func modelFromKey(key string) (string, error) {
+	switch key {
+	case keyInvalidJSON:
+		return "", ErrInvalidJSON
+	case keyUnsupported:
+		return "", ErrUnsupportedPath
+	}
+	if !strings.HasPrefix(key, keyPrefix) {
+		return "", fmt.Errorf("freebuff: invalid selection key %q", key)
+	}
+	model := strings.TrimPrefix(key, keyPrefix)
+	if model == "" {
+		return "", fmt.Errorf("freebuff: empty model")
+	}
+	return model, nil
+}
+
+func normalizeBaseURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawQuery = ""
+	u.Fragment = ""
+	return strings.TrimRight(u.String(), "/")
+}
+
+func joinURL(base, path string) string {
+	u, err := url.Parse(base)
+	if err != nil {
+		return strings.TrimRight(base, "/") + path
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + path
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
+func clientID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return "any-reverse-" + hex.EncodeToString(b[:])
+	}
+	return fmt.Sprintf("any-reverse-%d", time.Now().UnixNano())
+}

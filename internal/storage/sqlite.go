@@ -29,6 +29,55 @@ func Open(dsn string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("storage: apply schema: %w", err)
 	}
+	if err := applyAdditiveMigrations(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("storage: apply migrations: %w", err)
+	}
 	db.SetMaxOpenConns(0)
 	return db, nil
+}
+
+func applyAdditiveMigrations(db *sql.DB) error {
+	migrations := []struct {
+		table  string
+		column string
+		typ    string
+	}{
+		{table: "request_logs", column: "tokens_in", typ: "INTEGER"},
+		{table: "request_logs", column: "tokens_out", typ: "INTEGER"},
+		{table: "accounts", column: "quota_total", typ: "INTEGER"},
+		{table: "accounts", column: "quota_period", typ: "TEXT"},
+		{table: "accounts", column: "quota_used", typ: "INTEGER NOT NULL DEFAULT 0"},
+		{table: "accounts", column: "quota_period_start", typ: "INTEGER"},
+	}
+	for _, m := range migrations {
+		if err := addColumnIfMissing(db, m.table, m.column, m.typ); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func addColumnIfMissing(db *sql.DB, table, column, typ string) error {
+	rows, err := db.Query("SELECT name FROM pragma_table_info(?)", table)
+	if err != nil {
+		return fmt.Errorf("%s.%s inspect: %w", table, column, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return fmt.Errorf("%s.%s scan: %w", table, column, err)
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("%s.%s rows: %w", table, column, err)
+	}
+	if _, err := db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, typ)); err != nil {
+		return fmt.Errorf("%s.%s add: %w", table, column, err)
+	}
+	return nil
 }

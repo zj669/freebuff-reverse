@@ -65,6 +65,9 @@ func (m *Manager) Acquire(ctx context.Context, channelID string, in *channels.In
 	maxConc := policy.MaxConcurrentPerSession()
 
 	if s, ok := m.tryLeaseExisting(channelID, key); ok {
+		if err := m.ensureQuotaAvailable(s); err != nil {
+			return nil, err
+		}
 		if m.takeSlot(ctx, s) {
 			return m.makeLease(s), nil
 		}
@@ -82,10 +85,20 @@ func (m *Manager) Acquire(ctx context.Context, channelID string, in *channels.In
 	}
 	s := v.(*Session)
 
+	if err := m.ensureQuotaAvailable(s); err != nil {
+		return nil, err
+	}
 	if !m.takeSlot(ctx, s) {
 		return nil, ErrNoCapacity
 	}
 	return m.makeLease(s), nil
+}
+
+func (m *Manager) ensureQuotaAvailable(s *Session) error {
+	if m.pool == nil {
+		return ErrAccountPool
+	}
+	return m.pool.EnsureQuotaAvailable(s.AccountID)
 }
 
 func (m *Manager) tryLeaseExisting(channelID, key string) (*Session, bool) {

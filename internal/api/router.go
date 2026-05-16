@@ -15,6 +15,8 @@ func BuildRouter(admin *AdminHandler, proxy *ProxyHandler, web fs.FS) *http.Serv
 	mux.HandleFunc("DELETE /api/admin/accounts/{id}", admin.DeleteAccount)
 	mux.HandleFunc("GET /api/admin/sessions", admin.ListSessions)
 	mux.HandleFunc("GET /api/admin/logs", admin.ListLogs)
+	mux.HandleFunc("GET /api/admin/metrics", admin.ListMetrics)
+	mux.HandleFunc("GET /api/admin/metrics/series", admin.ListMetricSeries)
 
 	mux.HandleFunc("/channels/{id}/", proxy.Handle)
 	mux.HandleFunc("/channels/{id}", proxy.Handle)

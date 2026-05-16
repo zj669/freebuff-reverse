@@ -14,6 +14,10 @@ CREATE TABLE IF NOT EXISTS accounts (
     credential_enc  TEXT NOT NULL,
     priority        INTEGER NOT NULL DEFAULT 50,
     rpm_limit       INTEGER,
+    quota_total     INTEGER,
+    quota_period    TEXT,
+    quota_used      INTEGER NOT NULL DEFAULT 0,
+    quota_period_start INTEGER,
     is_active       INTEGER NOT NULL DEFAULT 1,
     metadata_json   TEXT,
     created_at      INTEGER NOT NULL,
@@ -32,6 +36,8 @@ CREATE TABLE IF NOT EXISTS request_logs (
     status          INTEGER NOT NULL,
     response_class  TEXT NOT NULL,
     latency_ms      INTEGER NOT NULL,
+    tokens_in       INTEGER,
+    tokens_out      INTEGER,
     error           TEXT,
     created_at      INTEGER NOT NULL
 );

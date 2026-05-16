@@ -2,10 +2,12 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 
+	"any-reverse/internal/accounts"
 	"any-reverse/internal/channels"
 	"any-reverse/internal/orchestration"
 )
@@ -51,8 +53,17 @@ func (h *ProxyHandler) Handle(w http.ResponseWriter, r *http.Request) {
 		Body:      body,
 	}
 
+	if requestWantsStream(body) {
+		h.handleStream(w, r, in, channelID)
+		return
+	}
+
 	outcome, err := h.runner.Execute(r.Context(), in)
 	if err != nil {
+		if errors.Is(err, accounts.ErrQuotaExceeded) {
+			writeJSONError(w, http.StatusServiceUnavailable, "quota exceeded")
+			return
+		}
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -69,6 +80,61 @@ func (h *ProxyHandler) Handle(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Reverse-Class", outcome.Class.String())
 	w.WriteHeader(outcome.Response.Status)
 	_, _ = w.Write(outcome.Response.Body)
+}
+
+func (h *ProxyHandler) handleStream(w http.ResponseWriter, r *http.Request, in *channels.InboundRequest, channelID string) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSONError(w, http.StatusInternalServerError, "streaming not supported")
+		return
+	}
+	execution, err := h.runner.ExecuteStream(r.Context(), in)
+	if err != nil {
+		if errors.Is(err, accounts.ErrQuotaExceeded) {
+			writeJSONError(w, http.StatusServiceUnavailable, "quota exceeded")
+			return
+		}
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	for k, vs := range execution.Headers {
+		if shouldDropHeader(k) {
+			continue
+		}
+		for _, v := range vs {
+			w.Header().Add(k, v)
+		}
+	}
+	w.Header().Set("X-Reverse-Channel", channelID)
+	w.Header().Set("X-Reverse-Class", execution.Class.String())
+	w.WriteHeader(execution.Status)
+	flusher.Flush()
+	_, _ = execution.Pump(responseStreamSink{w: w, f: flusher})
+}
+
+type responseStreamSink struct {
+	w http.ResponseWriter
+	f http.Flusher
+}
+
+func (s responseStreamSink) Write(p []byte) (int, error) {
+	n, err := s.w.Write(p)
+	s.f.Flush()
+	return n, err
+}
+
+func (s responseStreamSink) Flush() {
+	s.f.Flush()
+}
+
+func requestWantsStream(body []byte) bool {
+	var payload struct {
+		Stream bool `json:"stream"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return false
+	}
+	return payload.Stream
 }
 
 func shouldDropHeader(name string) bool {

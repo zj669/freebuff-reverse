@@ -1,0 +1,215 @@
+package freebuff
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"any-reverse/internal/channels"
+)
+
+type testStreamSink struct {
+	bytes.Buffer
+}
+
+func (s *testStreamSink) Flush() {}
+
+func TestAnthropicToOpenAIToolMessages(t *testing.T) {
+	body := decodeJSONMap(t, `{
+		"model": "minimax-m2.7",
+		"stream": true,
+		"messages": [
+			{
+				"role": "assistant",
+				"content": [
+					{"type": "text", "text": "I will inspect it."},
+					{"type": "tool_use", "id": "toolu_1", "name": "read_file", "input": {"path": "a.txt"}}
+				]
+			},
+			{
+				"role": "user",
+				"content": [
+					{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}
+				]
+			}
+		],
+		"tools": [
+			{
+				"name": "read_file",
+				"description": "read a file",
+				"input_schema": {
+					"type": "object",
+					"properties": {"path": {"type": "string", "default": "x"}},
+					"additionalProperties": false
+				}
+			}
+		]
+	}`)
+
+	out := anthropicToOpenAI(body, "minimax/minimax-m2.7")
+	messages := out["messages"].([]any)
+	if len(messages) != 2 {
+		t.Fatalf("messages len = %d, want 2: %+v", len(messages), messages)
+	}
+	assistant := messages[0].(map[string]any)
+	if assistant["role"] != "assistant" || assistant["content"] != "I will inspect it." {
+		t.Fatalf("unexpected assistant message: %+v", assistant)
+	}
+	toolCalls := assistant["tool_calls"].([]any)
+	if len(toolCalls) != 1 {
+		t.Fatalf("tool calls len = %d, want 1", len(toolCalls))
+	}
+	toolCall := toolCalls[0].(map[string]any)
+	if toolCall["id"] != "toolu_1" || toolCall["type"] != "function" {
+		t.Fatalf("unexpected tool call envelope: %+v", toolCall)
+	}
+	fn := toolCall["function"].(map[string]any)
+	if fn["name"] != "read_file" || !strings.Contains(fn["arguments"].(string), `"path":"a.txt"`) {
+		t.Fatalf("unexpected tool call function: %+v", fn)
+	}
+
+	toolResult := messages[1].(map[string]any)
+	if toolResult["role"] != "tool" || toolResult["tool_call_id"] != "toolu_1" || toolResult["content"] != "done" {
+		t.Fatalf("unexpected tool result message: %+v", toolResult)
+	}
+
+	tools := out["tools"].([]any)
+	params := tools[0].(map[string]any)["function"].(map[string]any)["parameters"].(map[string]any)
+	if _, ok := params["additionalProperties"]; ok {
+		t.Fatalf("additionalProperties was not stripped: %+v", params)
+	}
+	pathSchema := params["properties"].(map[string]any)["path"].(map[string]any)
+	if _, ok := pathSchema["default"]; ok {
+		t.Fatalf("nested default was not stripped: %+v", pathSchema)
+	}
+}
+
+func TestAnthropicStreamRewriterConvertsToolCalls(t *testing.T) {
+	requestBody := []byte(`{"model":"minimax-m2.7","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	upstream := strings.NewReader(strings.Join([]string{
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_file","arguments":"{\"path\""}}]}}]}`,
+		``,
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":":\"a.txt\"}"}}]}}]}`,
+		``,
+		`data: {"choices":[{"finish_reason":"tool_calls"}]}`,
+		``,
+		`data: [DONE]`,
+		``,
+	}, "\n"))
+	sink := &testStreamSink{}
+
+	if err := translateOpenAIStreamToAnthropic(context.Background(), requestBody, upstream, sink); err != nil {
+		t.Fatalf("translate stream: %v", err)
+	}
+	got := sink.String()
+	required := []string{
+		"event: message_start",
+		`"type":"tool_use"`,
+		`"name":"read_file"`,
+		"event: content_block_delta",
+		`"type":"input_json_delta"`,
+		`"partial_json":"{\"path\""`,
+		`"partial_json":":\"a.txt\"}"`,
+		"event: message_delta",
+		`"stop_reason":"tool_use"`,
+		"event: message_stop",
+	}
+	for _, want := range required {
+		if !strings.Contains(got, want) {
+			t.Fatalf("stream output missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestPrepareStreamOutboundSupportsAnthropicMessages(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		switch idx {
+		case 0:
+			return &channels.OutboundResponse{Status: http.StatusNoContent, Headers: http.Header{}}, nil
+		case 1:
+			return jsonResponse(200, map[string]any{
+				"status":     "active",
+				"instanceId": "inst-1",
+				"model":      "minimax/minimax-m2.7",
+			}), nil
+		case 2:
+			if got, want := mustPath(t, req.URL), "/api/v1/agent-runs"; got != want {
+				t.Fatalf("run start path = %s, want %s", got, want)
+			}
+			return jsonResponse(200, map[string]any{"runId": "run-anthropic"}), nil
+		default:
+			t.Fatalf("unexpected request index %d", idx)
+			return nil, nil
+		}
+	}
+
+	state, err := a.CreateSession(context.Background(), account(), "freebuff|minimax/minimax-m2.7", tp)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	lease := channels.NewLease("sess-1", "acc-1", ID, "freebuff|minimax/minimax-m2.7", state, func(channels.Verdict) {})
+	out, err := a.PrepareStreamOutbound(context.Background(), lease, &channels.InboundRequest{
+		ChannelID: ID,
+		Method:    http.MethodPost,
+		Path:      "/v1/messages",
+		Headers:   http.Header{},
+		Body: []byte(`{
+			"model":"minimax-m2.7",
+			"stream":true,
+			"messages":[
+				{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"read_file","input":{"path":"a.txt"}}]},
+				{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"done"}]}
+			],
+			"tools":[{"name":"read_file","description":"read","input_schema":{"type":"object","properties":{"path":{"type":"string"}},"additionalProperties":false}}]
+		}`),
+	})
+	if err != nil {
+		t.Fatalf("prepare stream outbound: %v", err)
+	}
+	if got, want := mustPath(t, out.URL), "/api/v1/chat/completions"; got != want {
+		t.Fatalf("out path = %s, want %s", got, want)
+	}
+	if out.Headers.Get("Accept") != "text/event-stream" || out.Headers.Get("Accept-Encoding") != "identity" {
+		t.Fatalf("stream headers not set: %+v", out.Headers)
+	}
+
+	var outbound map[string]any
+	if err := json.Unmarshal(out.Body, &outbound); err != nil {
+		t.Fatalf("decode outbound: %v", err)
+	}
+	if outbound["model"] != "minimax/minimax-m2.7" || outbound["stream"] != true {
+		t.Fatalf("unexpected outbound model/stream: %+v", outbound)
+	}
+	messages := outbound["messages"].([]any)
+	if len(messages) != 2 {
+		t.Fatalf("messages len = %d, want 2: %+v", len(messages), messages)
+	}
+	assistant := messages[0].(map[string]any)
+	if _, ok := assistant["tool_calls"]; !ok {
+		t.Fatalf("assistant tool_calls missing: %+v", assistant)
+	}
+	toolResult := messages[1].(map[string]any)
+	if toolResult["role"] != "tool" || toolResult["tool_call_id"] != "toolu_1" {
+		t.Fatalf("tool result not converted: %+v", toolResult)
+	}
+	meta := outbound["codebuff_metadata"].(map[string]any)
+	if meta["freebuff_instance_id"] != "inst-1" || meta["run_id"] != "run-anthropic" {
+		t.Fatalf("unexpected metadata: %+v", meta)
+	}
+}
+
+func decodeJSONMap(t *testing.T, raw string) map[string]any {
+	t.Helper()
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var out map[string]any
+	if err := dec.Decode(&out); err != nil {
+		t.Fatalf("decode json: %v", err)
+	}
+	return out
+}

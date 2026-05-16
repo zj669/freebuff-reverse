@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -98,16 +99,17 @@ func (s *Session) fireOnExpire() {
 }
 
 type Snapshot struct {
-	ID             string `json:"id"`
-	ChannelID      string `json:"channel_id"`
-	AccountID      string `json:"account_id"`
-	Key            string `json:"selection_key"`
-	CreatedAtUnix  int64  `json:"created_at_unix"`
-	ExpiresAtUnix  int64  `json:"expires_at_unix"`
-	LastUsedAtUnix int64  `json:"last_used_at_unix"`
-	InFlight       int    `json:"in_flight"`
-	MaxConcurrency int    `json:"max_concurrency"`
-	Health         string `json:"health"`
+	ID             string         `json:"id"`
+	ChannelID      string         `json:"channel_id"`
+	AccountID      string         `json:"account_id"`
+	Key            string         `json:"selection_key"`
+	CreatedAtUnix  int64          `json:"created_at_unix"`
+	ExpiresAtUnix  int64          `json:"expires_at_unix"`
+	LastUsedAtUnix int64          `json:"last_used_at_unix"`
+	InFlight       int            `json:"in_flight"`
+	MaxConcurrency int            `json:"max_concurrency"`
+	Health         string         `json:"health"`
+	Details        map[string]any `json:"details,omitempty"`
 }
 
 func (s *Session) snapshot() Snapshot {
@@ -130,5 +132,36 @@ func (s *Session) snapshot() Snapshot {
 		InFlight:       len(s.sem),
 		MaxConcurrency: cap(s.sem),
 		Health:         healthStr,
+		Details:        publicDetails(s.State),
 	}
+}
+
+func publicDetails(state channels.State) map[string]any {
+	if len(state) == 0 {
+		return nil
+	}
+	out := make(map[string]any)
+	for k, v := range state {
+		if isSensitiveDetailKey(k) {
+			continue
+		}
+		out[k] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func isSensitiveDetailKey(key string) bool {
+	switch key {
+	case "":
+		return true
+	}
+	for _, part := range []string{"credential", "token", "secret", "password", "run_id"} {
+		if strings.Contains(strings.ToLower(key), part) {
+			return true
+		}
+	}
+	return false
 }

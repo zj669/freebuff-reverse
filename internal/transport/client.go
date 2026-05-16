@@ -47,10 +47,11 @@ func New(opts ...Option) *Client {
 		http: &http.Client{
 			Timeout: 60 * time.Second,
 			Transport: &http.Transport{
-				MaxIdleConns:        100,
-				MaxIdleConnsPerHost: 16,
-				IdleConnTimeout:     90 * time.Second,
-				DisableCompression:  false,
+				MaxIdleConns:          100,
+				MaxIdleConnsPerHost:   16,
+				IdleConnTimeout:       90 * time.Second,
+				ResponseHeaderTimeout: 30 * time.Second,
+				DisableCompression:    false,
 			},
 		},
 		bodyPreviewBytes: defaultBodyPreviewBytes,
@@ -62,32 +63,12 @@ func New(opts ...Option) *Client {
 }
 
 func (c *Client) Do(ctx context.Context, req *channels.OutboundRequest) (*channels.OutboundResponse, error) {
-	if req == nil {
-		return nil, fmt.Errorf("transport: nil request")
-	}
-	if req.URL == "" {
-		return nil, fmt.Errorf("transport: empty url")
-	}
-	method := req.Method
-	if method == "" {
-		method = http.MethodGet
-	}
-	var body io.Reader
-	if len(req.Body) > 0 {
-		body = bytes.NewReader(req.Body)
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, method, req.URL, body)
+	httpReq, cancel, err := buildHTTPRequest(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	if req.Headers != nil {
-		httpReq.Header = req.Headers.Clone()
-	}
-	if req.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, req.Timeout)
+	if cancel != nil {
 		defer cancel()
-		httpReq = httpReq.WithContext(ctx)
 	}
 
 	resp, err := c.http.Do(httpReq)
@@ -110,4 +91,73 @@ func (c *Client) Do(ctx context.Context, req *channels.OutboundRequest) (*channe
 		Body:        bodyBytes,
 		BodyPreview: preview,
 	}, nil
+}
+
+func (c *Client) DoStream(ctx context.Context, req *channels.OutboundRequest) (*channels.OutboundStreamResponse, error) {
+	httpReq, cancel, err := buildHTTPRequest(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	streamClient := *c.http
+	streamClient.Timeout = 0
+	resp, err := streamClient.Do(httpReq)
+	if err != nil {
+		if cancel != nil {
+			cancel()
+		}
+		return nil, err
+	}
+	body := resp.Body
+	if cancel != nil {
+		body = cancelOnCloseReadCloser{ReadCloser: resp.Body, cancel: cancel}
+	}
+	return &channels.OutboundStreamResponse{
+		Status:  resp.StatusCode,
+		Headers: resp.Header,
+		Body:    body,
+	}, nil
+}
+
+type cancelOnCloseReadCloser struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (r cancelOnCloseReadCloser) Close() error {
+	err := r.ReadCloser.Close()
+	r.cancel()
+	return err
+}
+
+func buildHTTPRequest(ctx context.Context, req *channels.OutboundRequest) (*http.Request, context.CancelFunc, error) {
+	if req == nil {
+		return nil, nil, fmt.Errorf("transport: nil request")
+	}
+	if req.URL == "" {
+		return nil, nil, fmt.Errorf("transport: empty url")
+	}
+	method := req.Method
+	if method == "" {
+		method = http.MethodGet
+	}
+	var body io.Reader
+	if len(req.Body) > 0 {
+		body = bytes.NewReader(req.Body)
+	}
+	cancel := context.CancelFunc(nil)
+	if req.Timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, req.Timeout)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, method, req.URL, body)
+	if err != nil {
+		if cancel != nil {
+			cancel()
+		}
+		return nil, nil, err
+	}
+	if req.Headers != nil {
+		httpReq.Header = req.Headers.Clone()
+	}
+	return httpReq, cancel, nil
 }

@@ -6,13 +6,41 @@ import (
 	"sync"
 )
 
+type Builtin func(*Registry) error
+
+var (
+	builtinMu sync.Mutex
+	builtins  []Builtin
+)
+
 type Registry struct {
 	mu       sync.RWMutex
 	adapters map[string]ChannelAdapter
 }
 
+func RegisterBuiltin(fn Builtin) {
+	if fn == nil {
+		panic("channels: register nil builtin")
+	}
+	builtinMu.Lock()
+	builtins = append(builtins, fn)
+	builtinMu.Unlock()
+}
+
 func NewRegistry() *Registry {
 	return &Registry{adapters: make(map[string]ChannelAdapter)}
+}
+
+func (r *Registry) RegisterBuiltins() error {
+	builtinMu.Lock()
+	fns := append([]Builtin(nil), builtins...)
+	builtinMu.Unlock()
+	for _, fn := range fns {
+		if err := fn(r); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *Registry) Register(a ChannelAdapter) error {

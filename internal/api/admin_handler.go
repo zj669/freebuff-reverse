@@ -5,10 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"any-reverse/internal/accounts"
 	"any-reverse/internal/channels"
 	"any-reverse/internal/logs"
+	"any-reverse/internal/metrics"
 	"any-reverse/internal/session"
 )
 
@@ -17,6 +19,12 @@ type AdminHandler struct {
 	accounts *accounts.Pool
 	sessions *session.Manager
 	logs     *logs.Repo
+	metrics  MetricsReader
+}
+
+type MetricsReader interface {
+	Snapshot(time.Duration) []metrics.Row
+	Series(time.Duration) metrics.Series
 }
 
 func NewAdminHandler(
@@ -24,18 +32,19 @@ func NewAdminHandler(
 	pool *accounts.Pool,
 	sm *session.Manager,
 	lr *logs.Repo,
+	ma MetricsReader,
 ) *AdminHandler {
-	return &AdminHandler{registry: reg, accounts: pool, sessions: sm, logs: lr}
+	return &AdminHandler{registry: reg, accounts: pool, sessions: sm, logs: lr, metrics: ma}
 }
 
 type channelView struct {
-	ID                string `json:"id"`
-	InboundPath       string `json:"inbound_path"`
-	HasAuthFlow       bool   `json:"has_auth_flow"`
-	SessionTTLSecs    int64  `json:"session_ttl_secs"`
-	MaxPerAccount     int    `json:"max_per_account"`
-	MaxConcurrent     int    `json:"max_concurrent_per_session"`
-	ActiveSessions    int    `json:"active_sessions"`
+	ID             string `json:"id"`
+	InboundPath    string `json:"inbound_path"`
+	HasAuthFlow    bool   `json:"has_auth_flow"`
+	SessionTTLSecs int64  `json:"session_ttl_secs"`
+	MaxPerAccount  int    `json:"max_per_account"`
+	MaxConcurrent  int    `json:"max_concurrent_per_session"`
+	ActiveSessions int    `json:"active_sessions"`
 }
 
 func (h *AdminHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
@@ -94,13 +103,26 @@ func (h *AdminHandler) ListAccounts(w http.ResponseWriter, r *http.Request) {
 }
 
 type createAccountReq struct {
-	ChannelID  string         `json:"channel_id"`
-	Name       string         `json:"name"`
-	Credential string         `json:"credential"`
-	Priority   int            `json:"priority"`
-	RPMLimit   int            `json:"rpm_limit"`
-	IsActive   *bool          `json:"is_active"`
-	Metadata   map[string]any `json:"metadata"`
+	ChannelID   string         `json:"channel_id"`
+	Name        string         `json:"name"`
+	Credential  string         `json:"credential"`
+	Priority    int            `json:"priority"`
+	RPMLimit    int            `json:"rpm_limit"`
+	QuotaTotal  int64          `json:"quota_total"`
+	QuotaPeriod string         `json:"quota_period"`
+	IsActive    *bool          `json:"is_active"`
+	Metadata    map[string]any `json:"metadata"`
+}
+
+type updateAccountReq struct {
+	Name        *string        `json:"name"`
+	Credential  *string        `json:"credential"`
+	Priority    *int           `json:"priority"`
+	RPMLimit    *int           `json:"rpm_limit"`
+	QuotaTotal  *int64         `json:"quota_total"`
+	QuotaPeriod *string        `json:"quota_period"`
+	IsActive    *bool          `json:"is_active"`
+	Metadata    map[string]any `json:"metadata"`
 }
 
 func (h *AdminHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
@@ -117,14 +139,23 @@ func (h *AdminHandler) CreateAccount(w http.ResponseWriter, r *http.Request) {
 	if req.IsActive != nil {
 		active = *req.IsActive
 	}
+	quotaTotal, quotaPeriod, quotaUsed, quotaStart, err := normalizeQuota(req.QuotaTotal, req.QuotaPeriod, time.Now())
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	rec := &accounts.Record{
-		ChannelID:  req.ChannelID,
-		Name:       req.Name,
-		Credential: req.Credential,
-		Priority:   req.Priority,
-		RPMLimit:   req.RPMLimit,
-		IsActive:   active,
-		Metadata:   req.Metadata,
+		ChannelID:        req.ChannelID,
+		Name:             req.Name,
+		Credential:       req.Credential,
+		Priority:         req.Priority,
+		RPMLimit:         req.RPMLimit,
+		QuotaTotal:       quotaTotal,
+		QuotaPeriod:      quotaPeriod,
+		QuotaUsed:        quotaUsed,
+		QuotaPeriodStart: quotaStart,
+		IsActive:         active,
+		Metadata:         req.Metadata,
 	}
 	if err := h.accounts.Repo().Create(rec); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -148,22 +179,55 @@ func (h *AdminHandler) UpdateAccount(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	var req createAccountReq
+	var req updateAccountReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return
 	}
-	if req.Name != "" {
-		rec.Name = req.Name
+	if req.Name != nil {
+		rec.Name = *req.Name
 	}
-	if req.Credential != "" {
-		rec.Credential = req.Credential
+	if req.Credential != nil && *req.Credential != "" {
+		rec.Credential = *req.Credential
 	}
-	if req.Priority != 0 {
-		rec.Priority = req.Priority
+	if req.Priority != nil {
+		rec.Priority = *req.Priority
 	}
-	if req.RPMLimit != 0 {
-		rec.RPMLimit = req.RPMLimit
+	if req.RPMLimit != nil {
+		rec.RPMLimit = *req.RPMLimit
+	}
+	if req.QuotaPeriod != nil && !accounts.IsQuotaPeriod(*req.QuotaPeriod) {
+		writeJSONError(w, http.StatusBadRequest, "invalid quota_period")
+		return
+	}
+	if req.QuotaTotal != nil {
+		period := rec.QuotaPeriod
+		if req.QuotaPeriod != nil {
+			period = *req.QuotaPeriod
+		}
+		quotaTotal, quotaPeriod, quotaUsed, quotaStart, err := normalizeQuota(*req.QuotaTotal, period, time.Now())
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		periodChanged := rec.QuotaPeriod != quotaPeriod
+		wasUnconfigured := rec.QuotaTotal <= 0
+		rec.QuotaTotal = quotaTotal
+		rec.QuotaPeriod = quotaPeriod
+		if quotaTotal <= 0 || periodChanged || wasUnconfigured {
+			rec.QuotaUsed = quotaUsed
+			rec.QuotaPeriodStart = quotaStart
+		}
+	} else if req.QuotaPeriod != nil && rec.QuotaTotal > 0 && *req.QuotaPeriod != rec.QuotaPeriod {
+		quotaTotal, quotaPeriod, quotaUsed, quotaStart, err := normalizeQuota(rec.QuotaTotal, *req.QuotaPeriod, time.Now())
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		rec.QuotaTotal = quotaTotal
+		rec.QuotaPeriod = quotaPeriod
+		rec.QuotaUsed = quotaUsed
+		rec.QuotaPeriodStart = quotaStart
 	}
 	if req.IsActive != nil {
 		rec.IsActive = *req.IsActive
@@ -215,6 +279,59 @@ func (h *AdminHandler) ListLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, entries)
+}
+
+func (h *AdminHandler) ListMetrics(w http.ResponseWriter, r *http.Request) {
+	duration, err := parseMetricsWindow(r.URL.Query().Get("window"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid window")
+		return
+	}
+	if h.metrics == nil {
+		writeJSON(w, http.StatusOK, []metrics.Row{})
+		return
+	}
+	writeJSON(w, http.StatusOK, h.metrics.Snapshot(duration))
+}
+
+func (h *AdminHandler) ListMetricSeries(w http.ResponseWriter, r *http.Request) {
+	duration, err := parseMetricsWindow(r.URL.Query().Get("window"))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid window")
+		return
+	}
+	if h.metrics == nil {
+		writeJSON(w, http.StatusOK, metrics.EmptySeries(time.Now(), duration))
+		return
+	}
+	writeJSON(w, http.StatusOK, h.metrics.Series(duration))
+}
+
+func parseMetricsWindow(window string) (time.Duration, error) {
+	if window == "" {
+		window = "1m"
+	}
+	switch window {
+	case "1m":
+		return time.Minute, nil
+	case "1h":
+		return time.Hour, nil
+	default:
+		return 0, errors.New("invalid window")
+	}
+}
+
+func normalizeQuota(total int64, period string, now time.Time) (int64, string, int64, int64, error) {
+	if total <= 0 {
+		return 0, "", 0, 0, nil
+	}
+	if period == "" {
+		return 0, "", 0, 0, errors.New("quota_period required")
+	}
+	if !accounts.IsQuotaPeriod(period) {
+		return 0, "", 0, 0, errors.New("invalid quota_period")
+	}
+	return total, period, 0, accounts.QuotaBucketStart(now, period), nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

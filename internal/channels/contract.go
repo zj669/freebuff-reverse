@@ -2,6 +2,7 @@ package channels
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"time"
 )
@@ -15,6 +16,36 @@ type ChannelAdapter interface {
 
 	PrepareOutbound(ctx context.Context, lease *Lease, in *InboundRequest) (*OutboundRequest, error)
 	ClassifyResponse(status int, headers http.Header, bodyPreview []byte) ResponseClass
+}
+
+type TokenCounter interface {
+	TokenUsage(req *OutboundRequest, resp *OutboundResponse) (in, out int, ok bool)
+}
+
+type StreamAdapter interface {
+	PrepareStreamOutbound(ctx context.Context, lease *Lease, in *InboundRequest) (*OutboundRequest, error)
+	ClassifyStreamResponse(status int, headers http.Header, bodyPreview []byte) ResponseClass
+}
+
+type StreamWriter interface {
+	io.Writer
+	Flush()
+}
+
+type StreamRewriter interface {
+	RewriteStream(ctx context.Context, lease *Lease, in *InboundRequest, upstream io.Reader, downstream StreamWriter) error
+}
+
+type FinalizeOutcome struct {
+	Request  *OutboundRequest
+	Response *OutboundResponse
+	Status   int
+	Class    ResponseClass
+	Err      error
+}
+
+type Finalizer interface {
+	Finalize(ctx context.Context, lease *Lease, outcome FinalizeOutcome) error
 }
 
 type SessionPolicy interface {

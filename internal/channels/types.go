@@ -2,6 +2,7 @@ package channels
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"time"
 )
@@ -81,8 +82,19 @@ type OutboundResponse struct {
 	BodyPreview []byte
 }
 
+type OutboundStreamResponse struct {
+	Status      int
+	Headers     http.Header
+	Body        io.ReadCloser
+	BodyPreview []byte
+}
+
 type Transport interface {
 	Do(ctx context.Context, req *OutboundRequest) (*OutboundResponse, error)
+}
+
+type StreamTransport interface {
+	DoStream(ctx context.Context, req *OutboundRequest) (*OutboundStreamResponse, error)
 }
 
 type Lease struct {
