@@ -250,3 +250,37 @@ Split the FreeBuff latency optimization roadmap into parent/child Trellis tasks 
 ### Next Steps
 
 - None - task complete
+
+
+## Session 7: FreeBuff session saturation acquisition
+
+**Date**: 2026-05-17
+**Task**: FreeBuff session saturation acquisition
+**Branch**: `main`
+
+### Summary
+
+Updated session acquisition so saturated sessions no longer cause premature wait_on_full blocking when another eligible session/account can serve the request; added regression coverage and backend specs.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6f39118` | (see git log) |
+| `80d0469` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
