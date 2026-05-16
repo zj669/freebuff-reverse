@@ -38,6 +38,8 @@ import styles from './OperationsConsole.module.scss';
 
 function modelQueueRows(snapshot: ReturnType<typeof schedulerSnapshot>) {
   if (!snapshot) return [];
+  const warnings = Array.isArray(snapshot.warnings) ? snapshot.warnings : [];
+  const limitWarnings = Array.isArray(snapshot.limits.warnings) ? snapshot.limits.warnings : [];
   return [
     {
       model: 'premium_shared',
@@ -46,7 +48,7 @@ function modelQueueRows(snapshot: ReturnType<typeof schedulerSnapshot>) {
       core: snapshot.limits.core_premium_accounts,
       max: snapshot.limits.max_premium_accounts,
       timeout: snapshot.queue.timeout_ms,
-      warning: snapshot.warnings[0] || snapshot.limits.warnings[0] || '',
+      warning: warnings[0] || limitWarnings[0] || '',
     },
   ];
 }
