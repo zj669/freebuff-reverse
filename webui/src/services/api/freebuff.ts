@@ -18,8 +18,20 @@ export const freebuffApi = {
   proxies: () => apiClient.get<FreeBuffProxy[]>('/api/admin/freebuff/proxies'),
   createProxy: (input: FreeBuffProxyInput) =>
     apiClient.post<FreeBuffProxy>('/api/admin/freebuff/proxies', input),
-  importProxies: (text: string) =>
-    apiClient.post<FreeBuffProxyImportResult>('/api/admin/freebuff/proxies/import', { text }),
+  importProxies: async (text: string) => {
+    const result = await apiClient.post<FreeBuffProxyImportResult>(
+      '/api/admin/freebuff/proxies/import',
+      { text }
+    );
+    return {
+      ...result,
+      created: result.created ?? 0,
+      skipped: result.skipped ?? 0,
+      proxies: Array.isArray(result.proxies) ? result.proxies : [],
+      skipped_proxies: Array.isArray(result.skipped_proxies) ? result.skipped_proxies : [],
+      failures: Array.isArray(result.failures) ? result.failures : [],
+    };
+  },
   updateProxy: (id: string, input: FreeBuffProxyInput) =>
     apiClient.put<FreeBuffProxy>(`/api/admin/freebuff/proxies/${encodeURIComponent(id)}`, input),
   deleteProxy: (id: string) =>

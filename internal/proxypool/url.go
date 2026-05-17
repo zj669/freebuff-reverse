@@ -1,6 +1,8 @@
 package proxypool
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/url"
@@ -104,4 +106,13 @@ func DefaultName(raw string) string {
 		return fmt.Sprintf("%s:%d", normalized.Host, normalized.Port)
 	}
 	return normalized.Host
+}
+
+func ProxyKey(normalizedURL string) string {
+	normalized, err := NormalizeProxyURL(normalizedURL)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(normalized.URL))
+	return hex.EncodeToString(sum[:])
 }

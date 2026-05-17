@@ -287,6 +287,127 @@ func TestProxyPoolCreateAndAccountBindingAreRedacted(t *testing.T) {
 	}
 }
 
+func TestImportFreeBuffProxiesReturnsEmptyArrays(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "proxy-import-api.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	handler := NewAdminHandler(
+		channels.NewRegistry(),
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		WithProxyPoolRepo(proxypool.NewRepo(db)),
+	)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/freebuff/proxies/import", strings.NewReader(`{
+		"text":"HK 01 ---- http://user:secret@example.com:7890"
+	}`))
+	rec := httptest.NewRecorder()
+	handler.ImportFreeBuffProxies(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("import status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, `"failures":null`) || strings.Contains(body, `"proxies":null`) || strings.Contains(body, `"skipped_proxies":null`) {
+		t.Fatalf("import response returned null arrays: %s", body)
+	}
+	var decoded importProxiesResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
+		t.Fatalf("decode import response: %v", err)
+	}
+	if decoded.Created != 1 || decoded.Skipped != 0 || len(decoded.Proxies) != 1 || len(decoded.Failures) != 0 {
+		t.Fatalf("import response = %+v", decoded)
+	}
+
+	emptyReq := httptest.NewRequest(http.MethodPost, "/api/admin/freebuff/proxies/import", strings.NewReader(`{"text":""}`))
+	emptyRec := httptest.NewRecorder()
+	handler.ImportFreeBuffProxies(emptyRec, emptyReq)
+	if emptyRec.Code != http.StatusOK {
+		t.Fatalf("empty import status = %d body=%s", emptyRec.Code, emptyRec.Body.String())
+	}
+	emptyBody := emptyRec.Body.String()
+	if strings.Contains(emptyBody, `"failures":null`) || strings.Contains(emptyBody, `"proxies":null`) || strings.Contains(emptyBody, `"skipped_proxies":null`) {
+		t.Fatalf("empty import response returned null arrays: %s", emptyBody)
+	}
+}
+
+func TestImportFreeBuffProxiesSkipsDuplicates(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "proxy-import-dedup-api.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	handler := NewAdminHandler(
+		channels.NewRegistry(),
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		WithProxyPoolRepo(proxypool.NewRepo(db)),
+	)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/freebuff/proxies/import", strings.NewReader(`{
+		"text":"HK 01 ---- HTTP://user:secret@Example.COM:7890\nHK changed ---- http://user:secret@example.com:7890"
+	}`))
+	rec := httptest.NewRecorder()
+	handler.ImportFreeBuffProxies(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("import status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "secret") {
+		t.Fatalf("import response leaked password: %s", rec.Body.String())
+	}
+	var decoded importProxiesResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
+		t.Fatalf("decode import response: %v", err)
+	}
+	if decoded.Created != 1 || decoded.Skipped != 1 || len(decoded.Proxies) != 1 || len(decoded.SkippedProxies) != 1 {
+		t.Fatalf("import response = %+v", decoded)
+	}
+	if decoded.SkippedProxies[0].Proxy.Name != "HK 01" {
+		t.Fatalf("duplicate changed existing proxy: %+v", decoded.SkippedProxies[0].Proxy)
+	}
+}
+
+func TestCreateFreeBuffProxyRejectsDuplicate(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "proxy-create-dedup-api.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	handler := NewAdminHandler(
+		channels.NewRegistry(),
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		WithProxyPoolRepo(proxypool.NewRepo(db)),
+	)
+
+	body := `{"name":"HK 01","proxy_url":"http://user:secret@example.com:7890"}`
+	firstReq := httptest.NewRequest(http.MethodPost, "/api/admin/freebuff/proxies", strings.NewReader(body))
+	firstRec := httptest.NewRecorder()
+	handler.CreateFreeBuffProxy(firstRec, firstReq)
+	if firstRec.Code != http.StatusCreated {
+		t.Fatalf("first create status = %d body=%s", firstRec.Code, firstRec.Body.String())
+	}
+	secondReq := httptest.NewRequest(http.MethodPost, "/api/admin/freebuff/proxies", strings.NewReader(body))
+	secondRec := httptest.NewRecorder()
+	handler.CreateFreeBuffProxy(secondRec, secondReq)
+	if secondRec.Code != http.StatusConflict {
+		t.Fatalf("second create status = %d body=%s", secondRec.Code, secondRec.Body.String())
+	}
+}
+
 func TestRefreshFreeBuffAccountAppliesBoundProxy(t *testing.T) {
 	db, err := storage.Open(filepath.Join(t.TempDir(), "proxy-refresh-api.db"))
 	if err != nil {

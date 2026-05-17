@@ -13,11 +13,11 @@
     }
   },
   "nav": {
-    "dashboard": "Dashboard",
-    "accountPools": "Account Pools",
+    "dashboard": "仪表盘",
+    "accountPools": "账号池",
     "sessions": "会话",
-    "traffic": "Traffic",
-    "settings": "Settings"
+    "traffic": "流量",
+    "settings": "设置"
   },
   "auth": {
     "title": "管理员登录",
@@ -135,6 +135,8 @@
     "empty": "尚未导入代理",
     "importSubmit": "导入代理",
     "importFailure": "第 {{line}} 行失败：{{error}}",
+    "importSkipped": "第 {{line}} 行已跳过：{{name}} 已存在",
+    "failureCount": "连续失败 {{count}} 次",
     "deleteConfirm": "确认删除这个代理？已绑定该代理的账号会显示为缺失，且不会继续使用该代理。",
     "field": {
       "name": "名称",
@@ -153,6 +155,10 @@
       "name": "名称",
       "url": "代理",
       "status": "状态",
+      "location": "地区",
+      "latency": "延迟",
+      "lastChecked": "最近检测",
+      "lastError": "失败原因",
       "notes": "备注",
       "updated": "更新时间"
     },
@@ -160,7 +166,14 @@
       "active": "启用",
       "disabled": "停用"
     },
+    "health": {
+      "unknown": "待检测",
+      "healthy": "可用",
+      "unhealthy": "不可用",
+      "disabled": "未检测"
+    },
     "action": {
+      "editProxy": "编辑代理 {{name}}",
       "enable": "启用",
       "disable": "停用"
     },
@@ -175,7 +188,7 @@
       "deleted": "代理已删除",
       "enabled": "代理已启用",
       "disabled": "代理已停用",
-      "imported": "代理导入完成：创建 {{created}} 个，失败 {{failed}} 个",
+      "imported": "代理导入完成：创建 {{created}} 个，跳过 {{skipped}} 个，失败 {{failed}} 个",
       "saveError": "保存代理失败",
       "deleteError": "删除代理失败",
       "importError": "导入代理失败"
@@ -254,7 +267,7 @@
     }
   },
   "dashboard": {
-    "title": "Dashboard",
+    "title": "仪表盘",
     "subtitle": "从账号池、调度压力、吞吐、延迟和错误状态判断 FreeBuffReverse 当前承载能力。",
     "schedulerUnavailable": "调度快照不可用",
     "schedulerUnavailableHint": "后端未返回 scheduler snapshot，池状态和选择原因会显示为未知。",
@@ -372,7 +385,7 @@
     }
   },
   "accountPools": {
-    "title": "Account Pools",
+    "title": "账号池",
     "subtitle": "集中管理 FreeBuff 账号池、调度状态、额度窗口、运行会话、RPM/TPM 与批量策略。",
     "create": "加入账号",
     "batchHint": "批量策略只作用于当前筛选后的 FreeBuff 账号。",
@@ -810,7 +823,7 @@
     }
   },
   "traffic": {
-    "title": "Traffic",
+    "title": "流量监控",
     "subtitle": "合并请求事件、日志、账号用量和一小时 RPM/TPM，用于定位账号、会话、模型和接口压力。",
     "range": {
       "today": "今天",
@@ -925,7 +938,7 @@
     }
   },
   "sessions": {
-    "title": "Sessions",
+    "title": "会话",
     "subtitle": "查看每个本地会话选择的账号、模型、上游实例、调度池状态、并发和剩余寿命。",
     "tableTitle": "活跃会话",
     "hint": "内存会话每 5s 刷新；缺失的 score / selection reason 会明确显示为不可用或未知。",
@@ -975,7 +988,7 @@
     }
   },
   "settings": {
-    "title": "Settings",
+    "title": "设置",
     "subtitle": "管理客户端调用密钥，并只读查看当前 FreeBuff 调度与准入参数。",
     "scheduler": {
       "title": "调度参数（只读）",

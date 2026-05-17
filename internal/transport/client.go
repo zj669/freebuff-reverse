@@ -104,7 +104,10 @@ func (c *Client) Do(ctx context.Context, req *channels.OutboundRequest) (*channe
 		return nil, err
 	}
 	firstResponseMS := time.Since(started).Milliseconds()
-	body := responseReadCloser{ReadCloser: resp.Body, cancel: cancel, client: client, closeIdleOnClose: closeIdleOnClose}
+	body, err := responseBodyOrEmpty(resp, cancel, client, closeIdleOnClose)
+	if err != nil {
+		return nil, err
+	}
 	defer body.Close()
 
 	bodyBytes, err := io.ReadAll(body)
@@ -138,7 +141,10 @@ func (c *Client) DoStream(ctx context.Context, req *channels.OutboundRequest) (*
 		return nil, err
 	}
 	firstResponseMS := time.Since(started).Milliseconds()
-	body := responseReadCloser{ReadCloser: resp.Body, cancel: cancel, client: client, closeIdleOnClose: closeIdleOnClose}
+	body, err := responseBodyOrEmpty(resp, cancel, client, closeIdleOnClose)
+	if err != nil {
+		return nil, err
+	}
 	headers := cloneResponseHeaders(resp.Header)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		preview, readErr := io.ReadAll(io.LimitReader(body, int64(c.bodyPreviewBytes)))
@@ -427,13 +433,32 @@ type responseReadCloser struct {
 	closeIdleOnClose bool
 }
 
+func responseBodyOrEmpty(resp *fhttp.Response, cancel context.CancelFunc, client tlsclient.HttpClient, closeIdleOnClose bool) (responseReadCloser, error) {
+	if resp == nil {
+		closeResponseResources(cancel, client, closeIdleOnClose)
+		return responseReadCloser{}, fmt.Errorf("transport: nil response")
+	}
+	body := resp.Body
+	if body == nil {
+		body = io.NopCloser(bytes.NewReader(nil))
+	}
+	return responseReadCloser{ReadCloser: body, cancel: cancel, client: client, closeIdleOnClose: closeIdleOnClose}, nil
+}
+
+func closeResponseResources(cancel context.CancelFunc, client tlsclient.HttpClient, closeIdleOnClose bool) {
+	if cancel != nil {
+		cancel()
+	}
+	if client != nil && closeIdleOnClose {
+		client.CloseIdleConnections()
+	}
+}
+
 func (r responseReadCloser) Close() error {
-	err := r.ReadCloser.Close()
-	if r.cancel != nil {
-		r.cancel()
+	var err error
+	if r.ReadCloser != nil {
+		err = r.ReadCloser.Close()
 	}
-	if r.client != nil && r.closeIdleOnClose {
-		r.client.CloseIdleConnections()
-	}
+	closeResponseResources(r.cancel, r.client, r.closeIdleOnClose)
 	return err
 }

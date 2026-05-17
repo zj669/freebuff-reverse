@@ -184,6 +184,15 @@ export interface FreeBuffProxy {
   username?: string;
   is_active: boolean;
   notes?: string;
+  health_status: 'unknown' | 'healthy' | 'unhealthy' | string;
+  latency_ms?: number;
+  last_checked_at?: number;
+  last_error?: string;
+  failure_count: number;
+  exit_ip?: string;
+  country?: string;
+  region?: string;
+  city?: string;
   created_at: number;
   updated_at: number;
 }
@@ -201,8 +210,17 @@ export interface FreeBuffProxyImportFailure {
   error: string;
 }
 
+export interface FreeBuffProxyImportSkipped {
+  line: number;
+  input: string;
+  reason: string;
+  proxy: FreeBuffProxy;
+}
+
 export interface FreeBuffProxyImportResult {
   created: number;
+  skipped: number;
   proxies: FreeBuffProxy[];
+  skipped_proxies: FreeBuffProxyImportSkipped[];
   failures: FreeBuffProxyImportFailure[];
 }

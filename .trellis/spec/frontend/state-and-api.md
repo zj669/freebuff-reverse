@@ -291,6 +291,15 @@ export interface FreeBuffProxy {
   username?: string;
   is_active: boolean;
   notes?: string;
+  health_status: 'unknown' | 'healthy' | 'unhealthy' | string;
+  latency_ms?: number;
+  last_checked_at?: number;
+  last_error?: string;
+  failure_count: number;
+  exit_ip?: string;
+  country?: string;
+  region?: string;
+  city?: string;
   created_at: number;
   updated_at: number;
 }
@@ -300,6 +309,7 @@ Rules:
 
 - Settings and account dialogs call store actions, not `freebuffApi` directly.
 - `FreeBuffProxyInput.proxy_url` is write-only UI input. Do not store full URLs in Zustand after create/import succeeds.
+- Settings proxy table may render `scheme`, `host`, `port`, health fields, and `exit_ip`/region metadata, but must never reconstruct or display the full credential-bearing proxy URL.
 - Account Pools renders `Account.proxy_binding`, not raw metadata.
 - Disabled/missing bindings render explicit status labels and must not be converted to direct/no-proxy in the frontend.
 

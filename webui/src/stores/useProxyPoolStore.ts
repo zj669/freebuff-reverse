@@ -32,7 +32,7 @@ export const useProxyPoolStore = create<ProxyPoolState>((set, get) => ({
     set({ loading: true, error: null });
     try {
       const proxies = await freebuffApi.proxies();
-      set({ proxies, loading: false });
+      set({ proxies: Array.isArray(proxies) ? proxies : [], loading: false });
     } catch (err) {
       set({
         loading: false,
@@ -90,12 +90,22 @@ export const useProxyPoolStore = create<ProxyPoolState>((set, get) => ({
     set({ saving: true, error: null, importResult: null });
     try {
       const result = await freebuffApi.importProxies(text);
-      const proxies = result.proxies.reduce(
+      const imported = Array.isArray(result.proxies) ? result.proxies : [];
+      const failures = Array.isArray(result.failures) ? result.failures : [];
+      const skippedProxies = Array.isArray(result.skipped_proxies) ? result.skipped_proxies : [];
+      const normalized = {
+        ...result,
+        skipped: result.skipped ?? skippedProxies.length,
+        proxies: imported,
+        skipped_proxies: skippedProxies,
+        failures,
+      };
+      const proxies = imported.reduce(
         (list, proxy) => upsertProxy(list, proxy),
         get().proxies
       );
-      set({ proxies, saving: false, importResult: result });
-      return result;
+      set({ proxies, saving: false, importResult: normalized });
+      return normalized;
     } catch (err) {
       set({
         saving: false,

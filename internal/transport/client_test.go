@@ -169,6 +169,42 @@ func TestClientDoHonorsConfiguredTimeout(t *testing.T) {
 	}
 }
 
+func TestResponseBodyOrEmptyHandlesNilBody(t *testing.T) {
+	cancelled := false
+	body, err := responseBodyOrEmpty(&fhttp.Response{StatusCode: http.StatusNoContent}, func() {
+		cancelled = true
+	}, nil, false)
+	if err != nil {
+		t.Fatalf("response body: %v", err)
+	}
+	data, err := io.ReadAll(body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if len(data) != 0 {
+		t.Fatalf("body length = %d, want 0", len(data))
+	}
+	if err := body.Close(); err != nil {
+		t.Fatalf("close body: %v", err)
+	}
+	if !cancelled {
+		t.Fatal("cancel was not called")
+	}
+}
+
+func TestResponseBodyOrEmptyRejectsNilResponse(t *testing.T) {
+	cancelled := false
+	_, err := responseBodyOrEmpty(nil, func() {
+		cancelled = true
+	}, nil, false)
+	if err == nil {
+		t.Fatal("expected nil response error")
+	}
+	if !cancelled {
+		t.Fatal("cancel was not called")
+	}
+}
+
 func TestClientRequestReuseCachesUntilScopeCloses(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok")

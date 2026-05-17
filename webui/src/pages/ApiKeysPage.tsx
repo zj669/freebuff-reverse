@@ -12,7 +12,7 @@ import {
   useNotificationsStore,
   useProxyPoolStore,
 } from '@/stores';
-import { fmtTime } from '@/utils/format';
+import { fmtLatency, fmtTime } from '@/utils/format';
 import type { AuthKey, FreeBuffProxy, FreeBuffProxyInput } from '@/types';
 import styles from './OperationsConsole.module.scss';
 
@@ -50,7 +50,10 @@ export function ApiKeysPage() {
 
   const scheduler = schedulerSnapshot(schedulerRaw);
   const warningRows = useMemo(
-    () => [...(scheduler?.warnings ?? []), ...(scheduler?.limits.warnings ?? [])],
+    () => [
+      ...(Array.isArray(scheduler?.warnings) ? scheduler.warnings : []),
+      ...(Array.isArray(scheduler?.limits?.warnings) ? scheduler.limits.warnings : []),
+    ],
     [scheduler]
   );
 
@@ -153,16 +156,18 @@ export function ApiKeysPage() {
     if (!proxyImportText.trim()) return;
     try {
       const result = await importProxies(proxyImportText);
-      if (result.failures.length === 0) {
+      const failures = Array.isArray(result.failures) ? result.failures : [];
+      if (failures.length === 0) {
         setProxyImportText('');
       }
       useNotificationsStore.getState().notify({
-        kind: result.failures.length > 0 ? 'warn' : 'success',
+        kind: failures.length > 0 ? 'warn' : 'success',
         message: t('proxyPool.notify.imported', {
           created: result.created,
-          failed: result.failures.length,
+          skipped: result.skipped ?? 0,
+          failed: failures.length,
         }),
-        timeoutMs: result.failures.length > 0 ? 8000 : 5000,
+        timeoutMs: failures.length > 0 ? 8000 : 5000,
       });
     } catch (err) {
       useNotificationsStore.getState().notify({
@@ -179,6 +184,11 @@ export function ApiKeysPage() {
       proxy_url: '',
       notes: proxy.notes ?? '',
       is_active: proxy.is_active,
+    });
+    window.requestAnimationFrame(() => {
+      document
+        .getElementById('proxy-editor')
+        ?.scrollIntoView({ block: 'start', behavior: 'smooth' });
     });
   };
 
@@ -211,6 +221,30 @@ export function ApiKeysPage() {
         message: err instanceof Error ? err.message : t('proxyPool.notify.deleteError'),
       });
     }
+  };
+
+  const proxyAddress = (proxy: FreeBuffProxy) => {
+    const host = proxy.port > 0 ? `${proxy.host}:${proxy.port}` : proxy.host;
+    return `${proxy.scheme}://${host}`;
+  };
+
+  const proxyLocation = (proxy: FreeBuffProxy) => {
+    const location = [proxy.country, proxy.region, proxy.city].filter(Boolean).join(' / ');
+    return location || proxy.exit_ip || '-';
+  };
+
+  const healthVariant = (proxy: FreeBuffProxy) => {
+    if (!proxy.is_active) return 'muted';
+    if (proxy.health_status === 'healthy') return 'ok';
+    if (proxy.health_status === 'unhealthy') return 'bad';
+    return 'info';
+  };
+
+  const healthLabel = (proxy: FreeBuffProxy) => {
+    if (!proxy.is_active) return t('proxyPool.health.disabled');
+    if (proxy.health_status === 'healthy') return t('proxyPool.health.healthy');
+    if (proxy.health_status === 'unhealthy') return t('proxyPool.health.unhealthy');
+    return t('proxyPool.health.unknown');
   };
 
   const columns: TableColumn<AuthKey>[] = [
@@ -278,15 +312,57 @@ export function ApiKeysPage() {
     {
       key: 'url',
       header: t('proxyPool.col.url'),
-      render: (row) => <span className="mono dim">{row.url_redacted}</span>,
+      render: (row) => (
+        <span className={styles.stack}>
+          <span className="mono dim">{row.url_redacted}</span>
+          <span className="mono dim">{proxyAddress(row)}</span>
+        </span>
+      ),
     },
     {
       key: 'status',
       header: t('proxyPool.col.status'),
       render: (row) => (
-        <Badge variant={row.is_active ? 'ok' : 'warn'}>
-          {row.is_active ? t('proxyPool.status.active') : t('proxyPool.status.disabled')}
-        </Badge>
+        <span className={styles.inlineBadges}>
+          <Badge variant={row.is_active ? 'ok' : 'warn'}>
+            {row.is_active ? t('proxyPool.status.active') : t('proxyPool.status.disabled')}
+          </Badge>
+          <Badge variant={healthVariant(row)}>{healthLabel(row)}</Badge>
+        </span>
+      ),
+    },
+    {
+      key: 'location',
+      header: t('proxyPool.col.location'),
+      render: (row) => (
+        <span className={styles.stack}>
+          <span className="dim">{proxyLocation(row)}</span>
+          {row.exit_ip && proxyLocation(row) !== row.exit_ip && (
+            <span className="mono dim">{row.exit_ip}</span>
+          )}
+        </span>
+      ),
+    },
+    {
+      key: 'latency',
+      header: t('proxyPool.col.latency'),
+      render: (row) => <span className="dim">{fmtLatency(row.latency_ms)}</span>,
+    },
+    {
+      key: 'last_checked_at',
+      header: t('proxyPool.col.lastChecked'),
+      render: (row) => <span className="dim">{fmtTime(row.last_checked_at)}</span>,
+    },
+    {
+      key: 'last_error',
+      header: t('proxyPool.col.lastError'),
+      render: (row) => (
+        <span className={styles.stack}>
+          <span className="dim">{row.last_error || '-'}</span>
+          {row.failure_count > 0 && (
+            <span className="dim">{t('proxyPool.failureCount', { count: row.failure_count })}</span>
+          )}
+        </span>
       ),
     },
     {
@@ -303,7 +379,7 @@ export function ApiKeysPage() {
       key: 'actions',
       header: t('common.actions'),
       render: (row) => (
-        <span className={styles.actionsCell}>
+        <span className={styles.actionsCell} onClick={(event) => event.stopPropagation()}>
           <Button size="sm" onClick={() => editProxy(row)}>
             {t('common.edit')}
           </Button>
@@ -425,14 +501,16 @@ export function ApiKeysPage() {
 
       <section className={styles.gridTwo}>
         <Card title={proxyForm.id ? t('proxyPool.editTitle') : t('proxyPool.createTitle')}>
-          <form className={styles.proxyForm} onSubmit={(event) => void submitProxy(event)}>
+          <form
+            id="proxy-editor"
+            className={styles.proxyForm}
+            onSubmit={(event) => void submitProxy(event)}
+          >
             <Input
               label={t('proxyPool.field.name')}
               value={proxyForm.name}
               placeholder={t('proxyPool.placeholder.name')}
-              onChange={(event) =>
-                setProxyForm((prev) => ({ ...prev, name: event.target.value }))
-              }
+              onChange={(event) => setProxyForm((prev) => ({ ...prev, name: event.target.value }))}
             />
             <Input
               label={t('proxyPool.field.url')}
@@ -448,9 +526,7 @@ export function ApiKeysPage() {
               label={t('proxyPool.field.notes')}
               value={proxyForm.notes}
               placeholder={t('proxyPool.placeholder.notes')}
-              onChange={(event) =>
-                setProxyForm((prev) => ({ ...prev, notes: event.target.value }))
-              }
+              onChange={(event) => setProxyForm((prev) => ({ ...prev, notes: event.target.value }))}
             />
             <label className={styles.checkboxRow}>
               <input
@@ -500,18 +576,34 @@ export function ApiKeysPage() {
               </Button>
             </div>
           </form>
-          {proxyImportResult && proxyImportResult.failures.length > 0 && (
-            <ul className={styles.warningList}>
-              {proxyImportResult.failures.map((failure) => (
-                <li key={`${failure.line}-${failure.input}`} className={styles.warningItem}>
-                  {t('proxyPool.importFailure', {
-                    line: failure.line,
-                    error: failure.error,
-                  })}
-                </li>
-              ))}
-            </ul>
-          )}
+          {proxyImportResult &&
+            Array.isArray(proxyImportResult.failures) &&
+            proxyImportResult.failures.length > 0 && (
+              <ul className={styles.warningList}>
+                {proxyImportResult.failures.map((failure) => (
+                  <li key={`${failure.line}-${failure.input}`} className={styles.warningItem}>
+                    {t('proxyPool.importFailure', {
+                      line: failure.line,
+                      error: failure.error,
+                    })}
+                  </li>
+                ))}
+              </ul>
+            )}
+          {proxyImportResult &&
+            Array.isArray(proxyImportResult.skipped_proxies) &&
+            proxyImportResult.skipped_proxies.length > 0 && (
+              <ul className={styles.warningList}>
+                {proxyImportResult.skipped_proxies.map((skipped) => (
+                  <li key={`${skipped.line}-${skipped.proxy.id}`} className={styles.warningItem}>
+                    {t('proxyPool.importSkipped', {
+                      line: skipped.line,
+                      name: skipped.proxy.name,
+                    })}
+                  </li>
+                ))}
+              </ul>
+            )}
         </Card>
       </section>
 
@@ -520,6 +612,8 @@ export function ApiKeysPage() {
           columns={proxyColumns}
           rows={proxies}
           getRowKey={(row) => row.id}
+          onRowClick={editProxy}
+          rowActionLabel={(row) => t('proxyPool.action.editProxy', { name: row.name })}
           empty={<div className="empty">{t('proxyPool.empty')}</div>}
         />
       </Card>

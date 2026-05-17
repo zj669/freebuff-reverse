@@ -70,6 +70,16 @@ func applyAdditiveMigrations(db *sql.DB) error {
 		{table: "accounts", column: "quota_period", typ: "TEXT"},
 		{table: "accounts", column: "quota_used", typ: "INTEGER NOT NULL DEFAULT 0"},
 		{table: "accounts", column: "quota_period_start", typ: "INTEGER"},
+		{table: "proxy_entries", column: "proxy_key", typ: "TEXT"},
+		{table: "proxy_entries", column: "health_status", typ: "TEXT NOT NULL DEFAULT 'unknown'"},
+		{table: "proxy_entries", column: "latency_ms", typ: "INTEGER"},
+		{table: "proxy_entries", column: "last_checked_at", typ: "INTEGER"},
+		{table: "proxy_entries", column: "last_error", typ: "TEXT"},
+		{table: "proxy_entries", column: "failure_count", typ: "INTEGER NOT NULL DEFAULT 0"},
+		{table: "proxy_entries", column: "exit_ip", typ: "TEXT"},
+		{table: "proxy_entries", column: "country", typ: "TEXT"},
+		{table: "proxy_entries", column: "region", typ: "TEXT"},
+		{table: "proxy_entries", column: "city", typ: "TEXT"},
 	}
 	for _, m := range migrations {
 		if err := addColumnIfMissing(db, m.table, m.column, m.typ); err != nil {
@@ -78,6 +88,9 @@ func applyAdditiveMigrations(db *sql.DB) error {
 	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_logs_model_time ON request_logs(model, created_at DESC)`); err != nil {
 		return fmt.Errorf("request_logs.model index: %w", err)
+	}
+	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_proxy_entries_proxy_key_unique ON proxy_entries(proxy_key) WHERE proxy_key IS NOT NULL`); err != nil {
+		return fmt.Errorf("proxy_entries.proxy_key index: %w", err)
 	}
 	return nil
 }

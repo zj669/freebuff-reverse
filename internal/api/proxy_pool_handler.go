@@ -9,17 +9,26 @@ import (
 )
 
 type proxyEntryView struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	URLRedacted string `json:"url_redacted"`
-	Scheme      string `json:"scheme"`
-	Host        string `json:"host"`
-	Port        int    `json:"port"`
-	Username    string `json:"username,omitempty"`
-	IsActive    bool   `json:"is_active"`
-	Notes       string `json:"notes,omitempty"`
-	CreatedAt   int64  `json:"created_at"`
-	UpdatedAt   int64  `json:"updated_at"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	URLRedacted   string `json:"url_redacted"`
+	Scheme        string `json:"scheme"`
+	Host          string `json:"host"`
+	Port          int    `json:"port"`
+	Username      string `json:"username,omitempty"`
+	IsActive      bool   `json:"is_active"`
+	Notes         string `json:"notes,omitempty"`
+	HealthStatus  string `json:"health_status"`
+	LatencyMS     *int64 `json:"latency_ms,omitempty"`
+	LastCheckedAt int64  `json:"last_checked_at,omitempty"`
+	LastError     string `json:"last_error,omitempty"`
+	FailureCount  int    `json:"failure_count"`
+	ExitIP        string `json:"exit_ip,omitempty"`
+	Country       string `json:"country,omitempty"`
+	Region        string `json:"region,omitempty"`
+	City          string `json:"city,omitempty"`
+	CreatedAt     int64  `json:"created_at"`
+	UpdatedAt     int64  `json:"updated_at"`
 }
 
 type proxyBindingView struct {
@@ -48,10 +57,19 @@ type importProxiesReq struct {
 	Text string `json:"text"`
 }
 
+type proxyImportSkippedView struct {
+	Line   int            `json:"line"`
+	Input  string         `json:"input"`
+	Reason string         `json:"reason"`
+	Proxy  proxyEntryView `json:"proxy"`
+}
+
 type importProxiesResp struct {
-	Created  int                       `json:"created"`
-	Proxies  []proxyEntryView          `json:"proxies"`
-	Failures []proxypool.ImportFailure `json:"failures"`
+	Created        int                       `json:"created"`
+	Skipped        int                       `json:"skipped"`
+	Proxies        []proxyEntryView          `json:"proxies"`
+	SkippedProxies []proxyImportSkippedView  `json:"skipped_proxies"`
+	Failures       []proxypool.ImportFailure `json:"failures"`
 }
 
 func (h *AdminHandler) ListFreeBuffProxies(w http.ResponseWriter, _ *http.Request) {
@@ -88,6 +106,10 @@ func (h *AdminHandler) CreateFreeBuffProxy(w http.ResponseWriter, r *http.Reques
 		Notes:    strings.TrimSpace(req.Notes),
 	}
 	if err := h.proxies.Create(rec); err != nil {
+		if errors.Is(err, proxypool.ErrDuplicate) {
+			h.writeProxyPoolError(w, err)
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -104,11 +126,17 @@ func (h *AdminHandler) ImportFreeBuffProxies(w http.ResponseWriter, r *http.Requ
 		writeJSONError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 		return
 	}
-	records, failures := proxypool.ImportProxyRecords(h.proxies, req.Text)
+	result := proxypool.ImportProxyRecords(h.proxies, req.Text)
+	failures := result.Failures
+	if failures == nil {
+		failures = []proxypool.ImportFailure{}
+	}
 	writeJSON(w, http.StatusOK, importProxiesResp{
-		Created:  len(records),
-		Proxies:  proxyEntryViews(records),
-		Failures: failures,
+		Created:        len(result.Created),
+		Skipped:        len(result.Skipped),
+		Proxies:        proxyEntryViews(result.Created),
+		SkippedProxies: proxyImportSkippedViews(result.Skipped),
+		Failures:       failures,
 	})
 }
 
@@ -145,6 +173,10 @@ func (h *AdminHandler) UpdateFreeBuffProxy(w http.ResponseWriter, r *http.Reques
 		rec.Notes = strings.TrimSpace(*req.Notes)
 	}
 	if err := h.proxies.Update(rec); err != nil {
+		if errors.Is(err, proxypool.ErrDuplicate) {
+			h.writeProxyPoolError(w, err)
+			return
+		}
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -173,6 +205,10 @@ func (h *AdminHandler) writeProxyPoolError(w http.ResponseWriter, err error) {
 		writeJSONError(w, http.StatusNotFound, "proxy not found")
 		return
 	}
+	if errors.Is(err, proxypool.ErrDuplicate) {
+		writeJSONError(w, http.StatusConflict, "proxy already exists")
+		return
+	}
 	writeJSONError(w, http.StatusInternalServerError, err.Error())
 }
 
@@ -184,21 +220,48 @@ func proxyEntryViews(records []*proxypool.Record) []proxyEntryView {
 	return out
 }
 
+func proxyImportSkippedViews(records []proxypool.ImportSkipped) []proxyImportSkippedView {
+	out := make([]proxyImportSkippedView, 0, len(records))
+	for _, rec := range records {
+		out = append(out, proxyImportSkippedView{
+			Line:   rec.Line,
+			Input:  rec.Input,
+			Reason: rec.Reason,
+			Proxy:  proxyEntryViewFromRecord(rec.Record),
+		})
+	}
+	return out
+}
+
 func proxyEntryViewFromRecord(rec *proxypool.Record) proxyEntryView {
 	if rec == nil {
 		return proxyEntryView{}
 	}
+	var latency *int64
+	if rec.LatencyMS > 0 {
+		v := rec.LatencyMS
+		latency = &v
+	}
 	return proxyEntryView{
-		ID:          rec.ID,
-		Name:        rec.Name,
-		URLRedacted: rec.RedactedURL(),
-		Scheme:      rec.Scheme,
-		Host:        rec.Host,
-		Port:        rec.Port,
-		Username:    rec.Username,
-		IsActive:    rec.IsActive,
-		Notes:       rec.Notes,
-		CreatedAt:   rec.CreatedAt,
-		UpdatedAt:   rec.UpdatedAt,
+		ID:            rec.ID,
+		Name:          rec.Name,
+		URLRedacted:   rec.RedactedURL(),
+		Scheme:        rec.Scheme,
+		Host:          rec.Host,
+		Port:          rec.Port,
+		Username:      rec.Username,
+		IsActive:      rec.IsActive,
+		Notes:         rec.Notes,
+		HealthStatus:  rec.HealthStatus,
+		LatencyMS:     latency,
+		LastCheckedAt: rec.LastCheckedAt,
+		LastError:     rec.LastError,
+		FailureCount:  rec.FailureCount,
+		ExitIP:        rec.ExitIP,
+		Country:       rec.Country,
+		Region:        rec.Region,
+		City:          rec.City,
+		CreatedAt:     rec.CreatedAt,
+		UpdatedAt:     rec.UpdatedAt,
 	}
 }

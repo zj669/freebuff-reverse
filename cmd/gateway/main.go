@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -114,6 +115,15 @@ func main() {
 	}
 	go sm.Run(ctx)
 	go logRepo.Run(ctx)
+	if cfg.ProxyHealthcheckEnabled {
+		checker := proxypool.NewChecker(proxyPoolRepo, proxypool.NewProbeTransport(), proxypool.CheckerConfig{
+			ProbeURL:    cfg.ProxyHealthcheckURL,
+			Interval:    cfg.ProxyHealthcheckInterval,
+			Timeout:     cfg.ProxyHealthcheckTimeout,
+			Concurrency: cfg.ProxyHealthcheckConcurrency,
+		})
+		go checker.Run(ctx)
+	}
 
 	go func() {
 		log.Printf("gateway: listening on %s", cfg.ListenAddr)
@@ -139,6 +149,11 @@ type config struct {
 	FreeBuffAutoLoginScript      string
 	FreeBuffAutoLoginProfileRoot string
 	TransportRequestReuse        bool
+	ProxyHealthcheckEnabled      bool
+	ProxyHealthcheckURL          string
+	ProxyHealthcheckInterval     time.Duration
+	ProxyHealthcheckTimeout      time.Duration
+	ProxyHealthcheckConcurrency  int
 }
 
 func loadConfig() config {
@@ -154,6 +169,11 @@ func loadConfig() config {
 		TransportRequestReuse: getenvBool("TRANSPORT_REQUEST_REUSE", false) ||
 			getenvBool("FREEBUFF_TRANSPORT_REUSE", false) ||
 			getenv("FREEBUFF_TRANSPORT_REUSE_SCOPE", "") == "request",
+		ProxyHealthcheckEnabled:     getenvBool("PROXY_HEALTHCHECK_ENABLED", true),
+		ProxyHealthcheckURL:         getenv("PROXY_HEALTHCHECK_URL", ""),
+		ProxyHealthcheckInterval:    getenvDuration("PROXY_HEALTHCHECK_INTERVAL", time.Minute),
+		ProxyHealthcheckTimeout:     getenvDuration("PROXY_HEALTHCHECK_TIMEOUT", 10*time.Second),
+		ProxyHealthcheckConcurrency: getenvInt("PROXY_HEALTHCHECK_CONCURRENCY", 5),
 	}
 	return c
 }
@@ -171,6 +191,30 @@ func getenvBool(key string, fallback bool) bool {
 		return fallback
 	}
 	return v == "true" || v == "1" || v == "yes"
+}
+
+func getenvDuration(key string, fallback time.Duration) time.Duration {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		return fallback
+	}
+	return d
+}
+
+func getenvInt(key string, fallback int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
 }
 
 func withRequestLogger(h http.Handler) http.Handler {
