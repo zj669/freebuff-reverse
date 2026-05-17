@@ -120,7 +120,7 @@ func TestAnthropicToOpenAIPreservesThinkingAsReasoningContent(t *testing.T) {
 	}
 }
 
-func TestAnthropicToOpenAIPreservesOptionsAndContextBlocks(t *testing.T) {
+func TestAnthropicToOpenAIPreservesOptionsAndFlattensContextBlocks(t *testing.T) {
 	body := decodeJSONMap(t, `{
 		"model": "deepseek/deepseek-v4-pro",
 		"stream": true,
@@ -173,22 +173,50 @@ func TestAnthropicToOpenAIPreservesOptionsAndContextBlocks(t *testing.T) {
 
 	messages := out["messages"].([]any)
 	system := messages[0].(map[string]any)
-	systemContent := system["content"].([]any)
-	systemBlock := systemContent[0].(map[string]any)
-	if systemBlock["text"] != "system context" {
-		t.Fatalf("system content = %+v", systemContent)
-	}
-	if _, ok := systemBlock["cache_control"].(map[string]any); !ok {
-		t.Fatalf("system cache_control missing: %+v", systemBlock)
+	if system["content"] != "system context" {
+		t.Fatalf("system content = %+v", system["content"])
 	}
 	user := messages[1].(map[string]any)
-	userContent := user["content"].([]any)
-	userBlock := userContent[0].(map[string]any)
-	if userBlock["text"] != "cached context" {
-		t.Fatalf("user content = %+v", userContent)
+	if user["content"] != "cached context\nquestion" {
+		t.Fatalf("user content = %+v", user["content"])
 	}
-	if _, ok := userBlock["cache_control"].(map[string]any); !ok {
-		t.Fatalf("user cache_control missing: %+v", userBlock)
+}
+
+func TestAnthropicToOpenAIDropsAdaptiveThinkingAndFlattensContextBlocks(t *testing.T) {
+	body := decodeJSONMap(t, `{
+		"model": "deepseek/deepseek-v4-pro",
+		"stream": true,
+		"thinking": {"type": "adaptive"},
+		"system": [
+			{"type": "text", "text": "x-anthropic-billing-header: cc_version=2.1.143", "cache_control": {"type": "ephemeral"}},
+			{"type": "text", "text": "system prompt", "cache_control": {"type": "ephemeral"}}
+		],
+		"messages": [
+			{
+				"role": "user",
+				"content": [
+					{"type": "text", "text": "cached user context", "cache_control": {"type": "ephemeral"}},
+					{"type": "text", "text": "actual question"}
+				]
+			}
+		]
+	}`)
+
+	out := anthropicToOpenAI(body, "deepseek/deepseek-v4-pro")
+	if _, ok := out["thinking"]; ok {
+		t.Fatalf("adaptive thinking should not be forwarded: %+v", out["thinking"])
+	}
+	if out["reasoning_effort"] != "medium" {
+		t.Fatalf("reasoning_effort = %+v, want medium", out["reasoning_effort"])
+	}
+	messages := out["messages"].([]any)
+	system := messages[0].(map[string]any)
+	if system["content"] != "x-anthropic-billing-header: cc_version=2.1.143\nsystem prompt" {
+		t.Fatalf("system content = %+v", system["content"])
+	}
+	user := messages[1].(map[string]any)
+	if user["content"] != "cached user context\nactual question" {
+		t.Fatalf("user content = %+v", user["content"])
 	}
 }
 

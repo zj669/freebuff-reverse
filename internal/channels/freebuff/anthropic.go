@@ -73,7 +73,9 @@ func anthropicToOpenAI(body map[string]any, model string) map[string]any {
 		out["stop"] = stop
 	}
 	if thinking, ok := body["thinking"]; ok {
-		out["thinking"] = thinking
+		if upstreamThinking, keep := anthropicThinkingToUpstream(thinking); keep {
+			out["thinking"] = upstreamThinking
+		}
 		if _, exists := out["reasoning_effort"]; !exists {
 			if effort := reasoningEffortFromThinking(thinking); effort != "" {
 				out["reasoning_effort"] = effort
@@ -178,8 +180,6 @@ func anthropicMessageToOpenAI(msg map[string]any) map[string]any {
 		return out
 	case "user":
 		textParts := make([]string, 0)
-		contentParts := make([]any, 0)
-		preserveStructuredContent := false
 		toolResults := make([]map[string]any, 0)
 		for _, raw := range blocks {
 			block, ok := raw.(map[string]any)
@@ -190,9 +190,6 @@ func anthropicMessageToOpenAI(msg map[string]any) map[string]any {
 			case "text":
 				if text := stringValue(block["text"]); text != "" {
 					textParts = append(textParts, text)
-					part, structured := anthropicTextBlockToOpenAI(block)
-					contentParts = append(contentParts, part)
-					preserveStructuredContent = preserveStructuredContent || structured
 				}
 			case "tool_result":
 				content := block["content"]
@@ -210,9 +207,6 @@ func anthropicMessageToOpenAI(msg map[string]any) map[string]any {
 			}
 		}
 		content := any(strings.Join(textParts, "\n"))
-		if preserveStructuredContent && len(contentParts) > 0 {
-			content = contentParts
-		}
 		out := map[string]any{
 			"role":    role,
 			"content": content,
@@ -237,27 +231,12 @@ func messageHasContent(msg map[string]any) bool {
 	}
 }
 
-func anthropicTextBlockToOpenAI(block map[string]any) (map[string]any, bool) {
-	out := map[string]any{
-		"type": "text",
-		"text": stringValue(block["text"]),
-	}
-	structured := false
-	if cacheControl, ok := block["cache_control"]; ok {
-		out["cache_control"] = cacheControl
-		structured = true
-	}
-	return out, structured
-}
-
 func anthropicSystemToOpenAIContent(system any) any {
 	switch v := system.(type) {
 	case string:
 		return v
 	case []any:
 		textParts := make([]string, 0, len(v))
-		contentParts := make([]any, 0, len(v))
-		preserveStructuredContent := false
 		for _, raw := range v {
 			block, ok := raw.(map[string]any)
 			if !ok {
@@ -272,12 +251,6 @@ func anthropicSystemToOpenAIContent(system any) any {
 				continue
 			}
 			textParts = append(textParts, text)
-			part, structured := anthropicTextBlockToOpenAI(block)
-			contentParts = append(contentParts, part)
-			preserveStructuredContent = preserveStructuredContent || structured
-		}
-		if preserveStructuredContent && len(contentParts) > 0 {
-			return contentParts
 		}
 		return strings.Join(textParts, "\n")
 	default:
@@ -360,7 +333,14 @@ func anthropicToolChoiceToOpenAI(value any) (any, bool) {
 
 func reasoningEffortFromThinking(value any) string {
 	thinking, ok := value.(map[string]any)
-	if !ok || stringValue(thinking["type"]) != "enabled" {
+	if !ok {
+		return ""
+	}
+	switch stringValue(thinking["type"]) {
+	case "adaptive":
+		return "medium"
+	case "enabled":
+	default:
 		return ""
 	}
 	budget := intValue(thinking["budget_tokens"])
@@ -373,6 +353,19 @@ func reasoningEffortFromThinking(value any) string {
 		return "medium"
 	default:
 		return "high"
+	}
+}
+
+func anthropicThinkingToUpstream(value any) (any, bool) {
+	thinking, ok := value.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	switch stringValue(thinking["type"]) {
+	case "enabled", "disabled":
+		return thinking, true
+	default:
+		return nil, false
 	}
 }
 

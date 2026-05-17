@@ -936,6 +936,8 @@ OpenAI-style upstream deltas may contain:
 - Text content must start at the next content-block index after the thinking block; never hardcode text index `0` when thinking may appear first.
 - When converting Anthropic history back to OpenAI-compatible messages, assistant `thinking` blocks must populate `reasoning_content`; do not merge thinking into visible `content`.
 - `redacted_thinking` cannot be converted to readable upstream reasoning content; keep it out of visible text and do not invent decrypted content.
+- Anthropic text blocks with `cache_control` must be flattened to plain string content before sending to FreeBuff's OpenAI-style upstream; do not forward Anthropic-only block metadata in `messages[].content`.
+- Claude Code may send request-level `thinking.type="adaptive"`. Do not forward that value to FreeBuff upstream as `thinking`; map it to an OpenAI-style `reasoning_effort` instead.
 - FreeBuff/DeepSeek does not provide Anthropic signatures. The bridge may synthesize an empty `signature`/`signature_delta` field to preserve the Anthropic stream shape, but it must document that this is compatibility scaffolding rather than a real Claude signature.
 
 #### 4. Validation & Error Matrix
@@ -946,6 +948,8 @@ OpenAI-style upstream deltas may contain:
 | Upstream stream has only `content` | emit text block at index `0` |
 | Client sends prior assistant `thinking` in history | convert it to upstream `reasoning_content` |
 | Client sends prior assistant `redacted_thinking` only | ignore it for upstream reasoning and do not expose it as text |
+| Client sends system/user text blocks with `cache_control` | flatten text blocks into newline-joined string content and drop `cache_control` |
+| Client sends request-level `thinking.type="adaptive"` | omit upstream `thinking` and set `reasoning_effort` |
 | Upstream returns non-2xx stream response | copy raw error body, classify/log as non-OK, and do not invoke the provider SSE rewriter |
 | Upstream non-2xx stream body is small JSON | capture it in `BodyPreview` so request logs show the upstream error message |
 
@@ -955,11 +959,13 @@ OpenAI-style upstream deltas may contain:
 - Base: upstream returns no reasoning deltas; the bridge emits only a normal text block.
 - Bad: the bridge drops prior assistant thinking, causing upstream `400 invalid_request_error` such as ``reasoning_content ... must be passed back``.
 - Bad: the bridge appends thinking text to assistant `content`, leaking hidden reasoning as visible conversation text.
+- Bad: the bridge forwards Anthropic `cache_control` blocks or `thinking.type="adaptive"` to FreeBuff upstream, causing provider `400` validation errors before any SSE data is emitted.
 
 #### 6. Tests Required
 
 - Adapter unit test for OpenAI-style `reasoning_content` SSE converting to Anthropic `thinking_delta` plus `signature_delta`.
 - Adapter unit test for Anthropic assistant `thinking` history converting back to upstream `reasoning_content`.
+- Adapter unit test for Claude Code `thinking.type="adaptive"` plus cached text blocks converting to upstream-valid OpenAI-style request content.
 - Transport/orchestration tests for non-2xx stream responses preserving `BodyPreview` and logging a concrete upstream error.
 - Live smoke when changing this bridge: first turn must produce `thinking_delta`; second turn must include prior `thinking` and return HTTP 200 without upstream `reasoning_content` errors.
 
