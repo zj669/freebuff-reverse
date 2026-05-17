@@ -713,10 +713,12 @@ func TestManagerExpiresIdleFreeBuffUnlimitedSessionBeforeDifferentModel(t *testi
 	tp := &sessionTransport{responses: []*channels.OutboundResponse{
 		{Status: http.StatusNoContent, Headers: http.Header{}},
 		jsonSessionResponse(map[string]any{"status": "active", "instanceId": "inst-flash", "model": "deepseek/deepseek-v4-flash", "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)}),
+		jsonSessionResponse(map[string]any{"runId": "session-run-flash"}),
 		jsonSessionResponse(map[string]any{"status": "ended", "instanceId": "inst-flash", "model": "deepseek/deepseek-v4-flash"}),
 		jsonSessionResponse(map[string]any{"status": "none"}),
 		jsonSessionResponse(map[string]any{"status": "none"}),
 		jsonSessionResponse(map[string]any{"status": "active", "instanceId": "inst-pro", "model": "deepseek/deepseek-v4-pro", "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)}),
+		jsonSessionResponse(map[string]any{"runId": "session-run-pro"}),
 	}}
 	adapter := freebuff.New(freebuff.WithBaseURL("https://codebuff.test"))
 	registry := channels.NewRegistry()
@@ -744,16 +746,16 @@ func TestManagerExpiresIdleFreeBuffUnlimitedSessionBeforeDifferentModel(t *testi
 	if proLease.AccountID != account.ID {
 		t.Fatalf("pro lease account = %s, want %s", proLease.AccountID, account.ID)
 	}
-	if len(tp.requests) != 6 {
-		t.Fatalf("request count = %d, want 6", len(tp.requests))
+	if len(tp.requests) != 8 {
+		t.Fatalf("request count = %d, want 8", len(tp.requests))
 	}
-	if tp.requests[2].Method != http.MethodDelete {
-		t.Fatalf("request 2 method = %s, want DELETE", tp.requests[2].Method)
+	if tp.requests[3].Method != http.MethodDelete {
+		t.Fatalf("request 3 method = %s, want DELETE", tp.requests[3].Method)
 	}
-	if tp.requests[3].Method != http.MethodGet {
-		t.Fatalf("request 3 method = %s, want GET release verification", tp.requests[3].Method)
+	if tp.requests[4].Method != http.MethodGet {
+		t.Fatalf("request 4 method = %s, want GET release verification", tp.requests[4].Method)
 	}
-	if got := tp.requests[5].Headers.Get("x-freebuff-model"); got != "deepseek/deepseek-v4-pro" {
+	if got := tp.requests[6].Headers.Get("x-freebuff-model"); got != "deepseek/deepseek-v4-pro" {
 		t.Fatalf("joined model = %q, want pro", got)
 	}
 	snapshots := manager.Snapshot()
@@ -794,6 +796,7 @@ func TestManagerDoesNotRecordEndedWhenFreeBuffReclaimReleaseFails(t *testing.T) 
 	tp := &sessionTransport{responses: []*channels.OutboundResponse{
 		{Status: http.StatusNoContent, Headers: http.Header{}},
 		jsonSessionResponse(map[string]any{"status": "active", "instanceId": "inst-flash", "model": "deepseek/deepseek-v4-flash", "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)}),
+		jsonSessionResponse(map[string]any{"runId": "session-run-flash"}),
 		{
 			Status:      http.StatusInternalServerError,
 			Headers:     http.Header{},
@@ -820,11 +823,11 @@ func TestManagerDoesNotRecordEndedWhenFreeBuffReclaimReleaseFails(t *testing.T) 
 	if err == nil {
 		t.Fatal("acquire pro succeeded, want capacity error after reclaim release failure")
 	}
-	if len(tp.requests) != 3 {
-		t.Fatalf("request count = %d, want initial fetch, join, failed DELETE", len(tp.requests))
+	if len(tp.requests) != 4 {
+		t.Fatalf("request count = %d, want initial fetch, join, session run, failed DELETE", len(tp.requests))
 	}
-	if tp.requests[2].Method != http.MethodDelete {
-		t.Fatalf("request 2 method = %s, want DELETE", tp.requests[2].Method)
+	if tp.requests[3].Method != http.MethodDelete {
+		t.Fatalf("request 3 method = %s, want DELETE", tp.requests[3].Method)
 	}
 	snapshots := manager.Snapshot()
 	if len(snapshots) != 1 || snapshots[0].ID != flashSessionID {
@@ -974,6 +977,91 @@ func TestManagerUsesProviderSessionExpiryWhenEarlierThanTTL(t *testing.T) {
 	got := time.Unix(snapshots[0].ExpiresAtUnix, 0)
 	if got.Before(expiresAt.Add(-2*time.Second)) || got.After(expiresAt.Add(2*time.Second)) {
 		t.Fatalf("session expires at %s, want near provider expiry %s", got, expiresAt)
+	}
+}
+
+func TestManagerRegisterRestoredSessionRecordsAndReleasesAccountSlot(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-restore.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	account := &accounts.Record{
+		ChannelID:  "demo",
+		Name:       "Ada",
+		Credential: "token",
+		IsActive:   true,
+	}
+	if err := repo.Create(account); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	expiresAt := time.Now().Add(50 * time.Millisecond)
+	registry := channels.NewRegistry()
+	if err := registry.Register(&testAdapter{
+		id: "demo",
+		policy: expiryPolicy{NoopSessionPolicy: channels.NoopSessionPolicy{
+			TTL:            time.Hour,
+			MaxPerAccount:  1,
+			MaxConcurrency: 2,
+		}, expiresAt: expiresAt},
+	}); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	recorder := &recordingStateRecorder{}
+	pool := accounts.NewPool(repo)
+	manager := NewManager(registry, pool, nil, Config{StateRecorder: recorder})
+	state := channels.State{"freebuff_model": "deepseek/deepseek-v4-pro"}
+
+	registered, err := manager.RegisterRestoredSession(context.Background(), "demo", account.ID, "demo|deepseek/deepseek-v4-pro", state)
+	if err != nil {
+		t.Fatalf("register restored session: %v", err)
+	}
+	if !registered {
+		t.Fatal("register restored session returned false, want true")
+	}
+	state["freebuff_model"] = "mutated-after-register"
+
+	snapshots := manager.Snapshot()
+	if len(snapshots) != 1 {
+		t.Fatalf("snapshots = %+v, want one restored session", snapshots)
+	}
+	if snapshots[0].AccountID != account.ID || snapshots[0].Key != "demo|deepseek/deepseek-v4-pro" {
+		t.Fatalf("snapshot = %+v, want restored account and key", snapshots[0])
+	}
+	if snapshots[0].Details["freebuff_model"] != "deepseek/deepseek-v4-pro" {
+		t.Fatalf("snapshot details = %+v, want cloned state", snapshots[0].Details)
+	}
+	if snapshots[0].MaxConcurrency != 2 {
+		t.Fatalf("max concurrency = %d, want 2", snapshots[0].MaxConcurrency)
+	}
+	if len(recorder.events) != 1 || recorder.events[0].LocalSessionID != snapshots[0].ID {
+		t.Fatalf("recorded events = %+v, snapshot id %s", recorder.events, snapshots[0].ID)
+	}
+	poolSnapshots := pool.Snapshot()
+	if len(poolSnapshots) != 1 || poolSnapshots[0].AccountID != account.ID || poolSnapshots[0].SessionCount != 1 {
+		t.Fatalf("pool snapshots = %+v, want restored account count 1", poolSnapshots)
+	}
+
+	duplicate, err := manager.RegisterRestoredSession(context.Background(), "demo", account.ID, "demo|deepseek/deepseek-v4-pro", channels.State{"freebuff_model": "duplicate"})
+	if err != nil {
+		t.Fatalf("duplicate restore: %v", err)
+	}
+	if duplicate {
+		t.Fatal("duplicate restored session registered, want skip")
+	}
+	if got := pool.Snapshot()[0].SessionCount; got != 1 {
+		t.Fatalf("pool count after duplicate = %d, want 1", got)
+	}
+
+	time.Sleep(80 * time.Millisecond)
+	manager.reap()
+	if snapshots := manager.Snapshot(); len(snapshots) != 0 {
+		t.Fatalf("snapshots after expiry = %+v, want none", snapshots)
+	}
+	if got := pool.Snapshot()[0].SessionCount; got != 0 {
+		t.Fatalf("pool count after restored session expiry = %d, want 0", got)
 	}
 }
 

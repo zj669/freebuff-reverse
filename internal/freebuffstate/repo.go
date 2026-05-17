@@ -9,6 +9,7 @@ import (
 	"math"
 	"time"
 
+	"freebuff-reverse/internal/channels"
 	"freebuff-reverse/internal/freebufffacts"
 	"freebuff-reverse/internal/session"
 )
@@ -85,6 +86,32 @@ type UpstreamSession struct {
 	EndedAt        int64  `json:"ended_at"`
 	UpdatedAt      int64  `json:"updated_at"`
 	RawJSON        string `json:"-"`
+}
+
+func (s UpstreamSession) RestoreState() channels.State {
+	state := channels.State{}
+	if s.InstanceID != "" {
+		state[stateInstanceID] = s.InstanceID
+	}
+	if s.Model != "" {
+		state[stateModel] = s.Model
+	}
+	if s.Status != "" {
+		state[stateStatus] = s.Status
+	}
+	if s.AdmittedAt > 0 {
+		state[stateAdmittedAtUnix] = s.AdmittedAt
+	}
+	if s.ExpiresAt > 0 {
+		state[stateExpiresAtUnix] = s.ExpiresAt
+	}
+	if s.RemainingMs > 0 {
+		state[stateRemainingMs] = s.RemainingMs
+	}
+	if s.RawJSON != "" {
+		state[stateRawSessionJSON] = s.RawJSON
+	}
+	return state
 }
 
 type rateLimitPayload struct {
@@ -174,6 +201,34 @@ func (r *Repo) GetUpstreamSession(ctx context.Context, instanceID string) (*Upst
 
 func (r *Repo) ListUpstreamSessions(ctx context.Context, accountID string) ([]UpstreamSession, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT instance_id, account_id, local_session_id, model, quota_group, status, admitted_at, expires_at, remaining_ms, ended_at, updated_at, raw_json FROM freebuff_upstream_sessions WHERE account_id = ? ORDER BY updated_at DESC`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []UpstreamSession{}
+	for rows.Next() {
+		rec, err := scanUpstreamSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *rec)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repo) ListActiveUpstreamSessions(ctx context.Context, now time.Time) ([]UpstreamSession, error) {
+	if r == nil || r.db == nil {
+		return nil, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT instance_id, account_id, local_session_id, model, quota_group, status, admitted_at, expires_at, remaining_ms, ended_at, updated_at, raw_json
+		FROM freebuff_upstream_sessions
+		WHERE status = 'active'
+		  AND (ended_at IS NULL OR ended_at = 0)
+		  AND (expires_at IS NULL OR expires_at = 0 OR expires_at > ?)
+		ORDER BY updated_at DESC`, now.Unix())
 	if err != nil {
 		return nil, err
 	}

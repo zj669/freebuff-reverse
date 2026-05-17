@@ -64,6 +64,8 @@ The Compose file sets Docker-specific paths so container recreation does not los
 | `TRANSPORT_REQUEST_REUSE` | `false` | Enables request-scoped transport reuse when set true. |
 | `FREEBUFF_TRANSPORT_REUSE` | `false` | FreeBuff-specific alias for request-scoped transport reuse. |
 | `FREEBUFF_TRANSPORT_REUSE_SCOPE` | empty | Set to `request` to enable request-scoped reuse. |
+| `FREEBUFF_RUN_SETUP_MODE` | `session_reuse` | Controls FreeBuff run setup. `session_reuse` creates one real parent run id for each FreeBuff upstream session and reuses it until session cleanup; `parent_sync_async_tree` keeps per-request parent creation but backgrounds the child tree; `sync_parallel` keeps parent/child setup on the request path with independent calls parallelized. |
+| `FREEBUFF_SESSION_RUN_MAX_AGE_MS` | `3600000` | Maximum age for a session-level FreeBuff parent run id before the adapter creates a replacement. |
 | `TZ` | `Asia/Shanghai` | Container timezone. |
 
 ## Persistent Data

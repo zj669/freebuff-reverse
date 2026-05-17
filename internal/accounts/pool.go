@@ -103,6 +103,51 @@ func (p *Pool) ReserveSlotExcludingPreferred(channelID string, maxPerAccount int
 	return chosen.ToChannel(), release, nil
 }
 
+func (p *Pool) ReserveAccountSlot(channelID, accountID string, maxPerAccount int) (channels.Account, func(), error) {
+	if accountID == "" {
+		return channels.Account{}, nil, ErrNoEligibleAccount
+	}
+	rec, err := p.repo.Get(accountID)
+	if err != nil {
+		return channels.Account{}, nil, err
+	}
+	if rec.ChannelID != channelID {
+		return channels.Account{}, nil, ErrNoEligibleAccount
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	candidate, blockedReason, err := p.slotCandidateLocked(rec, maxPerAccount, nil, time.Now())
+	if err != nil {
+		return channels.Account{}, nil, err
+	}
+	if !candidate.view.Eligible {
+		if blockedReason == "quota_exceeded" {
+			return channels.Account{}, nil, ErrQuotaExceeded
+		}
+		return channels.Account{}, nil, ErrNoEligibleAccount
+	}
+
+	rt := p.runtimes[rec.ID]
+	rt.sessionCount++
+	rt.lastUsedAt = time.Now()
+
+	released := false
+	release := func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if released {
+			return
+		}
+		released = true
+		if r := p.runtimes[rec.ID]; r != nil && r.sessionCount > 0 {
+			r.sessionCount--
+		}
+	}
+	return rec.ToChannel(), release, nil
+}
+
 func (p *Pool) SlotCandidates(channelID string, maxPerAccount int, excluded map[string]struct{}) ([]channels.AccountCandidate, error) {
 	records, err := p.repo.ListByChannel(channelID)
 	if err != nil {

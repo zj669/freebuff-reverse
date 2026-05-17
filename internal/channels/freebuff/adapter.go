@@ -47,6 +47,9 @@ const (
 	stateDeviceBrowserUA   = "freebuff_device_browser_ua"
 	stateMeID              = "freebuff_me_id"
 	stateMeEmail           = "freebuff_me_email"
+	stateSessionRunID      = "freebuff_session_run_id"
+	stateSessionRunCreated = "freebuff_session_run_created_at_unix"
+	stateSessionRunExpires = "freebuff_session_run_expires_at_unix"
 
 	keyPrefix      = ID + "|"
 	keyInvalidJSON = ID + "|__invalid_json__"
@@ -66,24 +69,29 @@ type Adapter struct {
 	authBaseURL string
 	sessionTTL  time.Duration
 
-	mu            sync.Mutex
-	runtimes      map[string]runtime
-	loginSessions map[string]accountLoginSession
-	async         *asyncSideEffects
-	scheduler     *premiumScheduler
+	mu               sync.Mutex
+	runtimes         map[string]runtime
+	loginSessions    map[string]accountLoginSession
+	async            *asyncSideEffects
+	scheduler        *premiumScheduler
+	runSetupMode     freebuffRunSetupMode
+	sessionRunMaxAge time.Duration
 }
 
 type runtime struct {
-	credential       string
-	baseURL          string
-	transport        channels.Transport
-	transportProfile channels.TransportProfile
-	runID            string
-	parentRunID      string
-	childRunID       string
-	adsSessionID     string
-	meProfile        meInfo
-	device           deviceProfile
+	credential          string
+	baseURL             string
+	transport           channels.Transport
+	transportProfile    channels.TransportProfile
+	runID               string
+	parentRunID         string
+	childRunID          string
+	sessionRunID        string
+	sessionRunCreatedAt time.Time
+	sessionRunExpiresAt time.Time
+	adsSessionID        string
+	meProfile           meInfo
+	device              deviceProfile
 }
 
 type meInfo struct {
@@ -93,13 +101,15 @@ type meInfo struct {
 
 func New(opts ...Option) *Adapter {
 	a := &Adapter{
-		baseURL:       defaultBaseURL,
-		authBaseURL:   defaultAuthBaseURL,
-		sessionTTL:    time.Hour,
-		runtimes:      make(map[string]runtime),
-		loginSessions: make(map[string]accountLoginSession),
-		async:         newAsyncSideEffects(defaultADSQueueSize, defaultFinalizeQueueSize),
-		scheduler:     newPremiumScheduler(defaultSchedulerConfig()),
+		baseURL:          defaultBaseURL,
+		authBaseURL:      defaultAuthBaseURL,
+		sessionTTL:       time.Hour,
+		runtimes:         make(map[string]runtime),
+		loginSessions:    make(map[string]accountLoginSession),
+		async:            newAsyncSideEffects(defaultADSQueueSize, defaultFinalizeQueueSize),
+		scheduler:        newPremiumScheduler(defaultSchedulerConfig()),
+		runSetupMode:     defaultRunSetupMode(),
+		sessionRunMaxAge: defaultSessionRunMaxAge(),
 	}
 	for _, opt := range opts {
 		opt(a)
@@ -131,9 +141,23 @@ func WithSessionTTL(ttl time.Duration) Option {
 	}
 }
 
-func WithAsyncSideEffectLimits(adsQueueSize, finalizeQueueSize int) Option {
+func WithAsyncSideEffectLimits(adsQueueSize, finalizeQueueSize int, runTreeQueueSize ...int) Option {
 	return func(a *Adapter) {
-		a.async = newAsyncSideEffects(adsQueueSize, finalizeQueueSize)
+		a.async = newAsyncSideEffects(adsQueueSize, finalizeQueueSize, runTreeQueueSize...)
+	}
+}
+
+func WithRunSetupMode(mode string) Option {
+	return func(a *Adapter) {
+		a.runSetupMode = parseRunSetupMode(mode)
+	}
+}
+
+func WithSessionRunMaxAge(maxAge time.Duration) Option {
+	return func(a *Adapter) {
+		if maxAge > 0 {
+			a.sessionRunMaxAge = maxAge
+		}
 	}
 }
 
@@ -241,6 +265,10 @@ func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key s
 	if session.Status == "active" && session.InstanceID != "" {
 		if session.Model == model {
 			state := mergeRuntimeState(sessionState(baseURL, session), rt)
+			state, rt, err = a.ensureSessionRun(ctx, acc.ID, key, rt, model, state)
+			if err != nil {
+				return nil, err
+			}
 			if a.scheduler != nil {
 				a.scheduler.observeSession(acc.ID, model, session, state)
 			}
@@ -285,6 +313,10 @@ func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key s
 	created.mergeQuotaFallback(session)
 
 	state := mergeRuntimeState(sessionState(baseURL, created), rt)
+	state, rt, err = a.ensureSessionRun(ctx, acc.ID, key, rt, model, state)
+	if err != nil {
+		return nil, err
+	}
 	if a.scheduler != nil {
 		a.scheduler.observeSession(acc.ID, model, created, state)
 	}
@@ -340,6 +372,7 @@ func (a *Adapter) ReclaimSessionForRequest(ctx context.Context, acc channels.Acc
 	}
 	activeModel := state.String(stateModel)
 	baseURL := firstNonEmptyString(state.String(stateBaseURL), a.baseURLFor(acc))
+	a.finishSessionRun(ctx, acc.ID, keyPrefix+CanonicalModel(activeModel), state, "reclaimed")
 	afterRelease, err := a.releaseReclaimableSession(ctx, tp, baseURL, acc.Credential, accountTransportProfile(acc), activeModel, requestedModel)
 	if err != nil {
 		return nil, false, err
@@ -379,6 +412,66 @@ func (a *Adapter) RefreshAccountState(ctx context.Context, acc channels.Account,
 		return nil, err
 	}
 	return sessionState(baseURL, session), nil
+}
+
+func (a *Adapter) RestoreSession(ctx context.Context, acc channels.Account, key string, state channels.State, tp channels.Transport) (channels.State, bool, error) {
+	model, err := modelFromKey(key)
+	if err != nil {
+		return nil, false, err
+	}
+	if strings.TrimSpace(acc.Credential) == "" {
+		return nil, false, fmt.Errorf("freebuff: account %q has empty credential", acc.ID)
+	}
+	if tp == nil {
+		return nil, false, fmt.Errorf("freebuff: transport unavailable for restore")
+	}
+	instanceID := ""
+	if state != nil {
+		instanceID = state.String(stateInstanceID)
+		if persistedModel := state.String(stateModel); persistedModel != "" && CanonicalModel(persistedModel) != model {
+			return nil, false, nil
+		}
+	}
+	if instanceID == "" {
+		return nil, false, nil
+	}
+
+	baseURL := firstNonEmptyString(state.String(stateBaseURL), a.baseURLFor(acc))
+	rt := runtime{
+		credential:       acc.Credential,
+		baseURL:          baseURL,
+		transport:        tp,
+		transportProfile: accountTransportProfile(acc),
+		adsSessionID:     generateAdsSessionID(),
+		device:           generateDeviceProfile(),
+	}
+	session, err := a.fetchActiveSession(ctx, tp, baseURL, acc.Credential, instanceID, rt.transportProfile)
+	if err != nil {
+		return nil, false, err
+	}
+	if session.Status != "active" || session.InstanceID == "" {
+		return nil, false, nil
+	}
+	if session.InstanceID != instanceID {
+		return nil, false, nil
+	}
+	if session.Model == "" || CanonicalModel(session.Model) != model {
+		return nil, false, nil
+	}
+	if expires := parseExpiresAtUnix(session.ExpiresAt); expires > 0 && expires <= time.Now().Unix() {
+		return nil, false, nil
+	}
+
+	restored := mergeRuntimeState(sessionState(baseURL, session), rt)
+	restored, rt, err = a.ensureSessionRun(ctx, acc.ID, key, rt, model, restored)
+	if err != nil {
+		return nil, false, err
+	}
+	if a.scheduler != nil {
+		a.scheduler.observeSession(acc.ID, model, session, restored)
+	}
+	a.setRuntime(acc.ID, key, rt)
+	return restored, true, nil
 }
 
 func (a *Adapter) ClassifySessionHealth(_ channels.State, c channels.ResponseClass) channels.Verdict {
@@ -432,40 +525,20 @@ func (a *Adapter) PrepareOutbound(ctx context.Context, lease *channels.Lease, in
 	}
 
 	runSetupStarted := time.Now()
-	parentRunID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model, rt.transportProfile)
-	if err != nil {
-		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
-		return nil, err
-	}
-	rt.parentRunID = parentRunID
-
-	childRunID, err := a.createChildRun(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID, rt.transportProfile)
-	if err != nil {
-		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
-		return nil, err
-	}
-	rt.childRunID = childRunID
-
-	childStart := time.Now()
-	if err := a.recordRunStep(ctx, rt.transport, rt.baseURL, rt.credential, childRunID, "", "completed", 1, childStart, rt.transportProfile); err != nil {
-		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
-		return nil, err
-	}
-	if err := a.finishChildRun(ctx, rt.transport, rt.baseURL, rt.credential, childRunID, rt.transportProfile); err != nil {
-		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
-		return nil, err
-	}
-
-	if err := a.recordParentStep1(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID, []string{childRunID}, childStart, rt.transportProfile); err != nil {
-		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
-		return nil, err
-	}
+	runSetup, rt, err := a.prepareFreeBuffRun(ctx, lease.AccountID, lease.Key, rt, model)
 	recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
+	if err != nil {
+		return nil, err
+	}
+	rt.parentRunID = runSetup.parentRunID
+	rt.childRunID = runSetup.childRunID
 
 	a.setRuntimeWithRuns(lease.AccountID, lease.Key, rt)
-	a.setRunID(lease.AccountID, lease.Key, parentRunID)
+	if a.effectiveRunSetupMode() != freebuffRunSetupModeSessionReuse {
+		a.setRunID(lease.AccountID, lease.Key, runSetup.parentRunID)
+	}
 
-	outBody := buildCodebuffBody(body, model, parentRunID, instanceID, false)
+	outBody := buildCodebuffBody(body, model, runSetup.parentRunID, instanceID, false)
 	addCodebuffStop(outBody)
 	payload, err := json.Marshal(outBody)
 	if err != nil {
@@ -536,40 +609,20 @@ func (a *Adapter) PrepareStreamOutbound(ctx context.Context, lease *channels.Lea
 	}
 
 	runSetupStarted := time.Now()
-	parentRunID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model, rt.transportProfile)
-	if err != nil {
-		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
-		return nil, err
-	}
-	rt.parentRunID = parentRunID
-
-	childRunID, err := a.createChildRun(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID, rt.transportProfile)
-	if err != nil {
-		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
-		return nil, err
-	}
-	rt.childRunID = childRunID
-
-	childStart := time.Now()
-	if err := a.recordRunStep(ctx, rt.transport, rt.baseURL, rt.credential, childRunID, "", "completed", 1, childStart, rt.transportProfile); err != nil {
-		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
-		return nil, err
-	}
-	if err := a.finishChildRun(ctx, rt.transport, rt.baseURL, rt.credential, childRunID, rt.transportProfile); err != nil {
-		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
-		return nil, err
-	}
-
-	if err := a.recordParentStep1(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID, []string{childRunID}, childStart, rt.transportProfile); err != nil {
-		recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
-		return nil, err
-	}
+	runSetup, rt, err := a.prepareFreeBuffRun(ctx, lease.AccountID, lease.Key, rt, model)
 	recordFreeBuffPhase(ctx, "freebuff_run_setup_ms", runSetupStarted)
+	if err != nil {
+		return nil, err
+	}
+	rt.parentRunID = runSetup.parentRunID
+	rt.childRunID = runSetup.childRunID
 
 	a.setRuntimeWithRuns(lease.AccountID, lease.Key, rt)
-	a.setRunID(lease.AccountID, lease.Key, parentRunID)
+	if a.effectiveRunSetupMode() != freebuffRunSetupModeSessionReuse {
+		a.setRunID(lease.AccountID, lease.Key, runSetup.parentRunID)
+	}
 
-	outBody := buildCodebuffBody(body, model, parentRunID, instanceID, true)
+	outBody := buildCodebuffBody(body, model, runSetup.parentRunID, instanceID, true)
 	addCodebuffStop(outBody)
 	payload, err := json.Marshal(outBody)
 	if err != nil {
@@ -591,6 +644,309 @@ func (a *Adapter) ClassifyStreamResponse(status int, headers http.Header, bodyPr
 	return a.ClassifyResponse(status, headers, bodyPreview)
 }
 
+func (a *Adapter) RetryOutbound(ctx context.Context, lease *channels.Lease, _ *channels.InboundRequest, outcome channels.RetryOutcome) (*channels.OutboundRequest, bool, error) {
+	if lease == nil || outcome.Request == nil {
+		return nil, false, nil
+	}
+	if !isRunIDStateError(outcome.Status, outcome.BodyPreview) {
+		return nil, false, nil
+	}
+	rt, ok := a.runtimeFor(lease.AccountID, lease.Key)
+	if !ok {
+		return nil, false, fmt.Errorf("freebuff: runtime not found for run retry")
+	}
+	model := lease.State.String(stateModel)
+	if model == "" {
+		if _, decodedModel, _, err := decodeChatBody(outcome.Request.Body); err == nil {
+			model = decodedModel
+		}
+	}
+	if model == "" {
+		return nil, false, fmt.Errorf("freebuff: missing model for run retry")
+	}
+	replaced, err := a.replaceSessionRun(ctx, lease.AccountID, lease.Key, rt, model)
+	if err != nil {
+		return nil, false, err
+	}
+	retryRequest, err := requestWithRunID(outcome.Request, replaced.sessionRunID)
+	if err != nil {
+		return nil, false, err
+	}
+	recordFreeBuffBool(ctx, "freebuff_session_run_replaced", true)
+	return retryRequest, true, nil
+}
+
+func isRunIDStateError(status int, preview []byte) bool {
+	if status < 400 || len(preview) == 0 {
+		return false
+	}
+	body := strings.ToLower(string(preview))
+	return strings.Contains(body, "runid not running") || strings.Contains(body, "runid not found")
+}
+
+func (a *Adapter) replaceSessionRun(ctx context.Context, accountID, key string, rt runtime, model string) (runtime, error) {
+	rt.sessionRunID = ""
+	rt.parentRunID = ""
+	rt.sessionRunCreatedAt = time.Time{}
+	rt.sessionRunExpiresAt = time.Time{}
+	state := channels.State{}
+	nextState, nextRuntime, err := a.ensureSessionRun(ctx, accountID, key, rt, model, state)
+	_ = nextState
+	if err != nil {
+		return rt, err
+	}
+	a.setRuntimeWithRuns(accountID, key, nextRuntime)
+	return nextRuntime, nil
+}
+
+func requestWithRunID(req *channels.OutboundRequest, runID string) (*channels.OutboundRequest, error) {
+	if req == nil || runID == "" {
+		return nil, fmt.Errorf("freebuff: cannot retry without request and run id")
+	}
+	var body map[string]any
+	dec := json.NewDecoder(bytes.NewReader(req.Body))
+	dec.UseNumber()
+	if err := dec.Decode(&body); err != nil {
+		return nil, fmt.Errorf("freebuff: decode retry body: %w", err)
+	}
+	meta, _ := body["codebuff_metadata"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+		body["codebuff_metadata"] = meta
+	}
+	meta["run_id"] = runID
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("freebuff: marshal retry body: %w", err)
+	}
+	out := *req
+	out.Headers = req.Headers.Clone()
+	out.Body = payload
+	return &out, nil
+}
+
+type freebuffRunSetup struct {
+	parentRunID string
+	childRunID  string
+}
+
+func (a *Adapter) effectiveRunSetupMode() freebuffRunSetupMode {
+	if a.runSetupMode == "" {
+		return freebuffRunSetupModeSessionReuse
+	}
+	return a.runSetupMode
+}
+
+func (a *Adapter) ensureSessionRun(ctx context.Context, accountID, key string, rt runtime, model string, state channels.State) (channels.State, runtime, error) {
+	if a.effectiveRunSetupMode() != freebuffRunSetupModeSessionReuse {
+		return state, rt, nil
+	}
+	if rt.sessionRunID != "" && !sessionRunExpired(rt.sessionRunExpiresAt) {
+		return stateWithSessionRun(state, rt), rt, nil
+	}
+	started := time.Now()
+	parentStarted := time.Now()
+	runID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model, rt.transportProfile)
+	recordFreeBuffPhase(ctx, "freebuff_create_parent_run_ms", parentStarted)
+	if err != nil {
+		return nil, rt, err
+	}
+	rt.sessionRunID = runID
+	rt.parentRunID = runID
+	rt.sessionRunCreatedAt = started
+	rt.sessionRunExpiresAt = a.sessionRunExpiresAt(state, started)
+	a.enqueueSessionRunTree(ctx, rt)
+	return stateWithSessionRun(state, rt), rt, nil
+}
+
+func (a *Adapter) enqueueSessionRunTree(ctx context.Context, rt runtime) {
+	if rt.sessionRunID == "" {
+		return
+	}
+	if err := ctx.Err(); err != nil {
+		return
+	}
+	enqueued := a.async.enqueueRunTree(runTreeJob{
+		transport:        rt.transport,
+		baseURL:          rt.baseURL,
+		credential:       rt.credential,
+		transportProfile: rt.transportProfile,
+		parentRunID:      rt.sessionRunID,
+	})
+	if !enqueued {
+		logRunTreeQueueFull()
+	}
+}
+
+func (a *Adapter) sessionRunExpiresAt(state channels.State, started time.Time) time.Time {
+	expiresAt := started.Add(a.sessionRunMaxAge)
+	if a.sessionRunMaxAge <= 0 {
+		expiresAt = started.Add(time.Hour)
+	}
+	if stateExpires, ok := sessionStateExpiresAt(state); ok && stateExpires.Before(expiresAt) {
+		expiresAt = stateExpires
+	}
+	return expiresAt
+}
+
+func stateWithSessionRun(state channels.State, rt runtime) channels.State {
+	out := cloneFreeBuffState(state)
+	if rt.sessionRunID != "" {
+		out[stateSessionRunID] = rt.sessionRunID
+	}
+	if !rt.sessionRunCreatedAt.IsZero() {
+		out[stateSessionRunCreated] = rt.sessionRunCreatedAt.Unix()
+	}
+	if !rt.sessionRunExpiresAt.IsZero() {
+		out[stateSessionRunExpires] = rt.sessionRunExpiresAt.Unix()
+	}
+	return out
+}
+
+func cloneFreeBuffState(state channels.State) channels.State {
+	if len(state) == 0 {
+		return channels.State{}
+	}
+	out := make(channels.State, len(state))
+	for key, value := range state {
+		out[key] = value
+	}
+	return out
+}
+
+func sessionRunExpired(expiresAt time.Time) bool {
+	return !expiresAt.IsZero() && !time.Now().Before(expiresAt)
+}
+
+func sessionStateExpiresAt(state channels.State) (time.Time, bool) {
+	if state == nil {
+		return time.Time{}, false
+	}
+	switch v := state[stateExpiresAtUnix].(type) {
+	case int64:
+		if v > 0 {
+			return time.Unix(v, 0), true
+		}
+	case int:
+		if v > 0 {
+			return time.Unix(int64(v), 0), true
+		}
+	case float64:
+		if v > 0 {
+			return time.Unix(int64(v), 0), true
+		}
+	case json.Number:
+		if n, err := v.Int64(); err == nil && n > 0 {
+			return time.Unix(n, 0), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func (a *Adapter) prepareFreeBuffRun(ctx context.Context, accountID, key string, rt runtime, model string) (freebuffRunSetup, runtime, error) {
+	mode := a.effectiveRunSetupMode()
+	recordFreeBuffString(ctx, "freebuff_run_setup_mode", mode.String())
+
+	if mode == freebuffRunSetupModeSessionReuse {
+		if rt.sessionRunID != "" && !sessionRunExpired(rt.sessionRunExpiresAt) {
+			recordFreeBuffBool(ctx, "freebuff_session_run_reused", true)
+			return freebuffRunSetup{parentRunID: rt.sessionRunID}, rt, nil
+		}
+		state := channels.State{}
+		if !rt.sessionRunExpiresAt.IsZero() {
+			state[stateSessionRunExpires] = rt.sessionRunExpiresAt.Unix()
+		}
+		nextState, nextRuntime, err := a.ensureSessionRun(ctx, accountID, key, rt, model, state)
+		_ = nextState
+		if err != nil {
+			return freebuffRunSetup{}, rt, err
+		}
+		recordFreeBuffBool(ctx, "freebuff_session_run_reused", false)
+		return freebuffRunSetup{parentRunID: nextRuntime.sessionRunID}, nextRuntime, nil
+	}
+
+	parentStarted := time.Now()
+	parentRunID, err := a.createRun(ctx, rt.transport, rt.baseURL, rt.credential, model, rt.transportProfile)
+	recordFreeBuffPhase(ctx, "freebuff_create_parent_run_ms", parentStarted)
+	if err != nil {
+		return freebuffRunSetup{}, rt, err
+	}
+
+	if mode == freebuffRunSetupModeParentSyncAsyncTree {
+		enqueueStarted := time.Now()
+		enqueued := a.async.enqueueRunTree(runTreeJob{
+			transport:        rt.transport,
+			baseURL:          rt.baseURL,
+			credential:       rt.credential,
+			transportProfile: rt.transportProfile,
+			parentRunID:      parentRunID,
+		})
+		recordFreeBuffPhase(ctx, "freebuff_run_tree_async_enqueue_ms", enqueueStarted)
+		recordFreeBuffBool(ctx, "freebuff_run_tree_async_enqueued", enqueued)
+		recordFreeBuffBool(ctx, "freebuff_run_tree_async_dropped", !enqueued)
+		if !enqueued {
+			logRunTreeQueueFull()
+		}
+		return freebuffRunSetup{parentRunID: parentRunID}, rt, nil
+	}
+
+	childCreateStarted := time.Now()
+	childRunID, err := a.createChildRun(ctx, rt.transport, rt.baseURL, rt.credential, parentRunID, rt.transportProfile)
+	recordFreeBuffPhase(ctx, "freebuff_create_child_run_ms", childCreateStarted)
+	if err != nil {
+		return freebuffRunSetup{}, rt, err
+	}
+
+	childStart := time.Now()
+	parallelStarted := time.Now()
+	if err := a.completeFreeBuffRunTree(ctx, rt.transport, rt.baseURL, rt.credential, rt.transportProfile, parentRunID, childRunID, childStart); err != nil {
+		recordFreeBuffPhase(ctx, "freebuff_setup_parallel_wait_ms", parallelStarted)
+		return freebuffRunSetup{}, rt, err
+	}
+	recordFreeBuffPhase(ctx, "freebuff_setup_parallel_wait_ms", parallelStarted)
+	return freebuffRunSetup{parentRunID: parentRunID, childRunID: childRunID}, rt, nil
+}
+
+func (a *Adapter) completeFreeBuffRunTree(
+	ctx context.Context,
+	tp channels.Transport,
+	baseURL string,
+	credential string,
+	transportProfile channels.TransportProfile,
+	parentRunID string,
+	childRunID string,
+	childStart time.Time,
+) error {
+	childErr := make(chan error, 1)
+	parentErr := make(chan error, 1)
+
+	go func() {
+		childStepStarted := time.Now()
+		if err := a.recordRunStep(ctx, tp, baseURL, credential, childRunID, "", "completed", 1, childStart, transportProfile); err != nil {
+			recordFreeBuffPhase(ctx, "freebuff_child_step_ms", childStepStarted)
+			childErr <- err
+			return
+		}
+		recordFreeBuffPhase(ctx, "freebuff_child_step_ms", childStepStarted)
+		childFinishStarted := time.Now()
+		err := a.finishChildRun(ctx, tp, baseURL, credential, childRunID, transportProfile)
+		recordFreeBuffPhase(ctx, "freebuff_child_finish_ms", childFinishStarted)
+		childErr <- err
+	}()
+
+	go func() {
+		parentStepStarted := time.Now()
+		err := a.recordParentStep1(ctx, tp, baseURL, credential, parentRunID, []string{childRunID}, childStart, transportProfile)
+		recordFreeBuffPhase(ctx, "freebuff_parent_step_ms", parentStepStarted)
+		parentErr <- err
+	}()
+
+	if err := errors.Join(<-childErr, <-parentErr); err != nil {
+		return err
+	}
+	return nil
+}
+
 func recordFreeBuffPhase(ctx context.Context, name string, started time.Time) {
 	if trace := phasetiming.FromContext(ctx); trace != nil {
 		trace.Duration(name, time.Since(started))
@@ -600,6 +956,12 @@ func recordFreeBuffPhase(ctx context.Context, name string, started time.Time) {
 func recordFreeBuffBool(ctx context.Context, name string, value bool) {
 	if trace := phasetiming.FromContext(ctx); trace != nil {
 		trace.Bool(name, value)
+	}
+}
+
+func recordFreeBuffString(ctx context.Context, name string, value string) {
+	if trace := phasetiming.FromContext(ctx); trace != nil {
+		trace.String(name, value)
 	}
 }
 
@@ -631,17 +993,22 @@ func (a *Adapter) Finalize(ctx context.Context, lease *channels.Lease, outcome c
 	if lease == nil || lease.State == nil {
 		return nil
 	}
+
+	rt, ok := a.runtimeFor(lease.AccountID, lease.Key)
+	if !ok {
+		return fmt.Errorf("freebuff: runtime not found for finalizer")
+	}
+	if rt.sessionRunID != "" {
+		recordFreeBuffBool(ctx, "freebuff_parent_finish_deferred", true)
+		return nil
+	}
+
 	runID := runIDFromOutboundRequest(outcome.Request)
 	if runID == "" {
 		runID = a.popRunID(lease.AccountID, lease.Key)
 	}
 	if runID == "" {
 		return nil
-	}
-
-	rt, ok := a.runtimeFor(lease.AccountID, lease.Key)
-	if !ok {
-		return fmt.Errorf("freebuff: runtime not found for finalizer")
 	}
 
 	status := "failed"
@@ -677,6 +1044,48 @@ func (a *Adapter) Finalize(ctx context.Context, lease *channels.Lease, outcome c
 		return fmt.Errorf("freebuff: finalize inline fallback: %w", err)
 	}
 	return nil
+}
+
+func (a *Adapter) FinalizeSession(ctx context.Context, event channels.SessionFinalizeEvent) {
+	if event.ChannelID != "" && event.ChannelID != ID {
+		return
+	}
+	a.finishSessionRun(ctx, event.AccountID, event.SelectionKey, event.State, event.Reason)
+}
+
+func (a *Adapter) finishSessionRun(ctx context.Context, accountID, key string, state channels.State, reason string) {
+	rt, ok := a.takeRuntime(accountID, key)
+	if !ok || rt.sessionRunID == "" {
+		return
+	}
+	if state != nil {
+		if stateRunID := state.String(stateSessionRunID); stateRunID != "" && stateRunID != rt.sessionRunID {
+			return
+		}
+	}
+	status := "completed"
+	if reason == "failed" {
+		status = "failed"
+	}
+	job := finalizeJob{
+		transport:        rt.transport,
+		baseURL:          rt.baseURL,
+		credential:       rt.credential,
+		transportProfile: rt.transportProfile,
+		runID:            rt.sessionRunID,
+		status:           status,
+		steps:            3,
+		startedAt:        time.Now(),
+	}
+	if a.async.enqueueFinalize(job) {
+		return
+	}
+	logFinalizerQueueFull(status)
+	inlineCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalizeInlineTimeout)
+	defer cancel()
+	if err := job.run(inlineCtx, a); err != nil {
+		logFinalizerQueueFull(status)
+	}
 }
 
 func accountTransportProfile(acc channels.Account) channels.TransportProfile {
@@ -757,6 +1166,17 @@ func (a *Adapter) runtimeFor(accountID, key string) (runtime, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	rt, ok := a.runtimes[runtimeKey(accountID, key)]
+	return rt, ok
+}
+
+func (a *Adapter) takeRuntime(accountID, key string) (runtime, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	rtKey := runtimeKey(accountID, key)
+	rt, ok := a.runtimes[rtKey]
+	if ok {
+		delete(a.runtimes, rtKey)
+	}
 	return rt, ok
 }
 

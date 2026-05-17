@@ -153,6 +153,8 @@ func (tp *sequenceTransport) defaultRespond(req *channels.OutboundRequest) *chan
 		return jsonResponse(200, map[string]any{"status": "ok"})
 	case strings.Contains(req.URL, "/api/v1/agent-runs") && strings.Contains(string(req.Body), "context-pruner") && strings.Contains(string(req.Body), "START"):
 		return jsonResponse(200, map[string]any{"runId": "child-run-id"})
+	case strings.Contains(req.URL, "/api/v1/agent-runs") && strings.Contains(string(req.Body), "START"):
+		return jsonResponse(200, map[string]any{"runId": "session-run-id"})
 	case strings.Contains(req.URL, "/api/v1/agent-runs") && strings.Contains(string(req.Body), "FINISH"):
 		return jsonResponse(200, map[string]any{})
 	case strings.Contains(req.URL, "/api/v1/agent-runs/") && strings.Contains(req.URL, "/steps"):
@@ -732,8 +734,101 @@ func TestRefreshAccountStateCapturesNoneStatusWithoutDefaultModel(t *testing.T) 
 	}
 }
 
-func TestPrepareOutboundCreatesRunAndInjectsMetadata(t *testing.T) {
+func TestRestoreSessionValidatesWithInstanceGETAndRebuildsRuntime(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session":
+			if got := req.Headers.Get("x-freebuff-instance-id"); got != "restore-instance" {
+				t.Fatalf("restore instance header = %q, want restore-instance", got)
+			}
+			return jsonResponse(200, map[string]any{
+				"status":     "active",
+				"instanceId": "restore-instance",
+				"model":      "deepseek/deepseek-v4-pro",
+				"expiresAt":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
+			}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(string(req.Body), "deepseek") && strings.Contains(string(req.Body), "START"):
+			return jsonResponse(200, map[string]any{"runId": "restore-run"}), nil
+		}
+		return nil, errors.New("unexpected request")
+	}
+
+	state, valid, err := a.RestoreSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-pro", channels.State{
+		stateInstanceID: "restore-instance",
+		stateModel:      "deepseek/deepseek-v4-pro",
+	}, tp)
+	if err != nil {
+		t.Fatalf("restore session: %v", err)
+	}
+	if !valid {
+		t.Fatalf("restore session valid = false, want true")
+	}
+	if got := state.String(stateInstanceID); got != "restore-instance" {
+		t.Fatalf("instance id = %q, want restore-instance", got)
+	}
+	if got := state.String(stateModel); got != "deepseek/deepseek-v4-pro" {
+		t.Fatalf("model = %q, want deepseek/deepseek-v4-pro", got)
+	}
+	if got := state.String(stateSessionRunID); got != "restore-run" {
+		t.Fatalf("session run id = %q, want restore-run", got)
+	}
+	if _, ok := a.runtimeFor("acc-1", "freebuff|deepseek/deepseek-v4-pro"); !ok {
+		t.Fatalf("runtime was not rebuilt")
+	}
+	if len(tp.requests) != 2 {
+		t.Fatalf("restore made %d requests, want GET plus parent run START", len(tp.requests))
+	}
+}
+
+func TestRestoreSessionRejectsMismatchedUpstreamSession(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		if idx != 0 {
+			return nil, errors.New("unexpected request")
+		}
+		if req.Method != http.MethodGet || mustPath(t, req.URL) != "/api/v1/freebuff/session" {
+			t.Fatalf("unexpected restore request: %s %s", req.Method, req.URL)
+		}
+		if got := req.Headers.Get("x-freebuff-instance-id"); got != "restore-instance" {
+			t.Fatalf("restore instance header = %q, want restore-instance", got)
+		}
+		return jsonResponse(200, map[string]any{
+			"status":     "active",
+			"instanceId": "restore-instance",
+			"model":      "minimax/minimax-m2.7",
+			"expiresAt":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
+		}), nil
+	}
+
+	state, valid, err := a.RestoreSession(context.Background(), account(), "freebuff|deepseek/deepseek-v4-pro", channels.State{
+		stateInstanceID: "restore-instance",
+		stateModel:      "deepseek/deepseek-v4-pro",
+	}, tp)
+	if err != nil {
+		t.Fatalf("restore session: %v", err)
+	}
+	if valid {
+		t.Fatalf("restore session valid = true, want false")
+	}
+	if state != nil {
+		t.Fatalf("restore state = %+v, want nil", state)
+	}
+	if _, ok := a.runtimeFor("acc-1", "freebuff|deepseek/deepseek-v4-pro"); ok {
+		t.Fatalf("runtime was rebuilt for mismatched session")
+	}
+	for _, req := range tp.requests {
+		if req.Method == http.MethodPost {
+			t.Fatalf("restore unexpectedly posted to upstream")
+		}
+	}
+}
+
+func TestPrepareOutboundCreatesRunAndInjectsMetadata(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"), WithRunSetupMode(string(freebuffRunSetupModeSyncParallel)))
 	runAsyncSideEffects(t, a)
 	tp := &sequenceTransport{t: t}
 	var stateMu sync.Mutex
@@ -849,6 +944,489 @@ func TestPrepareOutboundCreatesRunAndInjectsMetadata(t *testing.T) {
 	}
 }
 
+func TestSessionRunReuseCreatesRunAtSessionStartAndReusesAcrossRequests(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"))
+	tp := &sequenceTransport{t: t}
+	var parentStartCount int
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session":
+			return &channels.OutboundResponse{Status: http.StatusNoContent, Headers: http.Header{}}, nil
+		case req.Method == http.MethodPost && path == "/api/v1/freebuff/session":
+			return jsonResponse(200, map[string]any{
+				"status":     "active",
+				"instanceId": "inst-1",
+				"model":      "minimax/minimax-m2.7",
+				"expiresAt":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
+			}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(string(req.Body), "base2-free") && strings.Contains(string(req.Body), "START"):
+			parentStartCount++
+			return jsonResponse(200, map[string]any{"runId": "session-run-1"}), nil
+		}
+		return nil, errors.New("unexpected request")
+	}
+
+	state, err := a.CreateSession(context.Background(), account(), "freebuff|minimax/minimax-m2.7", tp)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	if got := state.String(stateSessionRunID); got != "session-run-1" {
+		t.Fatalf("session run id in state = %q, want session-run-1", got)
+	}
+	lease := channels.NewLease("sess-1", "acc-1", ID, "freebuff|minimax/minimax-m2.7", state, func(channels.Verdict) {})
+	outA, err := a.PrepareOutbound(context.Background(), lease, &channels.InboundRequest{
+		ChannelID: ID,
+		Method:    http.MethodPost,
+		Path:      "/v1/chat/completions",
+		Headers:   http.Header{},
+		Body:      []byte(`{"model":"minimax-m2.7","messages":[{"role":"user","content":"a"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("prepare outbound A: %v", err)
+	}
+	outB, err := a.PrepareOutbound(context.Background(), lease, &channels.InboundRequest{
+		ChannelID: ID,
+		Method:    http.MethodPost,
+		Path:      "/v1/chat/completions",
+		Headers:   http.Header{},
+		Body:      []byte(`{"model":"minimax-m2.7","messages":[{"role":"user","content":"b"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("prepare outbound B: %v", err)
+	}
+	if got := runIDFromOutboundRequest(outA); got != "session-run-1" {
+		t.Fatalf("outbound A run id = %q, want session-run-1", got)
+	}
+	if got := runIDFromOutboundRequest(outB); got != "session-run-1" {
+		t.Fatalf("outbound B run id = %q, want session-run-1", got)
+	}
+	if parentStartCount != 1 {
+		t.Fatalf("parent run starts = %d, want 1", parentStartCount)
+	}
+	if err := a.Finalize(context.Background(), lease, channels.FinalizeOutcome{Request: outA, Status: 200, Class: channels.ClassOk}); err != nil {
+		t.Fatalf("finalize A: %v", err)
+	}
+	if got := len(a.async.finalize); got != 0 {
+		t.Fatalf("per-request finalize queue length = %d, want 0", got)
+	}
+}
+
+func TestSessionRunReuseFinishesParentOnSessionFinalize(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"), WithAsyncSideEffectLimits(2, 2, 2))
+	runAsyncSideEffects(t, a)
+	tp := &sequenceTransport{t: t}
+	var parentFinished bool
+	var mu sync.Mutex
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		body := string(req.Body)
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session":
+			return &channels.OutboundResponse{Status: http.StatusNoContent, Headers: http.Header{}}, nil
+		case req.Method == http.MethodPost && path == "/api/v1/freebuff/session":
+			return jsonResponse(200, map[string]any{
+				"status":     "active",
+				"instanceId": "inst-1",
+				"model":      "minimax/minimax-m2.7",
+				"expiresAt":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
+			}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(body, "base2-free") && strings.Contains(body, "START"):
+			return jsonResponse(200, map[string]any{"runId": "session-run-1"}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(body, "FINISH") && strings.Contains(body, "session-run-1"):
+			mu.Lock()
+			parentFinished = true
+			mu.Unlock()
+			return jsonResponse(200, map[string]any{"ok": true}), nil
+		}
+		return nil, errors.New("unexpected request")
+	}
+
+	state, err := a.CreateSession(context.Background(), account(), "freebuff|minimax/minimax-m2.7", tp)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	lease := channels.NewLease("sess-1", "acc-1", ID, "freebuff|minimax/minimax-m2.7", state, func(channels.Verdict) {})
+	out, err := a.PrepareOutbound(context.Background(), lease, &channels.InboundRequest{
+		ChannelID: ID,
+		Method:    http.MethodPost,
+		Path:      "/v1/chat/completions",
+		Headers:   http.Header{},
+		Body:      []byte(`{"model":"minimax-m2.7","messages":[{"role":"user","content":"hi"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("prepare outbound: %v", err)
+	}
+	if err := a.Finalize(context.Background(), lease, channels.FinalizeOutcome{Request: out, Status: 200, Class: channels.ClassOk}); err != nil {
+		t.Fatalf("request finalize: %v", err)
+	}
+	mu.Lock()
+	finishedBeforeSessionEnd := parentFinished
+	mu.Unlock()
+	if finishedBeforeSessionEnd {
+		t.Fatal("parent run was finished during request finalization")
+	}
+	a.FinalizeSession(context.Background(), channels.SessionFinalizeEvent{
+		ChannelID:      ID,
+		AccountID:      "acc-1",
+		LocalSessionID: "sess-1",
+		SelectionKey:   "freebuff|minimax/minimax-m2.7",
+		State:          state,
+		Reason:         "expired",
+	})
+	waitForCondition(t, "session parent finish", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return parentFinished
+	})
+}
+
+func TestSessionRunRetryReplacesRejectedRunID(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"))
+	tp := &sequenceTransport{t: t}
+	var parentStartCount int
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		switch {
+		case req.Method == http.MethodGet && path == "/api/v1/freebuff/session":
+			return &channels.OutboundResponse{Status: http.StatusNoContent, Headers: http.Header{}}, nil
+		case req.Method == http.MethodPost && path == "/api/v1/freebuff/session":
+			return jsonResponse(200, map[string]any{
+				"status":     "active",
+				"instanceId": "inst-1",
+				"model":      "minimax/minimax-m2.7",
+				"expiresAt":  time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
+			}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(string(req.Body), "base2-free") && strings.Contains(string(req.Body), "START"):
+			parentStartCount++
+			if parentStartCount == 1 {
+				return jsonResponse(200, map[string]any{"runId": "session-run-1"}), nil
+			}
+			return jsonResponse(200, map[string]any{"runId": "session-run-2"}), nil
+		}
+		return nil, errors.New("unexpected request")
+	}
+
+	state, err := a.CreateSession(context.Background(), account(), "freebuff|minimax/minimax-m2.7", tp)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	lease := channels.NewLease("sess-1", "acc-1", ID, "freebuff|minimax/minimax-m2.7", state, func(channels.Verdict) {})
+	out, err := a.PrepareOutbound(context.Background(), lease, &channels.InboundRequest{
+		ChannelID: ID,
+		Method:    http.MethodPost,
+		Path:      "/v1/chat/completions",
+		Headers:   http.Header{},
+		Body:      []byte(`{"model":"minimax-m2.7","messages":[{"role":"user","content":"hi"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("prepare outbound: %v", err)
+	}
+	retry, ok, err := a.RetryOutbound(context.Background(), lease, nil, channels.RetryOutcome{
+		Request:     out,
+		Status:      http.StatusBadRequest,
+		BodyPreview: []byte(`{"message":"runId Not Running: session-run-1"}`),
+	})
+	if err != nil {
+		t.Fatalf("retry outbound: %v", err)
+	}
+	if !ok {
+		t.Fatal("retry outbound ok = false, want true")
+	}
+	if got := runIDFromOutboundRequest(retry); got != "session-run-2" {
+		t.Fatalf("retry run id = %q, want session-run-2", got)
+	}
+	if parentStartCount != 2 {
+		t.Fatalf("parent run starts = %d, want 2", parentStartCount)
+	}
+}
+
+func TestPrepareOutboundParallelizesChildSetupAndParentStep(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"), WithRunSetupMode(string(freebuffRunSetupModeSyncParallel)))
+	tp := &sequenceTransport{t: t}
+	childStepBlocked := make(chan struct{})
+	parentStepSeen := make(chan struct{})
+	releaseChildStep := make(chan struct{})
+	var childStepOnce sync.Once
+	var parentStepOnce sync.Once
+
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		body := string(req.Body)
+		switch {
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(body, "base2-free") && strings.Contains(body, "START"):
+			return jsonResponse(200, map[string]any{"runId": "run-parent"}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(body, "context-pruner") && strings.Contains(body, "START"):
+			return jsonResponse(200, map[string]any{"runId": "child-run"}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs/child-run/steps":
+			childStepOnce.Do(func() { close(childStepBlocked) })
+			<-releaseChildStep
+			return jsonResponse(200, map[string]any{"stepId": "child-step"}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(body, "FINISH") && strings.Contains(body, "child-run"):
+			return jsonResponse(200, map[string]any{"ok": true}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs/run-parent/steps":
+			if !strings.Contains(body, `"childRunIds":["child-run"]`) {
+				return nil, errors.New("parent step missing childRunIds")
+			}
+			parentStepOnce.Do(func() { close(parentStepSeen) })
+			return jsonResponse(200, map[string]any{"stepId": "parent-step"}), nil
+		}
+		return nil, errors.New("unexpected request")
+	}
+
+	lease := testRuntimeLease(a, tp, "minimax/minimax-m2.7")
+	done := make(chan error, 1)
+	go func() {
+		_, err := a.PrepareOutbound(context.Background(), lease, &channels.InboundRequest{
+			ChannelID: ID,
+			Method:    http.MethodPost,
+			Path:      "/v1/chat/completions",
+			Headers:   http.Header{},
+			Body:      []byte(`{"model":"minimax-m2.7","messages":[{"role":"user","content":"hi"}]}`),
+		})
+		done <- err
+	}()
+
+	select {
+	case <-childStepBlocked:
+	case <-time.After(time.Second):
+		t.Fatal("child step did not start")
+	}
+	select {
+	case <-parentStepSeen:
+	case <-time.After(time.Second):
+		t.Fatal("parent step waited for child step/finish instead of running in parallel")
+	}
+	close(releaseChildStep)
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("prepare outbound: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("prepare outbound did not finish after releasing child step")
+	}
+}
+
+func TestPrepareOutboundRecordsDetailedRunSetupTimings(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"), WithRunSetupMode(string(freebuffRunSetupModeSyncParallel)))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		body := string(req.Body)
+		switch {
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(body, "base2-free") && strings.Contains(body, "START"):
+			return jsonResponse(200, map[string]any{"runId": "run-parent"}), nil
+		}
+		return nil, errors.New("unexpected request")
+	}
+
+	lease := testRuntimeLease(a, tp, "minimax/minimax-m2.7")
+	trace := phasetiming.New(time.Now())
+	ctx := phasetiming.ContextWithTrace(context.Background(), trace)
+	_, err := a.PrepareOutbound(ctx, lease, &channels.InboundRequest{
+		ChannelID: ID,
+		Method:    http.MethodPost,
+		Path:      "/v1/chat/completions",
+		Headers:   http.Header{},
+		Body:      []byte(`{"model":"minimax-m2.7","messages":[{"role":"user","content":"hi"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("prepare outbound: %v", err)
+	}
+	snapshot := trace.Snapshot()
+	if got := snapshot["freebuff_run_setup_mode"]; got != string(freebuffRunSetupModeSyncParallel) {
+		t.Fatalf("freebuff_run_setup_mode = %#v, want sync_parallel in %+v", got, snapshot)
+	}
+	for _, key := range []string{
+		"freebuff_run_setup_ms",
+		"freebuff_create_parent_run_ms",
+		"freebuff_create_child_run_ms",
+		"freebuff_child_step_ms",
+		"freebuff_child_finish_ms",
+		"freebuff_parent_step_ms",
+		"freebuff_setup_parallel_wait_ms",
+	} {
+		if _, ok := snapshot[key]; !ok {
+			t.Fatalf("phase %q missing from %+v", key, snapshot)
+		}
+	}
+}
+
+func TestPrepareOutboundSyncModeReturnsRunTreeFailure(t *testing.T) {
+	a := New(WithBaseURL("https://codebuff.test"), WithRunSetupMode(string(freebuffRunSetupModeSyncParallel)))
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		body := string(req.Body)
+		switch {
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(body, "base2-free") && strings.Contains(body, "START"):
+			return jsonResponse(200, map[string]any{"runId": "run-parent"}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(body, "context-pruner") && strings.Contains(body, "START"):
+			return jsonResponse(200, map[string]any{"runId": "child-run"}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs/child-run/steps":
+			return jsonResponse(500, map[string]any{"error": "step failed"}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs/run-parent/steps":
+			return jsonResponse(200, map[string]any{"stepId": "parent-step"}), nil
+		}
+		return nil, errors.New("unexpected request")
+	}
+
+	lease := testRuntimeLease(a, tp, "minimax/minimax-m2.7")
+	_, err := a.PrepareOutbound(context.Background(), lease, &channels.InboundRequest{
+		ChannelID: ID,
+		Method:    http.MethodPost,
+		Path:      "/v1/chat/completions",
+		Headers:   http.Header{},
+		Body:      []byte(`{"model":"minimax-m2.7","messages":[{"role":"user","content":"hi"}]}`),
+	})
+	if err == nil || !strings.Contains(err.Error(), "record run step failed") {
+		t.Fatalf("prepare outbound error = %v, want child step failure", err)
+	}
+}
+
+func TestPrepareOutboundAsyncRunTreeReturnsBeforeChildSetupAndCompletes(t *testing.T) {
+	a := New(
+		WithBaseURL("https://codebuff.test"),
+		WithRunSetupMode(string(freebuffRunSetupModeParentSyncAsyncTree)),
+		WithAsyncSideEffectLimits(2, 2, 2),
+	)
+	runAsyncSideEffects(t, a)
+	tp := &sequenceTransport{t: t}
+	childCreateStarted := make(chan struct{})
+	releaseChildCreate := make(chan struct{})
+	childFinishSeen := make(chan struct{})
+	parentStepSeen := make(chan struct{})
+	var childCreateOnce sync.Once
+	var childFinishOnce sync.Once
+	var parentStepOnce sync.Once
+
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		body := string(req.Body)
+		switch {
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(body, "base2-free") && strings.Contains(body, "START"):
+			return jsonResponse(200, map[string]any{"runId": "run-parent"}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(body, "context-pruner") && strings.Contains(body, "START"):
+			childCreateOnce.Do(func() { close(childCreateStarted) })
+			<-releaseChildCreate
+			return jsonResponse(200, map[string]any{"runId": "child-run"}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs/child-run/steps":
+			return jsonResponse(200, map[string]any{"stepId": "child-step"}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(body, "FINISH") && strings.Contains(body, "child-run"):
+			childFinishOnce.Do(func() { close(childFinishSeen) })
+			return jsonResponse(200, map[string]any{"ok": true}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs/run-parent/steps":
+			if !strings.Contains(body, `"childRunIds":["child-run"]`) {
+				return nil, errors.New("parent step missing childRunIds")
+			}
+			parentStepOnce.Do(func() { close(parentStepSeen) })
+			return jsonResponse(200, map[string]any{"stepId": "parent-step"}), nil
+		}
+		return nil, errors.New("unexpected request")
+	}
+
+	lease := testRuntimeLease(a, tp, "minimax/minimax-m2.7")
+	trace := phasetiming.New(time.Now())
+	ctx := phasetiming.ContextWithTrace(context.Background(), trace)
+	started := time.Now()
+	out, err := a.PrepareOutbound(ctx, lease, &channels.InboundRequest{
+		ChannelID: ID,
+		Method:    http.MethodPost,
+		Path:      "/v1/chat/completions",
+		Headers:   http.Header{},
+		Body:      []byte(`{"model":"minimax-m2.7","messages":[{"role":"user","content":"hi"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("prepare outbound: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 200*time.Millisecond {
+		t.Fatalf("prepare outbound took %s, want parent-run plus enqueue only", elapsed)
+	}
+	if got := runIDFromOutboundRequest(out); got != "run-parent" {
+		t.Fatalf("outbound run id = %q, want run-parent", got)
+	}
+	snapshot := trace.Snapshot()
+	if got := snapshot["freebuff_run_setup_mode"]; got != string(freebuffRunSetupModeParentSyncAsyncTree) {
+		t.Fatalf("freebuff_run_setup_mode = %#v, want async mode in %+v", got, snapshot)
+	}
+	if got, ok := snapshot["freebuff_run_tree_async_enqueued"].(bool); !ok || !got {
+		t.Fatalf("freebuff_run_tree_async_enqueued = %#v, want true in %+v", snapshot["freebuff_run_tree_async_enqueued"], snapshot)
+	}
+	if got, ok := snapshot["freebuff_run_tree_async_dropped"].(bool); !ok || got {
+		t.Fatalf("freebuff_run_tree_async_dropped = %#v, want false in %+v", snapshot["freebuff_run_tree_async_dropped"], snapshot)
+	}
+	for _, key := range []string{"freebuff_create_parent_run_ms", "freebuff_run_tree_async_enqueue_ms"} {
+		if _, ok := snapshot[key]; !ok {
+			t.Fatalf("phase %q missing from %+v", key, snapshot)
+		}
+	}
+	select {
+	case <-childCreateStarted:
+	case <-time.After(time.Second):
+		t.Fatal("async child run creation did not start")
+	}
+	close(releaseChildCreate)
+	select {
+	case <-childFinishSeen:
+	case <-time.After(time.Second):
+		t.Fatal("async child run was not finished")
+	}
+	select {
+	case <-parentStepSeen:
+	case <-time.After(time.Second):
+		t.Fatal("async parent step was not recorded")
+	}
+}
+
+func TestPrepareStreamOutboundAsyncRunTreeEnqueuesWithoutChildSetup(t *testing.T) {
+	a := New(
+		WithBaseURL("https://codebuff.test"),
+		WithRunSetupMode(string(freebuffRunSetupModeParentSyncAsyncTree)),
+		WithAsyncSideEffectLimits(1, 1, 1),
+	)
+	tp := &sequenceTransport{t: t}
+	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		path := mustPath(t, req.URL)
+		body := string(req.Body)
+		switch {
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(body, "base2-free") && strings.Contains(body, "START"):
+			return jsonResponse(200, map[string]any{"runId": "run-parent"}), nil
+		case req.Method == http.MethodPost && path == "/api/v1/agent-runs" && strings.Contains(body, "context-pruner"):
+			t.Fatal("child run setup should not run on caller path")
+		}
+		return nil, errors.New("unexpected request")
+	}
+
+	lease := testRuntimeLease(a, tp, "minimax/minimax-m2.7")
+	trace := phasetiming.New(time.Now())
+	ctx := phasetiming.ContextWithTrace(context.Background(), trace)
+	out, err := a.PrepareStreamOutbound(ctx, lease, &channels.InboundRequest{
+		ChannelID: ID,
+		Method:    http.MethodPost,
+		Path:      "/v1/chat/completions",
+		Headers:   http.Header{},
+		Body:      []byte(`{"model":"minimax-m2.7","stream":true,"messages":[{"role":"user","content":"hi"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("prepare stream outbound: %v", err)
+	}
+	if got := runIDFromOutboundRequest(out); got != "run-parent" {
+		t.Fatalf("outbound run id = %q, want run-parent", got)
+	}
+	if got := len(a.async.runTree); got != 1 {
+		t.Fatalf("run tree queue length = %d, want 1", got)
+	}
+	snapshot := trace.Snapshot()
+	if got := snapshot["freebuff_run_setup_mode"]; got != string(freebuffRunSetupModeParentSyncAsyncTree) {
+		t.Fatalf("freebuff_run_setup_mode = %#v, want async mode in %+v", got, snapshot)
+	}
+	if got, ok := snapshot["freebuff_run_tree_async_enqueued"].(bool); !ok || !got {
+		t.Fatalf("freebuff_run_tree_async_enqueued = %#v, want true in %+v", snapshot["freebuff_run_tree_async_enqueued"], snapshot)
+	}
+}
+
 func TestPrepareOutboundUsesModelSpecificAgent(t *testing.T) {
 	a := New(WithBaseURL("https://codebuff.test"))
 	tp := &sequenceTransport{t: t}
@@ -902,7 +1480,7 @@ func TestPrepareOutboundUsesModelSpecificAgent(t *testing.T) {
 }
 
 func TestFinalizeUsesRunIDFromOutcomeRequest(t *testing.T) {
-	a := New(WithBaseURL("https://codebuff.test"))
+	a := New(WithBaseURL("https://codebuff.test"), WithRunSetupMode(string(freebuffRunSetupModeSyncParallel)))
 	runAsyncSideEffects(t, a)
 	tp := &sequenceTransport{t: t}
 	var runCount int
@@ -980,7 +1558,7 @@ func TestFinalizeUsesRunIDFromOutcomeRequest(t *testing.T) {
 }
 
 func TestPrepareStreamOutboundCreatesRunAndPreservesStream(t *testing.T) {
-	a := New(WithBaseURL("https://codebuff.test"))
+	a := New(WithBaseURL("https://codebuff.test"), WithRunSetupMode(string(freebuffRunSetupModeSyncParallel)))
 	runAsyncSideEffects(t, a)
 	tp := &sequenceTransport{t: t}
 	var stateMu sync.Mutex
@@ -1180,7 +1758,7 @@ func TestPrepareStreamOutboundDoesNotWaitForSlowADS(t *testing.T) {
 }
 
 func TestFinalizeEnqueuesWithoutRemoteCallOnCallerPath(t *testing.T) {
-	a := New(WithBaseURL("https://codebuff.test"), WithAsyncSideEffectLimits(1, 1))
+	a := New(WithBaseURL("https://codebuff.test"), WithAsyncSideEffectLimits(1, 1), WithRunSetupMode(string(freebuffRunSetupModeSyncParallel)))
 	tp := &sequenceTransport{t: t}
 	tp.respond = func(req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
 		path := mustPath(t, req.URL)

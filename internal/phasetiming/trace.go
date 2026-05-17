@@ -81,6 +81,13 @@ func (t *Trace) Bool(name string, value bool) {
 	t.set(name, value)
 }
 
+func (t *Trace) String(name, value string) {
+	if t == nil || name == "" {
+		return
+	}
+	t.set(name, value)
+}
+
 func (t *Trace) Snapshot() map[string]any {
 	if t == nil {
 		return nil

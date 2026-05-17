@@ -10,6 +10,7 @@ func TestTraceSnapshotCopiesValues(t *testing.T) {
 	trace := New(time.Now().Add(-25 * time.Millisecond))
 	trace.Duration("prepare_total_ms", 12*time.Millisecond)
 	trace.Bool("freebuff_ads_async", true)
+	trace.String("freebuff_run_setup_mode", "sync_parallel")
 	if !trace.MarkFirst("first_content_ms") {
 		t.Fatalf("expected first mark to set value")
 	}
@@ -18,7 +19,9 @@ func TestTraceSnapshotCopiesValues(t *testing.T) {
 	}
 
 	snapshot := trace.Snapshot()
-	if snapshot["prepare_total_ms"] != int64(12) || snapshot["freebuff_ads_async"] != true {
+	if snapshot["prepare_total_ms"] != int64(12) ||
+		snapshot["freebuff_ads_async"] != true ||
+		snapshot["freebuff_run_setup_mode"] != "sync_parallel" {
 		t.Fatalf("unexpected snapshot: %+v", snapshot)
 	}
 	firstContent, ok := snapshot["first_content_ms"].(int64)

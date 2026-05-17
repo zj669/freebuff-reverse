@@ -328,6 +328,48 @@ func TestAsyncFinalizerWorkerLogsSanitizedError(t *testing.T) {
 	}
 }
 
+func TestAsyncRunTreeWorkerLogsSanitizedError(t *testing.T) {
+	a := New(WithAsyncSideEffectLimits(1, 1, 1))
+	tp := &asyncTestTransport{t: t}
+	tp.respond = func(ctx context.Context, req *channels.OutboundRequest, idx int) (*channels.OutboundResponse, error) {
+		if mustPath(t, req.URL) == "/api/v1/agent-runs" && strings.Contains(string(req.Body), "context-pruner") {
+			return nil, errors.New("upstream /api/v1/agent-runs/run-secret failed with Bearer secret-token")
+		}
+		return nil, nil
+	}
+	restore, logs := captureAsyncLogs()
+	defer restore()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.async.runRunTree(ctx, a)
+	}()
+
+	if !a.async.enqueueRunTree(runTreeJob{
+		transport:   tp,
+		baseURL:     "https://codebuff.test",
+		credential:  "secret-token",
+		parentRunID: "run-secret",
+	}) {
+		t.Fatal("run tree enqueue failed")
+	}
+	waitForAsyncLog(t, logs, "freebuff: async run tree failed")
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("run tree worker did not stop")
+	}
+	logText := logs.String()
+	if strings.Contains(logText, "run-secret") || strings.Contains(logText, "secret-token") {
+		t.Fatalf("run tree worker log leaked sensitive data: %s", logText)
+	}
+	if !strings.Contains(logText, "/api/v1/agent-runs/<redacted>") || !strings.Contains(logText, "Bearer <redacted>") {
+		t.Fatalf("run tree worker log missing redaction markers: %s", logText)
+	}
+}
+
 func testRuntimeLease(a *Adapter, tp channels.Transport, model string) *channels.Lease {
 	key := keyPrefix + model
 	a.setRuntime("acc-1", key, runtime{
@@ -359,11 +401,28 @@ func outboundWithRunID(t *testing.T, runID string) *channels.OutboundRequest {
 	return &channels.OutboundRequest{Body: body}
 }
 
-func captureAsyncLogs() (func(), *bytes.Buffer) {
-	var buf bytes.Buffer
+type asyncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *asyncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *asyncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func captureAsyncLogs() (func(), *asyncLogBuffer) {
+	buf := &asyncLogBuffer{}
 	oldWriter := log.Writer()
 	oldFlags := log.Flags()
-	log.SetOutput(&buf)
+	log.SetOutput(buf)
 	log.SetFlags(0)
 	return func() {
 		log.SetOutput(oldWriter)
@@ -371,10 +430,10 @@ func captureAsyncLogs() (func(), *bytes.Buffer) {
 			log.SetOutput(os.Stderr)
 		}
 		log.SetFlags(oldFlags)
-	}, &buf
+	}, buf
 }
 
-func waitForAsyncLog(t *testing.T, logs *bytes.Buffer, needle string) {
+func waitForAsyncLog(t *testing.T, logs *asyncLogBuffer, needle string) {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {

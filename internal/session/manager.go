@@ -314,6 +314,72 @@ func (m *Manager) createAndRegister(
 	}
 }
 
+func (m *Manager) RegisterRestoredSession(ctx context.Context, channelID, accountID, key string, state channels.State) (bool, error) {
+	adapter, ok := m.registry.Get(channelID)
+	if !ok {
+		return false, ErrNoAdapter
+	}
+	policy := adapter.SessionPolicy()
+	if policy == nil {
+		return false, fmt.Errorf("session: channel %q has nil policy", channelID)
+	}
+	if m.pool == nil {
+		return false, ErrAccountPool
+	}
+	if accountID == "" || key == "" {
+		return false, fmt.Errorf("session: restore requires account id and selection key")
+	}
+
+	m.mu.RLock()
+	if m.hasHealthySessionLocked(channelID, accountID, key, time.Now()) {
+		m.mu.RUnlock()
+		return false, nil
+	}
+	m.mu.RUnlock()
+
+	_, releaseSlot, err := m.pool.ReserveAccountSlot(channelID, accountID, policy.MaxSessionsPerAccount())
+	if err != nil {
+		return false, err
+	}
+	runtimePolicy := m.resolveRuntimePolicy(channelID, accountID, policy)
+	ttl, err := m.effectiveSessionTTL(policy, state)
+	if err != nil {
+		releaseSlot()
+		return false, err
+	}
+
+	m.mu.Lock()
+	if m.hasHealthySessionLocked(channelID, accountID, key, time.Now()) {
+		m.mu.Unlock()
+		releaseSlot()
+		return false, nil
+	}
+	id := idgen.New()
+	s := newSession(id, channelID, accountID, key, cloneState(state), ttl, runtimePolicy.MaxConcurrentPerSession, runtimePolicy.WaitOnFull, releaseSlot)
+	m.byKey[key] = append(m.byKey[key], s)
+	m.byID[id] = s
+	m.mu.Unlock()
+
+	if err := m.recordSessionState(ctx, s); err != nil {
+		m.expire(s)
+		return false, err
+	}
+	return true, nil
+}
+
+func (m *Manager) hasHealthySessionLocked(channelID, accountID, key string, now time.Time) bool {
+	for _, s := range m.byKey[key] {
+		if s.ChannelID != channelID || s.AccountID != accountID {
+			continue
+		}
+		if !s.isHealthy() || now.After(s.ExpiresAt) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 func (m *Manager) scheduleSession(
 	ctx context.Context,
 	adapter channels.ChannelAdapter,
@@ -553,6 +619,7 @@ func (m *Manager) expire(s *Session) {
 	delete(m.byID, s.ID)
 	m.mu.Unlock()
 	s.fireOnExpire()
+	m.finalizeExpiredSession(s)
 }
 
 func (m *Manager) Run(ctx context.Context) {
@@ -581,8 +648,34 @@ func (m *Manager) reap() {
 	}
 	m.mu.RUnlock()
 	for _, s := range stale {
+		if s.inFlightCount() != 0 {
+			continue
+		}
 		m.expire(s)
 	}
+}
+
+func (m *Manager) finalizeExpiredSession(s *Session) {
+	if m == nil || s == nil || m.registry == nil {
+		return
+	}
+	adapter, ok := m.registry.Get(s.ChannelID)
+	if !ok {
+		return
+	}
+	finalizer, ok := adapter.(channels.SessionFinalizer)
+	if !ok {
+		return
+	}
+	finalizer.FinalizeSession(context.Background(), channels.SessionFinalizeEvent{
+		ChannelID:      s.ChannelID,
+		AccountID:      s.AccountID,
+		LocalSessionID: s.ID,
+		SelectionKey:   s.Key,
+		State:          cloneState(s.State),
+		ExpiresAtUnix:  s.ExpiresAt.Unix(),
+		Reason:         "expired",
+	})
 }
 
 func (m *Manager) Snapshot() []Snapshot {
@@ -718,4 +811,15 @@ func normalizeRuntimePolicy(p RuntimePolicy) RuntimePolicy {
 		p.MaxConcurrentPerSession = 1
 	}
 	return p
+}
+
+func cloneState(state channels.State) channels.State {
+	if len(state) == 0 {
+		return channels.State{}
+	}
+	out := make(channels.State, len(state))
+	for key, value := range state {
+		out[key] = value
+	}
+	return out
 }

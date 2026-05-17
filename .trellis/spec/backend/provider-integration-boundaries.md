@@ -310,6 +310,170 @@ _ = recorder.RecordSessionState(ctx, session.StateEvent{
 })
 ```
 
+### Scenario: Warm restore provider-owned upstream sessions
+
+#### 1. Scope / Trigger
+
+- Trigger: startup needs to rebuild local leases/runtime from provider-owned persisted upstream session rows.
+- Applies to `cmd/gateway`, `internal/channels/contract.go`, `internal/session/manager.go`, `internal/accounts/pool.go`, `internal/freebuffstate`, and provider adapters such as FreeBuff.
+
+#### 2. Signatures
+
+```go
+type SessionRestorer interface {
+    RestoreSession(ctx context.Context, acc Account, key string, state State, tp Transport) (State, bool, error)
+}
+
+func (m *Manager) RegisterRestoredSession(ctx context.Context, channelID, accountID, key string, state channels.State) (bool, error)
+
+func (p *Pool) ReserveAccountSlot(channelID, accountID string, maxPerAccount int) (channels.Account, func(), error)
+
+func (r *Repo) ListActiveUpstreamSessions(ctx context.Context, now time.Time) ([]UpstreamSession, error)
+```
+
+#### 3. Contracts
+
+- Startup restore is best-effort and provider-specific orchestration must live at wiring boundaries, not in `internal/api`, `internal/orchestration`, or `internal/transport`.
+- `SessionRestorer.RestoreSession` validates provider state and rebuilds provider runtime; it must not create/join a new upstream session.
+- FreeBuff restore validates `status=active`, `instance_id`, model, and expiry through `GET /api/v1/freebuff/session` with `x-freebuff-instance-id`.
+- `session.Manager.RegisterRestoredSession` only accepts already-validated state; it reserves the exact account slot, computes provider TTL, inserts a local session, and records state.
+- `accounts.Pool.ReserveAccountSlot` must enforce active account, quota/cooldown/session-limit checks, and return a release callback owned by the restored session.
+- Startup logs may include account id, model, counts, and reason codes; they must not include credentials, auth headers, raw prompts, raw chat bodies, or raw upstream bodies.
+
+#### 4. Validation & Error Matrix
+
+| Condition | Behavior |
+|---|---|
+| No adapter or adapter does not implement `SessionRestorer` | skip restore; gateway still starts |
+| Persisted upstream row missing account/model/instance | skip candidate |
+| Account missing, inactive, wrong channel, proxy unavailable, expired, ended, or stale | skip candidate |
+| Upstream validation returns inactive, different model, different instance, or expired | skip candidate |
+| Upstream validation or local registration returns an unexpected error | count/log failure and continue with the next candidate |
+| Equivalent healthy local session already exists | return `registered=false` and do not reserve another slot |
+| Local state recording fails after registration | expire the local session and release the account slot before returning error |
+
+#### 5. Good / Base / Bad Cases
+
+- Good: FreeBuff startup reads `freebuff_upstream_sessions`, validates each candidate with a GET, rebuilds adapter runtime, then registers a local session through `session.Manager`.
+- Base: no active candidates exist; startup restore returns silently and request-time `CreateSession` remains the fallback.
+- Bad: startup restore calls provider `POST /api/v1/freebuff/session`; that burns the quota restore is meant to preserve.
+- Bad: generic `transport` or `orchestration` branches on `"freebuff"` to perform restore.
+- Bad: restored local sessions bypass `accounts.Pool` accounting.
+
+#### 6. Tests Required
+
+- Pool tests cover exact-account slot reservation, wrong-channel rejection, session-limit rejection, and release decrement.
+- Manager tests cover restored-session registration, duplicate skip, state recording, configured concurrency, and release on expiry.
+- Provider repo tests cover active/not-ended/not-expired candidate listing.
+- FreeBuff adapter tests assert restore uses `GET /api/v1/freebuff/session` with `x-freebuff-instance-id`, never `POST`, rebuilds runtime, and rejects mismatch/stale upstream state.
+- Gateway tests cover startup orchestration from persisted candidates into `session.Manager.Snapshot()` and skipping ineligible accounts.
+
+#### 7. Wrong vs Correct
+
+Wrong:
+
+```go
+// Startup restore creates a fresh upstream session and wastes quota.
+state, err := policy.CreateSession(ctx, acc, key, tp)
+```
+
+Correct:
+
+```go
+// Provider validates existing upstream state, then generic manager owns the local lease.
+state, ok, err := restorer.RestoreSession(ctx, acc, key, persisted.RestoreState(), tp)
+if ok {
+    _, err = manager.RegisterRestoredSession(ctx, "freebuff", acc.ID, key, state)
+}
+```
+
+### Scenario: Provider session-scoped control-plane runs
+
+#### 1. Scope / Trigger
+
+- Trigger: a provider requires a server-created control-plane id in every user request, but the id can be reused safely for the provider session.
+- Applies to FreeBuff parent `POST /api/v1/agent-runs` ids, `internal/channels/freebuff`, `internal/orchestration/runner.go`, and `internal/session/manager.go`.
+
+#### 2. Signatures
+
+```go
+type SessionFinalizeEvent struct {
+    ChannelID      string
+    AccountID      string
+    LocalSessionID string
+    SelectionKey   string
+    State          channels.State
+    ExpiresAtUnix  int64
+    Reason         string
+}
+
+type SessionFinalizer interface {
+    FinalizeSession(ctx context.Context, event SessionFinalizeEvent)
+}
+
+type OutboundRetrier interface {
+    RetryOutbound(ctx context.Context, lease *Lease, in *InboundRequest, outcome RetryOutcome) (*OutboundRequest, bool, error)
+}
+```
+
+Runtime keys:
+
+| Key | Contract |
+|---|---|
+| `FREEBUFF_RUN_SETUP_MODE=session_reuse` | Default low-latency mode; create one real parent run id for the FreeBuff upstream session. |
+| `FREEBUFF_SESSION_RUN_MAX_AGE_MS=3600000` | Default maximum session-run age before replacement. |
+
+#### 3. Contracts
+
+- Provider-specific run grammar stays in `internal/channels/freebuff`; generic orchestration may only call optional channel interfaces.
+- `session_reuse` must use a real upstream-created parent run id; missing, empty, or locally generated ids are not valid.
+- The parent run id is created at FreeBuff session create/restore or lazy replacement time, then reused for requests on that session.
+- Per-request `Finalize` must not finish a session-level parent run id. Finishing it is reserved for session reclaim, expiry, release, or runtime retirement.
+- `Session.State` may contain stable non-secret session-run metadata, but admin/public snapshots must continue hiding keys that contain `run_id`.
+- If upstream returns `runId Not Running` or `runId Not Found` before bytes are sent to the client, the adapter may create a replacement parent run id and retry once.
+
+#### 4. Validation & Error Matrix
+
+| Condition | Behavior |
+|---|---|
+| Existing session run id is present and unexpired | reuse it; no parent `POST /api/v1/agent-runs` on the request path |
+| Session run id missing or expired | create a real replacement parent run id before preparing chat |
+| Upstream rejects reused run id as not running/not found | create replacement and retry once before returning/streaming response |
+| Replacement creation fails | fail the request clearly; do not fake a run id |
+| Session expires while a request is in flight | manager must not finalize the session-level run until the in-flight count reaches zero |
+| Async finalizer queue is full | adapter may run a short inline fallback; logs must be sanitized |
+
+#### 5. Good / Base / Bad Cases
+
+- Good: first request after session creation pays the parent run create cost during session acquisition; later requests reuse the same id and go straight to chat preparation.
+- Base: rollback mode `parent_sync_async_tree` still creates a per-request parent run id but backgrounds child setup.
+- Bad: generic runner branches on `channelID == "freebuff"` to repair run ids.
+- Bad: per-request finalization sends parent `FINISH`, making the reused run id unusable for the next request.
+
+#### 6. Tests Required
+
+- FreeBuff adapter tests cover session-run creation at session start/restore, reuse across requests, no per-request parent finish, finish on session cleanup, and replacement after run-state rejection.
+- Runner tests cover optional retry hooks for sync and stream paths without provider-specific branching.
+- Session manager tests cover expiry finalization and no session finalization while a lease is in flight.
+- Deployment docs/config tests or review cover default env values and rollback mode names.
+
+#### 7. Wrong vs Correct
+
+Wrong:
+
+```go
+// Ends the parent run after every request; later reuse returns runId Not Running.
+_ = adapter.Finalize(ctx, lease, outcome)
+```
+
+Correct:
+
+```go
+// Request finalization records only request-scoped cleanup. Session cleanup
+// owns parent FINISH through the provider optional hook.
+finalizer.FinalizeSession(ctx, event)
+```
+
 ### Scenario: Provider-owned reclaim must confirm upstream release before local expiry
 
 #### 1. Scope / Trigger

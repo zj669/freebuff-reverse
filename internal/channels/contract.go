@@ -38,6 +38,10 @@ type AccountStateRefresher interface {
 	RefreshAccountState(ctx context.Context, acc Account, tp Transport) (State, error)
 }
 
+type SessionRestorer interface {
+	RestoreSession(ctx context.Context, acc Account, key string, state State, tp Transport) (State, bool, error)
+}
+
 type AccountCandidate struct {
 	Account        Account
 	Priority       int
@@ -143,6 +147,35 @@ type FinalizeOutcome struct {
 
 type Finalizer interface {
 	Finalize(ctx context.Context, lease *Lease, outcome FinalizeOutcome) error
+}
+
+type SessionFinalizeEvent struct {
+	ChannelID      string
+	AccountID      string
+	LocalSessionID string
+	SelectionKey   string
+	State          State
+	ExpiresAtUnix  int64
+	Reason         string
+}
+
+// SessionFinalizer is an optional, provider-owned hook for session-scoped
+// cleanup. Implementations must return quickly; long remote work should be
+// queued by the provider.
+type SessionFinalizer interface {
+	FinalizeSession(ctx context.Context, event SessionFinalizeEvent)
+}
+
+type RetryOutcome struct {
+	Request     *OutboundRequest
+	Status      int
+	BodyPreview []byte
+}
+
+// OutboundRetrier is an optional hook for providers that can repair a failed
+// prepared request before any response has been sent to the client.
+type OutboundRetrier interface {
+	RetryOutbound(ctx context.Context, lease *Lease, in *InboundRequest, outcome RetryOutcome) (*OutboundRequest, bool, error)
 }
 
 type BackgroundRunner interface {

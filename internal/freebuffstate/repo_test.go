@@ -203,3 +203,66 @@ func TestRecordSessionStateMarksEndedSession(t *testing.T) {
 		t.Fatalf("upstream session = %+v, want ended with ended_at", upstream)
 	}
 }
+
+func TestListActiveUpstreamSessionsFiltersRestoreCandidates(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "freebuffstate-active.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := NewRepo(db)
+	now := time.Now()
+	events := []session.StateEvent{
+		{
+			ChannelID:      ChannelID,
+			AccountID:      "acc-1",
+			LocalSessionID: "sess-active",
+			State: channels.State{
+				stateInstanceID:     "inst-active",
+				stateModel:          "deepseek/deepseek-v4-pro",
+				stateStatus:         "active",
+				stateExpiresAtUnix:  now.Add(time.Hour).Unix(),
+				stateRemainingMs:    int64(time.Hour / time.Millisecond),
+				stateRawSessionJSON: `{"status":"active","instanceId":"inst-active"}`,
+			},
+		},
+		{
+			ChannelID:      ChannelID,
+			AccountID:      "acc-1",
+			LocalSessionID: "sess-expired",
+			State: channels.State{
+				stateInstanceID:    "inst-expired",
+				stateModel:         "deepseek/deepseek-v4-pro",
+				stateStatus:        "active",
+				stateExpiresAtUnix: now.Add(-time.Minute).Unix(),
+			},
+		},
+		{
+			ChannelID:      ChannelID,
+			AccountID:      "acc-1",
+			LocalSessionID: "sess-ended",
+			State: channels.State{
+				stateInstanceID: "inst-ended",
+				stateModel:      "deepseek/deepseek-v4-pro",
+				stateStatus:     "ended",
+			},
+		},
+	}
+	for _, event := range events {
+		if err := repo.RecordSessionState(context.Background(), event); err != nil {
+			t.Fatalf("record event %s: %v", event.LocalSessionID, err)
+		}
+	}
+
+	active, err := repo.ListActiveUpstreamSessions(context.Background(), now)
+	if err != nil {
+		t.Fatalf("list active upstream sessions: %v", err)
+	}
+	if len(active) != 1 {
+		t.Fatalf("active sessions = %+v, want one candidate", active)
+	}
+	if active[0].InstanceID != "inst-active" || active[0].AccountID != "acc-1" || active[0].Model != "deepseek/deepseek-v4-pro" {
+		t.Fatalf("active candidate = %+v", active[0])
+	}
+}

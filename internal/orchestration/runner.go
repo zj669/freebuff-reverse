@@ -146,6 +146,63 @@ func (r *Runner) Execute(ctx context.Context, in *channels.InboundRequest) (*Out
 	firstResponseMS := firstResponseLatency(started, transportStarted, responseReceived, resp.FirstResponseMS)
 	recordTransportTTFB(trace, resp.FirstResponseMS, responseReceived.Sub(transportStarted))
 	class := adapter.ClassifyResponse(resp.Status, resp.Headers, resp.BodyPreview)
+	if retryOutbound, retryOK, retryErr := r.retryOutbound(ctx, adapter, lease, in, channels.RetryOutcome{
+		Request:     outbound,
+		Status:      resp.Status,
+		BodyPreview: resp.BodyPreview,
+	}); retryErr != nil {
+		finalizeErr := r.finalize(ctx, adapter, lease, channels.FinalizeOutcome{
+			Request:  outbound,
+			Response: resp,
+			Status:   resp.Status,
+			Class:    class,
+			Err:      retryErr,
+		})
+		lease.Release(channels.VerdictHealthy)
+		r.recordUsage(in, usage.Event{
+			AccountID:    lease.AccountID,
+			SessionID:    lease.SessionID,
+			SelectionKey: lease.Key,
+			Model:        modelFromLease(lease),
+			Status:       resp.Status,
+			Class:        class,
+			ClassKnown:   true,
+			LatencyMS:    time.Since(started).Milliseconds(),
+			Err:          joinedErr(retryErr, finalizeErr),
+		}, trace, started)
+		return nil, fmt.Errorf("orchestration: retry outbound: %w", retryErr)
+	} else if retryOK {
+		outbound = retryOutbound
+		transportStarted = time.Now()
+		resp, err = r.transport.Do(ctx, outbound)
+		responseReceived = time.Now()
+		if err != nil {
+			trace.Duration("transport_ttfb_ms", responseReceived.Sub(transportStarted))
+			finalizeErr := r.finalize(ctx, adapter, lease, channels.FinalizeOutcome{
+				Request: outbound,
+				Status:  0,
+				Class:   channels.ClassRetryable,
+				Err:     err,
+			})
+			lease.Release(channels.VerdictHealthy)
+			r.recordUsage(in, usage.Event{
+				AccountID:    lease.AccountID,
+				SessionID:    lease.SessionID,
+				SelectionKey: lease.Key,
+				Model:        modelFromLease(lease),
+				Class:        channels.ClassRetryable,
+				ClassKnown:   true,
+				ClassLabel:   "transport_error",
+				LatencyMS:    time.Since(started).Milliseconds(),
+				Err:          joinedErr(err, finalizeErr),
+			}, trace, started)
+			return nil, fmt.Errorf("orchestration: transport retry: %w", err)
+		}
+		tokens = tokenUsageFromCounter(adapter, outbound, resp)
+		firstResponseMS = firstResponseLatency(started, transportStarted, responseReceived, resp.FirstResponseMS)
+		recordTransportTTFB(trace, resp.FirstResponseMS, responseReceived.Sub(transportStarted))
+		class = adapter.ClassifyResponse(resp.Status, resp.Headers, resp.BodyPreview)
+	}
 	finalizeErr := r.finalize(ctx, adapter, lease, channels.FinalizeOutcome{
 		Request:  outbound,
 		Response: resp,
@@ -285,6 +342,70 @@ func (r *Runner) ExecuteStream(ctx context.Context, in *channels.InboundRequest)
 	class := streamAdapter.ClassifyStreamResponse(resp.Status, resp.Headers, resp.BodyPreview)
 	firstResponseMS := firstResponseLatency(started, transportStarted, responseReceived, resp.FirstResponseMS)
 	recordTransportTTFB(trace, resp.FirstResponseMS, responseReceived.Sub(transportStarted))
+	if retryOutbound, retryOK, retryErr := r.retryOutbound(ctx, adapter, lease, in, channels.RetryOutcome{
+		Request:     outbound,
+		Status:      resp.Status,
+		BodyPreview: resp.BodyPreview,
+	}); retryErr != nil {
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		finalizeErr := r.finalize(ctx, adapter, lease, channels.FinalizeOutcome{
+			Request: outbound,
+			Status:  resp.Status,
+			Class:   class,
+			Err:     retryErr,
+		})
+		lease.Release(channels.VerdictHealthy)
+		err := fmt.Errorf("orchestration: retry stream outbound: %w", retryErr)
+		r.recordUsage(in, usage.Event{
+			AccountID:    lease.AccountID,
+			SessionID:    lease.SessionID,
+			Stream:       true,
+			SelectionKey: lease.Key,
+			Model:        modelFromLease(lease),
+			Status:       resp.Status,
+			Class:        class,
+			ClassKnown:   true,
+			LatencyMS:    time.Since(started).Milliseconds(),
+			Err:          joinedErr(err, finalizeErr),
+		}, trace, started)
+		return nil, err
+	} else if retryOK {
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		outbound = retryOutbound
+		transportStarted = time.Now()
+		resp, err = streamTransport.DoStream(ctx, outbound)
+		responseReceived = time.Now()
+		if err != nil {
+			trace.Duration("transport_ttfb_ms", responseReceived.Sub(transportStarted))
+			finalizeErr := r.finalize(ctx, adapter, lease, channels.FinalizeOutcome{
+				Request: outbound,
+				Status:  0,
+				Class:   channels.ClassRetryable,
+				Err:     err,
+			})
+			lease.Release(channels.VerdictHealthy)
+			r.recordUsage(in, usage.Event{
+				AccountID:    lease.AccountID,
+				SessionID:    lease.SessionID,
+				Stream:       true,
+				SelectionKey: lease.Key,
+				Model:        modelFromLease(lease),
+				Class:        channels.ClassRetryable,
+				ClassKnown:   true,
+				ClassLabel:   "stream_transport_error",
+				LatencyMS:    time.Since(started).Milliseconds(),
+				Err:          joinedErr(err, finalizeErr),
+			}, trace, started)
+			return nil, fmt.Errorf("orchestration: stream transport retry: %w", err)
+		}
+		class = streamAdapter.ClassifyStreamResponse(resp.Status, resp.Headers, resp.BodyPreview)
+		firstResponseMS = firstResponseLatency(started, transportStarted, responseReceived, resp.FirstResponseMS)
+		recordTransportTTFB(trace, resp.FirstResponseMS, responseReceived.Sub(transportStarted))
+	}
 	execution := &StreamExecution{
 		Status:  resp.Status,
 		Headers: cloneHeader(resp.Headers),
@@ -360,6 +481,22 @@ func (r *Runner) finalize(ctx context.Context, adapter channels.ChannelAdapter, 
 		return fmt.Errorf("orchestration: finalize: %w", err)
 	}
 	return nil
+}
+
+func (r *Runner) retryOutbound(ctx context.Context, adapter channels.ChannelAdapter, lease *channels.Lease, in *channels.InboundRequest, outcome channels.RetryOutcome) (*channels.OutboundRequest, bool, error) {
+	retrier, ok := adapter.(channels.OutboundRetrier)
+	if !ok {
+		return nil, false, nil
+	}
+	started := time.Now()
+	defer func() {
+		if trace := phasetiming.FromContext(ctx); trace != nil {
+			trace.Duration("retry_prepare_ms", time.Since(started))
+		}
+	}()
+	retryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	return retrier.RetryOutbound(retryCtx, lease, in, outcome)
 }
 
 func (r *Runner) recordUsage(in *channels.InboundRequest, event usage.Event, trace *phasetiming.Trace, started time.Time) {

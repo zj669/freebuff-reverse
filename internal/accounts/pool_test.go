@@ -73,6 +73,60 @@ func TestReserveSlotPreferredOrderOverridesPriority(t *testing.T) {
 	}
 }
 
+func TestReserveAccountSlotUsesExactAccountAndReleases(t *testing.T) {
+	repo, closeDB := newTestRepo(t)
+	defer closeDB()
+	_ = createPoolRecord(t, repo, "first", 100)
+	second := createPoolRecord(t, repo, "second", 50)
+
+	pool := NewPool(repo)
+	acc, release, err := pool.ReserveAccountSlot("demo", second.ID, 1)
+	if err != nil {
+		t.Fatalf("reserve account slot: %v", err)
+	}
+	if acc.ID != second.ID {
+		t.Fatalf("reserved account = %s, want exact second %s", acc.ID, second.ID)
+	}
+	snapshots := pool.Snapshot()
+	if len(snapshots) != 1 {
+		t.Fatalf("snapshots = %+v, want one runtime row", snapshots)
+	}
+	counts := map[string]int{}
+	for _, snapshot := range snapshots {
+		counts[snapshot.AccountID] = snapshot.SessionCount
+	}
+	if counts[second.ID] != 1 {
+		t.Fatalf("session counts = %+v, want second 1", counts)
+	}
+	release()
+	counts = map[string]int{}
+	for _, snapshot := range pool.Snapshot() {
+		counts[snapshot.AccountID] = snapshot.SessionCount
+	}
+	if counts[second.ID] != 0 {
+		t.Fatalf("second session count after release = %d, want 0", counts[second.ID])
+	}
+}
+
+func TestReserveAccountSlotRejectsWrongChannelAndFullAccount(t *testing.T) {
+	repo, closeDB := newTestRepo(t)
+	defer closeDB()
+	rec := createPoolRecord(t, repo, "first", 100)
+
+	pool := NewPool(repo)
+	if _, _, err := pool.ReserveAccountSlot("other", rec.ID, 1); !errors.Is(err, ErrNoEligibleAccount) {
+		t.Fatalf("wrong channel reserve err = %v, want ErrNoEligibleAccount", err)
+	}
+	_, release, err := pool.ReserveAccountSlot("demo", rec.ID, 1)
+	if err != nil {
+		t.Fatalf("first reserve: %v", err)
+	}
+	defer release()
+	if _, _, err := pool.ReserveAccountSlot("demo", rec.ID, 1); !errors.Is(err, ErrNoEligibleAccount) {
+		t.Fatalf("full account reserve err = %v, want ErrNoEligibleAccount", err)
+	}
+}
+
 func TestSlotCandidatesExposeBlockedReasons(t *testing.T) {
 	repo, closeDB := newTestRepo(t)
 	defer closeDB()

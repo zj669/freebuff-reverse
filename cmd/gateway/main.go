@@ -73,6 +73,16 @@ func main() {
 		StateRecorder:           freebuffStateRepo,
 		AccountMetadataResolver: proxyResolver,
 	})
+	restoreCtx, restoreCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	restoreFreeBuffSessions(restoreCtx, freeBuffRestoreDeps{
+		registry:         registry,
+		accountRepo:      accountRepo,
+		sessions:         sm,
+		transport:        tp,
+		stateRepo:        freebuffStateRepo,
+		metadataResolver: proxyResolver,
+	})
+	restoreCancel()
 
 	logRepo := logs.NewRepo(db)
 	metricsAgg := metrics.NewAggregator()

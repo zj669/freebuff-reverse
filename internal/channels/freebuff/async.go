@@ -10,19 +10,24 @@ import (
 	"time"
 
 	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/phasetiming"
 )
 
 const (
 	defaultADSQueueSize      = 64
 	defaultFinalizeQueueSize = 64
+	defaultRunTreeQueueSize  = 64
 	asyncADSTimeout          = 10 * time.Second
 	asyncFinalizeTimeout     = 10 * time.Second
+	asyncRunTreeTimeout      = 10 * time.Second
+	asyncRunTreeSlowLogAfter = 5 * time.Second
 	finalizeInlineTimeout    = 250 * time.Millisecond
 )
 
 type asyncSideEffects struct {
 	ads      chan adsJob
 	finalize chan finalizeJob
+	runTree  chan runTreeJob
 }
 
 type adsJob struct {
@@ -50,16 +55,32 @@ type finalizeJob struct {
 	startedAt        time.Time
 }
 
-func newAsyncSideEffects(adsQueueSize, finalizeQueueSize int) *asyncSideEffects {
+type runTreeJob struct {
+	transport        channels.Transport
+	baseURL          string
+	credential       string
+	transportProfile channels.TransportProfile
+	parentRunID      string
+}
+
+func newAsyncSideEffects(adsQueueSize, finalizeQueueSize int, runTreeQueueSize ...int) *asyncSideEffects {
 	if adsQueueSize < 1 {
 		adsQueueSize = defaultADSQueueSize
 	}
 	if finalizeQueueSize < 1 {
 		finalizeQueueSize = defaultFinalizeQueueSize
 	}
+	runTreeSize := defaultRunTreeQueueSize
+	if len(runTreeQueueSize) > 0 {
+		runTreeSize = runTreeQueueSize[0]
+	}
+	if runTreeSize < 1 {
+		runTreeSize = defaultRunTreeQueueSize
+	}
 	return &asyncSideEffects{
 		ads:      make(chan adsJob, adsQueueSize),
 		finalize: make(chan finalizeJob, finalizeQueueSize),
+		runTree:  make(chan runTreeJob, runTreeSize),
 	}
 }
 
@@ -69,7 +90,7 @@ func (w *asyncSideEffects) Run(ctx context.Context, a *Adapter) {
 		return
 	}
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		w.runADS(ctx, a)
@@ -77,6 +98,10 @@ func (w *asyncSideEffects) Run(ctx context.Context, a *Adapter) {
 	go func() {
 		defer wg.Done()
 		w.runFinalize(ctx, a)
+	}()
+	go func() {
+		defer wg.Done()
+		w.runRunTree(ctx, a)
 	}()
 	<-ctx.Done()
 	wg.Wait()
@@ -106,12 +131,28 @@ func (w *asyncSideEffects) enqueueFinalize(job finalizeJob) bool {
 	}
 }
 
+func (w *asyncSideEffects) enqueueRunTree(job runTreeJob) bool {
+	if w == nil {
+		return false
+	}
+	select {
+	case w.runTree <- job:
+		return true
+	default:
+		return false
+	}
+}
+
 func logADSQueueFull(stage string) {
 	log.Printf("freebuff: async ads dropped stage=%s reason=queue_full", stage)
 }
 
 func logFinalizerQueueFull(status string) {
 	log.Printf("freebuff: async finalizer queue full status=%s action=inline_fallback", status)
+}
+
+func logRunTreeQueueFull() {
+	log.Printf("freebuff: async run tree dropped reason=queue_full")
 }
 
 func (w *asyncSideEffects) runADS(ctx context.Context, a *Adapter) {
@@ -138,6 +179,35 @@ func (w *asyncSideEffects) runFinalize(ctx context.Context, a *Adapter) {
 			jobCtx, cancel := context.WithTimeout(ctx, asyncFinalizeTimeout)
 			if err := job.run(jobCtx, a); err != nil {
 				log.Printf("freebuff: async finalizer failed status=%s: %s", job.status, sanitizeAsyncError(err))
+			}
+			cancel()
+		}
+	}
+}
+
+func (w *asyncSideEffects) runRunTree(ctx context.Context, a *Adapter) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case job := <-w.runTree:
+			started := time.Now()
+			jobCtx, cancel := context.WithTimeout(ctx, asyncRunTreeTimeout)
+			trace := phasetiming.New(started)
+			jobCtx = phasetiming.ContextWithTrace(jobCtx, trace)
+			if err := job.run(jobCtx, a); err != nil {
+				log.Printf(
+					"freebuff: async run tree failed total_ms=%d phases=%s: %s",
+					time.Since(started).Milliseconds(),
+					formatAsyncPhaseTimings(trace.Snapshot()),
+					sanitizeAsyncError(err),
+				)
+			} else if elapsed := time.Since(started); elapsed >= asyncRunTreeSlowLogAfter {
+				log.Printf(
+					"freebuff: async run tree slow total_ms=%d phases=%s",
+					elapsed.Milliseconds(),
+					formatAsyncPhaseTimings(trace.Snapshot()),
+				)
 			}
 			cancel()
 		}
@@ -182,6 +252,26 @@ func (j finalizeJob) run(ctx context.Context, a *Adapter) error {
 	return nil
 }
 
+func (j runTreeJob) run(ctx context.Context, a *Adapter) error {
+	if j.transport == nil || j.parentRunID == "" {
+		return nil
+	}
+	childCreateStarted := time.Now()
+	childRunID, err := a.createChildRun(ctx, j.transport, j.baseURL, j.credential, j.parentRunID, j.transportProfile)
+	recordFreeBuffPhase(ctx, "freebuff_create_child_run_ms", childCreateStarted)
+	if err != nil {
+		return fmt.Errorf("freebuff: async run tree create child: %w", err)
+	}
+	childStart := time.Now()
+	parallelStarted := time.Now()
+	if err := a.completeFreeBuffRunTree(ctx, j.transport, j.baseURL, j.credential, j.transportProfile, j.parentRunID, childRunID, childStart); err != nil {
+		recordFreeBuffPhase(ctx, "freebuff_setup_parallel_wait_ms", parallelStarted)
+		return fmt.Errorf("freebuff: async run tree complete: %w", err)
+	}
+	recordFreeBuffPhase(ctx, "freebuff_setup_parallel_wait_ms", parallelStarted)
+	return nil
+}
+
 func (j finalizeJob) recordStep2(ctx context.Context, a *Adapter) error {
 	body := map[string]any{
 		"stepNumber":  2,
@@ -215,6 +305,29 @@ func sanitizeAsyncError(err error) string {
 		return msg[:240] + "..."
 	}
 	return msg
+}
+
+func formatAsyncPhaseTimings(snapshot map[string]any) string {
+	if len(snapshot) == 0 {
+		return "{}"
+	}
+	keys := []string{
+		"freebuff_create_child_run_ms",
+		"freebuff_child_step_ms",
+		"freebuff_child_finish_ms",
+		"freebuff_parent_step_ms",
+		"freebuff_setup_parallel_wait_ms",
+	}
+	var parts []string
+	for _, key := range keys {
+		if value, ok := snapshot[key]; ok {
+			parts = append(parts, fmt.Sprintf("%s=%v", key, value))
+		}
+	}
+	if len(parts) == 0 {
+		return "{}"
+	}
+	return "{" + strings.Join(parts, " ") + "}"
 }
 
 func redactAfter(msg, marker string) string {
