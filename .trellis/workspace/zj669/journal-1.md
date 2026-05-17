@@ -576,3 +576,38 @@ Audited and completed FreeBuff scheduler strategy implementation, added backend 
 ### Next Steps
 
 - None - task complete
+
+
+## Session 14: FreeBuff control plane latency work
+
+**Date**: 2026-05-17
+**Task**: FreeBuff control plane latency work
+**Branch**: `main`
+
+### Summary
+
+Added traffic monitor auto-refresh, covered concurrent transport reuse, and implemented FreeBuff session-level parent run reuse with restore/retry/finalize lifecycle handling.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `bd48c25` | (see git log) |
+| `aa6a438` | (see git log) |
+| `a1a764c` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
