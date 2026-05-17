@@ -237,6 +237,59 @@ func TestClientRequestReuseCachesUntilScopeCloses(t *testing.T) {
 	}
 }
 
+func TestClientRequestReuseAllowsConcurrentDo(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer server.Close()
+
+	profile := testTransportProfile()
+	profile.ReuseKey = "test_concurrent_request_reuse"
+	client := New(WithTransportProfile(profile), WithRequestReuse(true))
+	ctx, closeScope := client.WithRequestScope(context.Background())
+	defer closeScope()
+
+	const requests = 4
+	var wg sync.WaitGroup
+	errs := make(chan string, requests)
+	for i := 0; i < requests; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := client.Do(ctx, &channels.OutboundRequest{
+				Method: http.MethodGet,
+				URL:    server.URL,
+			})
+			if err != nil {
+				errs <- err.Error()
+				return
+			}
+			if string(resp.Body) != "ok" {
+				errs <- "unexpected response body"
+			}
+		}()
+	}
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("concurrent request reuse did not complete")
+	}
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if got := scopedClientCount(ctx); got != 1 {
+		t.Fatalf("scoped clients = %d, want 1", got)
+	}
+}
+
 func TestClientRequestReuseRequiresExplicitKey(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok")
