@@ -476,3 +476,36 @@ Implemented FreeBuff proxy pool management, account import/edit proxy binding, b
 ### Next Steps
 
 - None - task complete
+
+
+## Session 11: Docker deployment and freebuff-reverse rename
+
+**Date**: 2026-05-17
+**Task**: Docker deployment and freebuff-reverse rename
+**Branch**: `main`
+
+### Summary
+
+Added Docker/Compose deployment with browser-enabled auto-login runtime, persisted /data handling, project naming cleanup to freebuff-reverse, validation smoke checks, and deployment spec updates.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5a5ff27` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
