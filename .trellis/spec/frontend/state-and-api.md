@@ -273,6 +273,8 @@ export const freebuffApi = {
     apiClient.post<FreeBuffProxyImportResult>('/api/admin/freebuff/proxies/import', input),
   updateProxy: (id: string, input: Partial<FreeBuffProxyInput>) =>
     apiClient.put<FreeBuffProxy>(`/api/admin/freebuff/proxies/${encodeURIComponent(id)}`, input),
+  testProxy: (id: string) =>
+    apiClient.post<FreeBuffProxy>(`/api/admin/freebuff/proxies/${encodeURIComponent(id)}/test`),
   deleteProxy: (id: string) =>
     apiClient.delete<void>(`/api/admin/freebuff/proxies/${encodeURIComponent(id)}`),
 };

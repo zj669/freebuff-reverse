@@ -49,6 +49,7 @@ type AccountCandidate struct {
 	OnCooldown     bool
 	QuotaAvailable bool
 	LastUsedAtUnix int64
+	ProviderFacts  map[string]any
 }
 
 type SessionCandidate struct {

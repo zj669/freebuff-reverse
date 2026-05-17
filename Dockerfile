@@ -41,7 +41,7 @@ ENV LISTEN_ADDR=:30080 \
 COPY scripts/freebuff_auto_login_requirements.txt /tmp/freebuff_auto_login_requirements.txt
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl tini tzdata \
+    && apt-get install -y --no-install-recommends ca-certificates curl libgtk-3-0 tini tzdata \
     && python -m pip install --upgrade pip \
     && python -m pip install -r /tmp/freebuff_auto_login_requirements.txt \
     && python -m playwright install --with-deps chromium \

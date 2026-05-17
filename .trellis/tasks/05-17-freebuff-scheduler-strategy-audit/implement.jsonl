@@ -1,0 +1,10 @@
+{"file":".trellis/tasks/archive/2026-05/05-16-freebuff-premium-account-scheduler/prd.md","reason":"Original premium scheduler requirements and acceptance criteria."}
+{"file":".trellis/tasks/archive/2026-05/05-16-freebuff-premium-account-scheduler/design.md","reason":"Premium scheduler pool/admission/account-selection design."}
+{"file":".trellis/tasks/archive/2026-05/05-16-freebuff-session-reclaim-reuse-scheduler/prd.md","reason":"Session reuse/reclaim strategy requirements."}
+{"file":".trellis/tasks/archive/2026-05/05-16-freebuff-session-reclaim-reuse-scheduler/design.md","reason":"Session manager and FreeBuff reclaim design."}
+{"file":".trellis/tasks/archive/2026-05/05-16-freebuff-call-latency-phase-timing/prd.md","reason":"Parent roadmap and user-value acceptance criteria for scheduler visibility."}
+{"file":".trellis/tasks/archive/2026-05/05-16-freebuff-call-latency-phase-timing/design.md","reason":"Scored selection, queue fairness, quota refresh, and borrow/reclaim design."}
+{"file":".trellis/tasks/archive/2026-05/05-16-freebuff-frontend-account-pools-dashboard/prd.md","reason":"Frontend account-pool/session observability requirements."}
+{"file":".trellis/spec/backend/freebuffreverse-contracts.md","reason":"Current backend scheduler/account/session response contracts."}
+{"file":".trellis/spec/backend/provider-integration-boundaries.md","reason":"Provider-owned scheduling boundary and forbidden generic pool semantics."}
+{"file":".trellis/spec/frontend/freebuffreverse-operations-console.md","reason":"Frontend scheduler fact ownership and unknown/unavailable rendering rules."}

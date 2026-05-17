@@ -2,10 +2,13 @@ package freebuff
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
 	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/freebuffstate"
 )
 
 func TestPremiumSchedulerPrefersCurrentWindowTouchedAccounts(t *testing.T) {
@@ -36,6 +39,128 @@ func TestPremiumSchedulerPrefersCurrentWindowTouchedAccounts(t *testing.T) {
 	}
 	if state[statePremiumTouched] != true || state[statePremiumRemaining] != 3 {
 		t.Fatalf("decorated state = %+v, want touched premium remaining", state)
+	}
+}
+
+func TestPremiumSchedulerMergesProviderFactsIntoOrderingAndSnapshot(t *testing.T) {
+	s := newPremiumScheduler(SchedulerConfig{
+		PremiumCoreRatio:            0.5,
+		PremiumMaxRatio:             1,
+		UnlimitedReserveRatio:       0,
+		UnlimitedMinReserveAccounts: 0,
+		PremiumBurstQueueThreshold:  1,
+	})
+	now := time.Now()
+	touched := schedulerCandidate("acc-touched", 10)
+	touched.ProviderFacts = map[string]any{
+		freebuffstate.SchedulerFactPremiumWindowTouched:  true,
+		freebuffstate.SchedulerFactEverPremiumTouched:    true,
+		freebuffstate.SchedulerFactPremiumRemainingKnown: true,
+		freebuffstate.SchedulerFactPremiumRemaining:      2,
+		freebuffstate.SchedulerFactPremiumResetAtUnix:    now.Add(time.Hour).Unix(),
+	}
+
+	decision, err := s.Schedule(context.Background(), channels.SessionScheduleRequest{
+		SelectionKey: "freebuff|deepseek/deepseek-v4-pro",
+		Accounts: []channels.AccountCandidate{
+			schedulerCandidate("acc-fresh", 100),
+			touched,
+		},
+		Now: now,
+	})
+	if err != nil {
+		t.Fatalf("schedule: %v", err)
+	}
+	if len(decision.PreferredAccountIDs) < 2 || decision.PreferredAccountIDs[0] != "acc-touched" {
+		t.Fatalf("preferred accounts = %+v, want persisted touched account first", decision.PreferredAccountIDs)
+	}
+
+	snapshot := s.Snapshot(context.Background(), channels.SchedulerSnapshotRequest{
+		Accounts: []channels.AccountCandidate{
+			schedulerCandidate("acc-fresh", 100),
+			touched,
+		},
+		Now: now,
+	})
+	var touchedView schedulerAccountView
+	for _, account := range snapshot.Accounts {
+		if account.AccountID == "acc-touched" {
+			touchedView = account
+			break
+		}
+	}
+	if touchedView.AccountID == "" {
+		t.Fatalf("snapshot accounts = %+v, want touched account", snapshot.Accounts)
+	}
+	if !touchedView.PremiumWindowTouched || touchedView.PremiumRemaining == nil || *touchedView.PremiumRemaining != 2 {
+		t.Fatalf("touched account = %+v, want persisted premium facts", touchedView)
+	}
+	if touchedView.Score == nil || touchedView.ScoreStatus != "available" || touchedView.ScoreBand != "high" {
+		t.Fatalf("touched score = %v status=%q band=%q, want available high score", touchedView.Score, touchedView.ScoreStatus, touchedView.ScoreBand)
+	}
+	if !containsString(touchedView.ScoreReasons, "current_window_premium_history") ||
+		!containsString(touchedView.ScoreReasons, "known_quota_snapshot") ||
+		!containsString(touchedView.ScoreReasons, "smallest_positive_remaining_premium_quota") {
+		t.Fatalf("score reasons = %+v, missing persisted premium scoring components", touchedView.ScoreReasons)
+	}
+}
+
+func TestPremiumSchedulerRejectsKnownDepletedPremiumCandidates(t *testing.T) {
+	s := newPremiumScheduler(SchedulerConfig{
+		PremiumCoreRatio:            1,
+		PremiumMaxRatio:             1,
+		UnlimitedReserveRatio:       0,
+		UnlimitedMinReserveAccounts: 0,
+		PremiumBurstQueueThreshold:  1,
+	})
+	now := time.Now()
+	depleted := schedulerCandidate("acc-depleted", 100)
+	depleted.ProviderFacts = map[string]any{
+		freebuffstate.SchedulerFactPremiumWindowTouched:  true,
+		freebuffstate.SchedulerFactEverPremiumTouched:    true,
+		freebuffstate.SchedulerFactPremiumRemainingKnown: true,
+		freebuffstate.SchedulerFactPremiumRemaining:      0,
+		freebuffstate.SchedulerFactPremiumDepleted:       true,
+		freebuffstate.SchedulerFactPremiumResetAtUnix:    now.Add(time.Hour).Unix(),
+	}
+
+	decision, err := s.Schedule(context.Background(), channels.SessionScheduleRequest{
+		SelectionKey: "freebuff|deepseek/deepseek-v4-pro",
+		Accounts:     []channels.AccountCandidate{depleted},
+		Now:          now,
+	})
+	if err != nil {
+		t.Fatalf("schedule: %v", err)
+	}
+	if decision.Action != channels.SessionScheduleReject || decision.Reason != "premium_no_quota_capacity" {
+		t.Fatalf("decision = %+v, want reject for known depleted premium account", decision)
+	}
+}
+
+func TestSchedulerSnapshotDistinguishesResetPremiumHistoryFromFresh(t *testing.T) {
+	s := newPremiumScheduler(SchedulerConfig{PremiumCoreRatio: 1, PremiumMaxRatio: 1, PremiumBurstQueueThreshold: 1})
+	now := time.Now()
+	reset := schedulerCandidate("acc-reset", 100)
+	reset.ProviderFacts = map[string]any{
+		freebuffstate.SchedulerFactEverPremiumTouched: true,
+	}
+
+	snapshot := s.Snapshot(context.Background(), channels.SchedulerSnapshotRequest{
+		Accounts: []channels.AccountCandidate{reset},
+		Now:      now,
+	})
+	if len(snapshot.Accounts) != 1 {
+		t.Fatalf("snapshot accounts = %+v, want one account", snapshot.Accounts)
+	}
+	account := snapshot.Accounts[0]
+	if account.State != "premium_reset" {
+		t.Fatalf("account state = %q, want premium_reset", account.State)
+	}
+	if containsString(account.ScoreReasons, "fresh_account_not_yet_burned") {
+		t.Fatalf("score reasons = %+v, reset history should not be labeled fresh", account.ScoreReasons)
+	}
+	if !containsString(account.ScoreReasons, "outside_window_premium_history") {
+		t.Fatalf("score reasons = %+v, want outside_window_premium_history", account.ScoreReasons)
 	}
 }
 
@@ -89,6 +214,69 @@ func TestPremiumSchedulerBurstStartsAfterQueuePressure(t *testing.T) {
 		t.Fatalf("first finish is nil, want queue release callback")
 	}
 	first.Finish()
+}
+
+func TestPremiumSchedulerQueueDepthIsPerModel(t *testing.T) {
+	s := newPremiumScheduler(SchedulerConfig{
+		PremiumCoreRatio:           0.25,
+		PremiumMaxRatio:            0.75,
+		PremiumBurstQueueThreshold: 2,
+		PremiumQueueTimeout:        80 * time.Millisecond,
+	})
+	now := time.Now()
+	req := channels.SessionScheduleRequest{
+		Accounts: []channels.AccountCandidate{
+			schedulerCandidate("acc-1", 100),
+			schedulerCandidate("acc-2", 90),
+			schedulerCandidate("acc-3", 80),
+			schedulerCandidate("acc-4", 70),
+		},
+		Sessions: []channels.SessionCandidate{
+			schedulerSession("sess-1", "acc-1", "deepseek/deepseek-v4-pro", now.Add(time.Hour)),
+		},
+		Now: now,
+	}
+
+	req.SelectionKey = "freebuff|deepseek/deepseek-v4-pro"
+	firstPro, err := s.Schedule(context.Background(), req)
+	if err != nil {
+		t.Fatalf("first pro schedule: %v", err)
+	}
+	if firstPro.Action != channels.SessionScheduleWait {
+		t.Fatalf("first pro decision = %+v, want wait", firstPro)
+	}
+
+	req.SelectionKey = "freebuff|moonshotai/kimi-k2.6"
+	firstKimi, err := s.Schedule(context.Background(), req)
+	if err != nil {
+		t.Fatalf("first kimi schedule: %v", err)
+	}
+	if firstKimi.Action != channels.SessionScheduleWait {
+		t.Fatalf("first kimi decision = %+v, want independent per-model wait", firstKimi)
+	}
+
+	req.SelectionKey = "freebuff|deepseek/deepseek-v4-pro"
+	secondPro, err := s.Schedule(context.Background(), req)
+	if err != nil {
+		t.Fatalf("second pro schedule: %v", err)
+	}
+	if secondPro.Action != channels.SessionScheduleCreate || secondPro.Reason != "premium_burst_queue_threshold" {
+		t.Fatalf("second pro decision = %+v, want burst for pro only", secondPro)
+	}
+
+	snapshot := s.Snapshot(context.Background(), channels.SchedulerSnapshotRequest{Now: now})
+	if snapshot.Queue.PremiumDepth != 2 {
+		t.Fatalf("premium queue depth = %d, want 2", snapshot.Queue.PremiumDepth)
+	}
+	if got := snapshot.Queue.DepthByModel["deepseek/deepseek-v4-pro"]; got != 1 {
+		t.Fatalf("pro queue depth = %d, want 1", got)
+	}
+	if got := snapshot.Queue.DepthByModel["moonshotai/kimi-k2.6"]; got != 1 {
+		t.Fatalf("kimi queue depth = %d, want 1", got)
+	}
+
+	firstPro.Finish()
+	firstKimi.Finish()
 }
 
 func TestPremiumSchedulerRejectsAtMaxCapacity(t *testing.T) {
@@ -207,6 +395,106 @@ func TestSchedulerSnapshotSmallPoolWarningAndSessionLifetime(t *testing.T) {
 	if len(snapshot.Sessions) != 1 || snapshot.Sessions[0].RemainingLifeMS <= 0 {
 		t.Fatalf("snapshot sessions = %+v, want positive remaining life", snapshot.Sessions)
 	}
+}
+
+func TestSchedulerSnapshotIncludesScoresAndSessionSelectionFields(t *testing.T) {
+	s := newPremiumScheduler(SchedulerConfig{
+		PremiumCoreRatio:           1,
+		PremiumMaxRatio:            1,
+		PremiumBurstQueueThreshold: 1,
+	})
+	now := time.Now()
+	state := channels.State{stateModel: "deepseek/deepseek-v4-pro"}
+	s.observeSession("acc-1", "deepseek/deepseek-v4-pro", schedulerPremiumSession("deepseek/deepseek-v4-pro", 5, 3, now.Add(time.Hour)), state)
+	s.mu.Lock()
+	h := s.history["acc-1"]
+	h.LastReason = "premium_core_create"
+	h.LastPool = "premium_capable"
+	s.history["acc-1"] = h
+	s.mu.Unlock()
+	s.decorateSessionState("acc-1", state)
+
+	snapshot := s.Snapshot(context.Background(), channels.SchedulerSnapshotRequest{
+		Accounts: []channels.AccountCandidate{schedulerCandidate("acc-1", 100)},
+		Sessions: []channels.SessionCandidate{
+			{
+				ID:             "sess-1",
+				ChannelID:      ID,
+				AccountID:      "acc-1",
+				Key:            "freebuff|deepseek/deepseek-v4-pro",
+				State:          state,
+				ExpiresAtUnix:  now.Add(time.Hour).Unix(),
+				InFlight:       0,
+				MaxConcurrency: 1,
+				Healthy:        true,
+			},
+		},
+		Now: now,
+	})
+
+	if len(snapshot.Accounts) != 1 {
+		t.Fatalf("snapshot accounts = %+v, want one", snapshot.Accounts)
+	}
+	account := snapshot.Accounts[0]
+	if account.Score == nil || *account.Score < 80 {
+		t.Fatalf("account score = %v, want high premium burn-down score", account.Score)
+	}
+	if account.ScoreStatus != "available" || account.ScoreBand != "high" {
+		t.Fatalf("score status/band = %q/%q, want available/high", account.ScoreStatus, account.ScoreBand)
+	}
+	if !containsString(account.ScoreReasons, "current_window_premium_history") ||
+		!containsString(account.ScoreReasons, "known_quota_snapshot") ||
+		!containsString(account.ScoreReasons, "smallest_positive_remaining_premium_quota") {
+		t.Fatalf("score reasons = %+v, missing premium scoring components", account.ScoreReasons)
+	}
+
+	if len(snapshot.Sessions) != 1 {
+		t.Fatalf("snapshot sessions = %+v, want one", snapshot.Sessions)
+	}
+	session := snapshot.Sessions[0]
+	if session.Pool != "premium_capable" || session.AccountState != "premium_ready" {
+		t.Fatalf("session pool/state = %q/%q, want premium_capable/premium_ready", session.Pool, session.AccountState)
+	}
+	if session.SelectionReason != "premium_core_create" {
+		t.Fatalf("session selection reason = %q, want premium_core_create", session.SelectionReason)
+	}
+	if session.SelectionScore == nil || *session.SelectionScore != *account.Score {
+		t.Fatalf("session selection score = %v, account score = %v", session.SelectionScore, account.Score)
+	}
+	if session.Reclaimable {
+		t.Fatalf("premium session marked reclaimable: %+v", session)
+	}
+}
+
+func TestSchedulerSnapshotEmptyWarningsEncodeAsArrays(t *testing.T) {
+	s := newPremiumScheduler(SchedulerConfig{
+		PremiumCoreRatio:            0.35,
+		PremiumMaxRatio:             0.7,
+		UnlimitedReserveRatio:       0.25,
+		UnlimitedMinReserveAccounts: 1,
+		PremiumBurstQueueThreshold:  1,
+	})
+	snapshot := s.Snapshot(context.Background(), channels.SchedulerSnapshotRequest{Now: time.Now()})
+	body, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	text := string(body)
+	if strings.Contains(text, `"warnings":null`) {
+		t.Fatalf("snapshot encoded null warnings: %s", text)
+	}
+	if !strings.Contains(text, `"warnings":[]`) {
+		t.Fatalf("snapshot did not encode empty warnings arrays: %s", text)
+	}
+}
+
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }
 
 func schedulerCandidate(id string, priority int) channels.AccountCandidate {

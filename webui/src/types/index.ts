@@ -33,6 +33,7 @@ export type {
 } from './accountLogin';
 export type { Session, SessionHealth } from './session';
 export type { LogEntry, LogQuery, ResponseClass } from './log';
+export type { SystemLogEntry, SystemLogLevel, SystemLogQuery } from './systemLog';
 export type { MetricsRow, MetricsSeries, MetricsSeriesPoint, MetricsWindow } from './metrics';
 export type {
   FreeBuffAccount,

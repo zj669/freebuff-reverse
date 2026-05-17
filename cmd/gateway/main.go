@@ -25,6 +25,7 @@ import (
 	"freebuff-reverse/internal/runtimeconfig"
 	"freebuff-reverse/internal/session"
 	"freebuff-reverse/internal/storage"
+	"freebuff-reverse/internal/systemlogs"
 	"freebuff-reverse/internal/transport"
 	"freebuff-reverse/internal/usage"
 	"freebuff-reverse/web"
@@ -56,6 +57,7 @@ func main() {
 	proxyPoolRepo := proxypool.NewRepo(db)
 	proxyResolver := proxypool.NewResolver(proxyPoolRepo)
 	authKeyRepo := authkeys.NewRepo(db)
+	systemLogRepo := systemlogs.NewRepo(db)
 	policyResolver := runtimeconfig.NewResolver(channelConfigRepo, accountRepo)
 
 	tp := transport.New(
@@ -77,6 +79,12 @@ func main() {
 	usageRecorder := usage.NewRecorder(logRepo, metricsAgg, pool)
 
 	runner := orchestration.NewRunner(registry, sm, tp, usageRecorder)
+	proxyCheckConfig := proxypool.CheckerConfig{
+		ProbeURL:    cfg.ProxyHealthcheckURL,
+		Interval:    cfg.ProxyHealthcheckInterval,
+		Timeout:     cfg.ProxyHealthcheckTimeout,
+		Concurrency: cfg.ProxyHealthcheckConcurrency,
+	}
 	adminHandler := api.NewAdminHandler(
 		registry,
 		pool,
@@ -87,7 +95,9 @@ func main() {
 		api.WithChannelConfigRepo(channelConfigRepo),
 		api.WithFreeBuffStateRepo(freebuffStateRepo),
 		api.WithProxyPoolRepo(proxyPoolRepo),
+		api.WithProxyHealthcheckConfig(proxyCheckConfig),
 		api.WithAuthKeysRepo(authKeyRepo),
+		api.WithSystemLogsRepo(systemLogRepo),
 		api.WithFreeBuffAutoLoginConfig(
 			cfg.DBPath,
 			cfg.FreeBuffAutoLoginPython,
@@ -116,12 +126,7 @@ func main() {
 	go sm.Run(ctx)
 	go logRepo.Run(ctx)
 	if cfg.ProxyHealthcheckEnabled {
-		checker := proxypool.NewChecker(proxyPoolRepo, proxypool.NewProbeTransport(), proxypool.CheckerConfig{
-			ProbeURL:    cfg.ProxyHealthcheckURL,
-			Interval:    cfg.ProxyHealthcheckInterval,
-			Timeout:     cfg.ProxyHealthcheckTimeout,
-			Concurrency: cfg.ProxyHealthcheckConcurrency,
-		})
+		checker := proxypool.NewChecker(proxyPoolRepo, proxypool.NewProbeTransport(), proxyCheckConfig)
 		go checker.Run(ctx)
 	}
 

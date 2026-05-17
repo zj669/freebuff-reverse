@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
+import { Select } from '@/components/ui/Select';
 import { Table, type TableColumn } from '@/components/ui/Table';
 import { schedulerSnapshot } from '@/features/freebuffOperations';
 import {
@@ -11,10 +12,18 @@ import {
   useFreeBuffStore,
   useNotificationsStore,
   useProxyPoolStore,
+  useSystemLogsStore,
 } from '@/stores';
 import { fmtLatency, fmtTime } from '@/utils/format';
-import type { AuthKey, FreeBuffProxy, FreeBuffProxyInput } from '@/types';
+import type { AuthKey, FreeBuffProxy, FreeBuffProxyInput, SystemLogEntry } from '@/types';
 import styles from './OperationsConsole.module.scss';
+
+const defaultSystemLogFilter = {
+  component: 'freebuff_auto_login',
+  level: '',
+  job_id: '',
+  limit: '100',
+};
 
 export function ApiKeysPage() {
   const { t } = useTranslation();
@@ -32,13 +41,19 @@ export function ApiKeysPage() {
   const proxies = useProxyPoolStore((s) => s.proxies);
   const proxiesLoading = useProxyPoolStore((s) => s.loading);
   const proxySaving = useProxyPoolStore((s) => s.saving);
+  const proxyTestingID = useProxyPoolStore((s) => s.testingID);
   const proxyImportResult = useProxyPoolStore((s) => s.importResult);
   const fetchProxies = useProxyPoolStore((s) => s.fetch);
   const createProxy = useProxyPoolStore((s) => s.create);
   const updateProxy = useProxyPoolStore((s) => s.update);
+  const testProxy = useProxyPoolStore((s) => s.test);
   const removeProxy = useProxyPoolStore((s) => s.remove);
   const importProxies = useProxyPoolStore((s) => s.importText);
+  const systemLogs = useSystemLogsStore((s) => s.list);
+  const systemLogsLoading = useSystemLogsStore((s) => s.loading);
+  const fetchSystemLogs = useSystemLogsStore((s) => s.fetch);
   const [name, setName] = useState('');
+  const [systemLogFilter, setSystemLogFilter] = useState(defaultSystemLogFilter);
   const [proxyForm, setProxyForm] = useState({
     id: '',
     name: '',
@@ -58,7 +73,15 @@ export function ApiKeysPage() {
   );
 
   useEffect(() => {
-    Promise.allSettled([fetchKeys(), fetchFreeBuff(), fetchProxies()]).then((results) => {
+    Promise.allSettled([
+      fetchKeys(),
+      fetchFreeBuff(),
+      fetchProxies(),
+      fetchSystemLogs({
+        component: defaultSystemLogFilter.component,
+        limit: parseSystemLogLimit(defaultSystemLogFilter.limit),
+      }),
+    ]).then((results) => {
       const failed = results.find(
         (item): item is PromiseRejectedResult => item.status === 'rejected'
       );
@@ -68,7 +91,7 @@ export function ApiKeysPage() {
         useNotificationsStore.getState().notify({ kind: 'error', message });
       }
     });
-  }, [fetchFreeBuff, fetchKeys, fetchProxies, t]);
+  }, [fetchFreeBuff, fetchKeys, fetchProxies, fetchSystemLogs, t]);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -111,6 +134,37 @@ export function ApiKeysPage() {
     useNotificationsStore.getState().notify({
       kind: 'success',
       message: t('apiKeys.notify.copied'),
+    });
+  };
+
+  const systemLogQuery = () => ({
+    component: systemLogFilter.component || undefined,
+    level: systemLogFilter.level || undefined,
+    job_id: systemLogFilter.job_id.trim() || undefined,
+    limit: parseSystemLogLimit(systemLogFilter.limit),
+  });
+
+  const loadSystemLogs = async () => {
+    try {
+      await fetchSystemLogs(systemLogQuery());
+    } catch (err) {
+      useNotificationsStore.getState().notify({
+        kind: 'error',
+        message: err instanceof Error ? err.message : t('settings.systemLogs.notify.fetchError'),
+      });
+    }
+  };
+
+  const submitSystemLogFilter = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    await loadSystemLogs();
+  };
+
+  const resetSystemLogFilter = () => {
+    setSystemLogFilter(defaultSystemLogFilter);
+    void fetchSystemLogs({
+      component: defaultSystemLogFilter.component,
+      limit: parseSystemLogLimit(defaultSystemLogFilter.limit),
     });
   };
 
@@ -207,6 +261,21 @@ export function ApiKeysPage() {
     }
   };
 
+  const testProxyNow = async (proxy: FreeBuffProxy) => {
+    try {
+      const tested = await testProxy(proxy.id);
+      useNotificationsStore.getState().notify({
+        kind: tested.health_status === 'healthy' ? 'success' : 'warn',
+        message: t('proxyPool.notify.tested', { status: healthStatusLabel(tested.health_status) }),
+      });
+    } catch (err) {
+      useNotificationsStore.getState().notify({
+        kind: 'error',
+        message: err instanceof Error ? err.message : t('proxyPool.notify.testError'),
+      });
+    }
+  };
+
   const deleteProxy = async (proxy: FreeBuffProxy) => {
     if (!window.confirm(t('proxyPool.deleteConfirm'))) return;
     try {
@@ -240,11 +309,30 @@ export function ApiKeysPage() {
     return 'info';
   };
 
+  const healthStatusLabel = (status: FreeBuffProxy['health_status']) => {
+    if (status === 'healthy') return t('proxyPool.health.healthy');
+    if (status === 'unhealthy') return t('proxyPool.health.unhealthy');
+    return t('proxyPool.health.unknown');
+  };
+
   const healthLabel = (proxy: FreeBuffProxy) => {
     if (!proxy.is_active) return t('proxyPool.health.disabled');
-    if (proxy.health_status === 'healthy') return t('proxyPool.health.healthy');
-    if (proxy.health_status === 'unhealthy') return t('proxyPool.health.unhealthy');
-    return t('proxyPool.health.unknown');
+    return healthStatusLabel(proxy.health_status);
+  };
+
+  const systemLogLevelText = (level: string) => {
+    if (level === 'error') return t('settings.systemLogs.level.error');
+    if (level === 'warn') return t('settings.systemLogs.level.warn');
+    return t('settings.systemLogs.level.info');
+  };
+
+  const systemLogComponentText = (component: string) => {
+    if (component === 'freebuff_auto_login') {
+      return t('settings.systemLogs.component.freebuffAutoLogin');
+    }
+    if (component === 'proxy_pool') return t('settings.systemLogs.component.proxyPool');
+    if (component === 'system') return t('settings.systemLogs.component.system');
+    return component;
   };
 
   const columns: TableColumn<AuthKey>[] = [
@@ -295,6 +383,46 @@ export function ApiKeysPage() {
           {t('common.delete')}
         </Button>
       ),
+    },
+  ];
+
+  const systemLogColumns: TableColumn<SystemLogEntry>[] = [
+    {
+      key: 'created_at',
+      header: t('settings.systemLogs.col.time'),
+      render: (row) => <span className="dim">{fmtTime(row.created_at)}</span>,
+    },
+    {
+      key: 'level',
+      header: t('settings.systemLogs.col.level'),
+      render: (row) => (
+        <Badge variant={systemLogLevelVariant(row.level)}>{systemLogLevelText(row.level)}</Badge>
+      ),
+    },
+    {
+      key: 'event',
+      header: t('settings.systemLogs.col.event'),
+      render: (row) => (
+        <span className={styles.stack}>
+          <strong>{row.event}</strong>
+          <span className="mono dim">{systemLogComponentText(row.component)}</span>
+        </span>
+      ),
+    },
+    {
+      key: 'message',
+      header: t('settings.systemLogs.col.message'),
+      render: (row) => <span className={styles.messageText}>{row.message || '-'}</span>,
+    },
+    {
+      key: 'job_id',
+      header: t('settings.systemLogs.col.job'),
+      render: (row) => <span className="mono dim">{row.job_id || '-'}</span>,
+    },
+    {
+      key: 'metadata',
+      header: t('settings.systemLogs.col.metadata'),
+      render: (row) => <code className={styles.metadataText}>{systemLogMetadataText(row)}</code>,
     },
   ];
 
@@ -380,13 +508,26 @@ export function ApiKeysPage() {
       header: t('common.actions'),
       render: (row) => (
         <span className={styles.actionsCell} onClick={(event) => event.stopPropagation()}>
-          <Button size="sm" onClick={() => editProxy(row)}>
+          <Button size="sm" type="button" onClick={() => editProxy(row)}>
             {t('common.edit')}
           </Button>
-          <Button size="sm" onClick={() => void toggleProxy(row)} loading={proxySaving}>
+          <Button
+            size="sm"
+            type="button"
+            onClick={() => void testProxyNow(row)}
+            loading={proxyTestingID === row.id}
+          >
+            {t('proxyPool.action.test')}
+          </Button>
+          <Button
+            size="sm"
+            type="button"
+            onClick={() => void toggleProxy(row)}
+            loading={proxySaving}
+          >
             {row.is_active ? t('proxyPool.action.disable') : t('proxyPool.action.enable')}
           </Button>
-          <Button size="sm" variant="danger" onClick={() => void deleteProxy(row)}>
+          <Button size="sm" type="button" variant="danger" onClick={() => void deleteProxy(row)}>
             {t('common.delete')}
           </Button>
         </span>
@@ -404,9 +545,14 @@ export function ApiKeysPage() {
         <div className={styles.headerActions}>
           <Button
             size="sm"
-            loading={loading || proxiesLoading}
+            loading={loading || proxiesLoading || systemLogsLoading}
             onClick={() => {
-              Promise.allSettled([fetchKeys(), fetchFreeBuff(), fetchProxies()]).then((results) => {
+              Promise.allSettled([
+                fetchKeys(),
+                fetchFreeBuff(),
+                fetchProxies(),
+                fetchSystemLogs(systemLogQuery()),
+              ]).then((results) => {
                 const failed = results.find(
                   (item): item is PromiseRejectedResult => item.status === 'rejected'
                 );
@@ -498,6 +644,79 @@ export function ApiKeysPage() {
           <span>{warningRows.join(' · ')}</span>
         </section>
       )}
+
+      <Card title={t('settings.systemLogs.title')}>
+        <form
+          className={`${styles.filters} ${styles.systemLogFilters}`}
+          onSubmit={(event) => void submitSystemLogFilter(event)}
+        >
+          <Select
+            className={styles.filterNarrow}
+            label={t('settings.systemLogs.filter.component')}
+            value={systemLogFilter.component}
+            options={[
+              { value: '', label: t('common.all') },
+              {
+                value: 'freebuff_auto_login',
+                label: t('settings.systemLogs.component.freebuffAutoLogin'),
+              },
+              { value: 'proxy_pool', label: t('settings.systemLogs.component.proxyPool') },
+              { value: 'system', label: t('settings.systemLogs.component.system') },
+            ]}
+            onChange={(event) =>
+              setSystemLogFilter((prev) => ({ ...prev, component: event.target.value }))
+            }
+          />
+          <Select
+            className={styles.filterNarrow}
+            label={t('settings.systemLogs.filter.level')}
+            value={systemLogFilter.level}
+            options={[
+              { value: '', label: t('common.all') },
+              { value: 'info', label: t('settings.systemLogs.level.info') },
+              { value: 'warn', label: t('settings.systemLogs.level.warn') },
+              { value: 'error', label: t('settings.systemLogs.level.error') },
+            ]}
+            onChange={(event) =>
+              setSystemLogFilter((prev) => ({ ...prev, level: event.target.value }))
+            }
+          />
+          <Input
+            className={styles.filterWide}
+            label={t('settings.systemLogs.filter.job')}
+            value={systemLogFilter.job_id}
+            placeholder={t('settings.systemLogs.placeholder.job')}
+            onChange={(event) =>
+              setSystemLogFilter((prev) => ({ ...prev, job_id: event.target.value }))
+            }
+          />
+          <Input
+            className={styles.filterNarrow}
+            type="number"
+            min={1}
+            max={500}
+            label={t('settings.systemLogs.filter.limit')}
+            value={systemLogFilter.limit}
+            onChange={(event) =>
+              setSystemLogFilter((prev) => ({ ...prev, limit: event.target.value }))
+            }
+          />
+          <div className={styles.actionsCell}>
+            <Button type="submit" variant="primary" loading={systemLogsLoading}>
+              {t('common.refresh')}
+            </Button>
+            <Button type="button" variant="ghost" onClick={resetSystemLogFilter}>
+              {t('settings.systemLogs.reset')}
+            </Button>
+          </div>
+        </form>
+        <Table
+          columns={systemLogColumns}
+          rows={systemLogs}
+          getRowKey={(row) => row.id}
+          empty={<div className="empty">{t('settings.systemLogs.empty')}</div>}
+        />
+      </Card>
 
       <section className={styles.gridTwo}>
         <Card title={proxyForm.id ? t('proxyPool.editTitle') : t('proxyPool.createTitle')}>
@@ -658,4 +877,25 @@ export function ApiKeysPage() {
       </Card>
     </div>
   );
+}
+
+function parseSystemLogLimit(value: string) {
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 100;
+  return Math.min(parsed, 500);
+}
+
+function systemLogLevelVariant(level: string) {
+  if (level === 'error') return 'bad';
+  if (level === 'warn') return 'warn';
+  return 'info';
+}
+
+function systemLogMetadataText(row: SystemLogEntry) {
+  if (!row.metadata || Object.keys(row.metadata).length === 0) return '-';
+  try {
+    return JSON.stringify(row.metadata);
+  } catch {
+    return '-';
+  }
 }

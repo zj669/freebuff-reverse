@@ -23,18 +23,14 @@ interface AccountsState {
     channelId: string,
     input: AccountLoginStartInput
   ) => Promise<AccountLoginStartResult>;
-  pollLogin: (
-    channelId: string,
-    sessionId: string
-  ) => Promise<AccountLoginPollResult>;
+  pollLogin: (channelId: string, sessionId: string) => Promise<AccountLoginPollResult>;
   completeLogin: (
     channelId: string,
     sessionId: string,
     input: AccountLoginCompleteInput
   ) => Promise<AccountLoginPollResult>;
-  githubAutoLogin: (
-    input: FreeBuffGitHubAutoLoginInput
-  ) => Promise<FreeBuffGitHubAutoLoginResult>;
+  githubAutoLogin: (input: FreeBuffGitHubAutoLoginInput) => Promise<FreeBuffGitHubAutoLoginResult>;
+  githubAutoLoginStatus: (jobID: string) => Promise<FreeBuffGitHubAutoLoginResult>;
   batchUpdate: (input: BatchAccountInput) => Promise<BatchAccountResult>;
   update: (id: string, input: Partial<AccountInput>) => Promise<Account>;
   remove: (id: string) => Promise<void>;
@@ -44,6 +40,14 @@ function upsertAccount(list: Account[], account: Account): Account[] {
   const found = list.some((item) => item.id === account.id);
   if (!found) return [...list, account];
   return list.map((item) => (item.id === account.id ? account : item));
+}
+
+function upsertFreeBuffAutoLoginAccounts(
+  list: Account[],
+  result: FreeBuffGitHubAutoLoginResult
+): Account[] {
+  if (result.accounts.length === 0) return list;
+  return result.accounts.reduce<Account[]>((next, account) => upsertAccount(next, account), list);
 }
 
 export const useAccountsStore = create<AccountsState>((set, get) => ({
@@ -91,13 +95,13 @@ export const useAccountsStore = create<AccountsState>((set, get) => ({
 
   githubAutoLogin: async (input) => {
     const result = await freebuffApi.githubAutoLogin(input);
-    if (result.accounts.length > 0) {
-      const next = result.accounts.reduce<Account[]>(
-        (list, account) => upsertAccount(list, account),
-        get().list
-      );
-      set({ list: next });
-    }
+    set({ list: upsertFreeBuffAutoLoginAccounts(get().list, result) });
+    return result;
+  },
+
+  githubAutoLoginStatus: async (jobID) => {
+    const result = await freebuffApi.githubAutoLoginStatus(jobID);
+    set({ list: upsertFreeBuffAutoLoginAccounts(get().list, result) });
     return result;
   },
 

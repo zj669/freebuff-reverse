@@ -26,7 +26,17 @@ export function schedulerSnapshot(
     'limits' in value &&
     'queue' in value
   ) {
-    return value;
+    const snapshot = value as FreeBuffSchedulerSnapshot;
+    return {
+      ...snapshot,
+      warnings: Array.isArray(snapshot.warnings) ? snapshot.warnings : [],
+      accounts: Array.isArray(snapshot.accounts) ? snapshot.accounts : [],
+      sessions: Array.isArray(snapshot.sessions) ? snapshot.sessions : [],
+      limits: {
+        ...snapshot.limits,
+        warnings: Array.isArray(snapshot.limits?.warnings) ? snapshot.limits.warnings : [],
+      },
+    };
   }
   return null;
 }

@@ -97,6 +97,18 @@ func (c *Checker) CheckOnce(ctx context.Context) {
 	wg.Wait()
 }
 
+func (c *Checker) CheckRecord(ctx context.Context, id string) (*Record, error) {
+	if c == nil || c.repo == nil || c.transport == nil {
+		return nil, fmt.Errorf("proxypool: checker unavailable")
+	}
+	rec, err := c.repo.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	c.checkOne(ctx, rec)
+	return c.repo.Get(id)
+}
+
 func (c *Checker) checkOne(ctx context.Context, rec *Record) {
 	started := time.Now()
 	resp, err := c.probe(ctx, rec)

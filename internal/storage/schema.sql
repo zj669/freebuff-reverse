@@ -76,6 +76,21 @@ CREATE TABLE IF NOT EXISTS request_logs (
 CREATE INDEX IF NOT EXISTS idx_logs_channel_time ON request_logs(channel_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_account_time ON request_logs(account_id, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS system_logs (
+    id            TEXT PRIMARY KEY,
+    level         TEXT NOT NULL,
+    component     TEXT NOT NULL,
+    event         TEXT NOT NULL,
+    message       TEXT NOT NULL,
+    job_id        TEXT,
+    metadata_json TEXT,
+    created_at    INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_system_logs_created ON system_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_system_logs_component_time ON system_logs(component, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_system_logs_job_time ON system_logs(job_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS freebuff_account_state (
     account_id       TEXT PRIMARY KEY,
     upstream_user_id TEXT,

@@ -6,14 +6,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"freebuff-reverse/internal/accounts"
 	"freebuff-reverse/internal/freebuffstate"
+	"freebuff-reverse/internal/idgen"
+	"freebuff-reverse/internal/proxypool"
+	"freebuff-reverse/internal/systemlogs"
 )
 
 const (
@@ -24,7 +29,11 @@ const (
 
 	defaultFreeBuffAutoLoginBrowser        = "camoufox"
 	defaultFreeBuffAutoLoginTimeoutSeconds = 240
+
+	freeBuffAutoLoginJobRetention = time.Hour
 )
+
+var freeBuffAutoLoginSensitiveQueryRE = regexp.MustCompile(`(?i)([?&](?:auth_code|code|token|authToken|fingerprintHash)=)[^&\s"']+`)
 
 type freeBuffGitHubAutoLoginReq struct {
 	Credentials          string `json:"credentials"`
@@ -38,10 +47,24 @@ type freeBuffGitHubAutoLoginReq struct {
 }
 
 type freeBuffGitHubAutoLoginResp struct {
-	Status   string                            `json:"status"`
-	Imported []freeBuffGitHubAutoLoginImported `json:"imported"`
-	Failures []freeBuffGitHubAutoLoginFailure  `json:"failures"`
-	Accounts []freeBuffAccountView             `json:"accounts"`
+	Status      string                            `json:"status"`
+	JobID       string                            `json:"job_id,omitempty"`
+	Completed   bool                              `json:"completed"`
+	StartedAt   int64                             `json:"started_at,omitempty"`
+	CompletedAt int64                             `json:"completed_at,omitempty"`
+	Error       string                            `json:"error,omitempty"`
+	Imported    []freeBuffGitHubAutoLoginImported `json:"imported"`
+	Failures    []freeBuffGitHubAutoLoginFailure  `json:"failures"`
+	Accounts    []freeBuffAccountView             `json:"accounts"`
+}
+
+type freeBuffAutoLoginJob struct {
+	id          string
+	status      string
+	startedAt   int64
+	completedAt int64
+	error       string
+	result      *freeBuffGitHubAutoLoginResp
 }
 
 type freeBuffGitHubAutoLoginImported struct {
@@ -86,34 +109,33 @@ func (h *AdminHandler) FreeBuffGitHubAutoLogin(w http.ResponseWriter, r *http.Re
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if strings.TrimSpace(req.ProxyID) != "" {
-		proxy, err := h.activeProxyRecord(r.Context(), req.ProxyID)
-		if err != nil {
-			h.writeProxyBindingError(w, err)
-			return
-		}
-		req.ProxyID = proxy.ID
-		req.Proxy = proxy.ProxyURL
-	}
-
-	result, err := h.runFreeBuffGitHubAutoLogin(r.Context(), req, len(items))
-	if err != nil {
-		var httpErr freeBuffAutoLoginHTTPError
-		if errors.As(err, &httpErr) {
-			writeJSONError(w, httpErr.status, httpErr.message)
-			return
-		}
-		writeJSONError(w, http.StatusBadGateway, "freebuff github auto login failed")
+	if strings.TrimSpace(req.ProxyID) == "" {
+		writeJSONError(w, http.StatusBadRequest, "proxy is required for github auto login")
 		return
 	}
-	redactFreeBuffAutoLoginSecrets(result, items)
-
-	views, err := h.freeBuffAccountViewsByID(r.Context(), freeBuffAutoLoginAccountIDs(result.Imported))
+	proxy, err := h.activeProxyRecord(r.Context(), req.ProxyID)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		h.writeProxyBindingError(w, err)
 		return
 	}
-	result.Accounts = views
+	req.ProxyID = proxy.ID
+	req.Proxy = proxy.ProxyURL
+
+	result := h.startFreeBuffGitHubAutoLoginJob(req, items)
+	writeJSON(w, http.StatusAccepted, result)
+}
+
+func (h *AdminHandler) GetFreeBuffGitHubAutoLogin(w http.ResponseWriter, r *http.Request) {
+	jobID := strings.TrimSpace(r.PathValue("jobID"))
+	if jobID == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing job id")
+		return
+	}
+	result, ok := h.freeBuffGitHubAutoLoginJobSnapshot(jobID)
+	if !ok {
+		writeJSONError(w, http.StatusNotFound, "github auto login job not found")
+		return
+	}
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -253,6 +275,249 @@ func decodeFreeBuffAutoLoginSummary(out []byte) (*freeBuffGitHubAutoLoginResp, e
 	return nil, errors.New("freebuff auto login summary not found")
 }
 
+func (h *AdminHandler) startFreeBuffGitHubAutoLoginJob(req freeBuffGitHubAutoLoginReq, items []string) freeBuffGitHubAutoLoginResp {
+	now := time.Now()
+	job := &freeBuffAutoLoginJob{
+		id:        idgen.New(),
+		status:    "running",
+		startedAt: now.Unix(),
+	}
+	h.autoLoginMu.Lock()
+	if h.autoLoginJobs == nil {
+		h.autoLoginJobs = make(map[string]*freeBuffAutoLoginJob)
+	}
+	h.pruneFreeBuffAutoLoginJobsLocked(now)
+	h.autoLoginJobs[job.id] = job
+	result := freeBuffGitHubAutoLoginJobResponse(job)
+	h.autoLoginMu.Unlock()
+
+	metadata := map[string]any{
+		"account_count":           len(items),
+		"browser":                 req.Browser,
+		"headless":                freeBuffAutoLoginHeadless(req),
+		"timeout_seconds":         req.TimeoutSeconds,
+		"manual_timeout_seconds":  req.ManualTimeoutSeconds,
+		"skip_refresh":            req.SkipRefresh,
+		"camoufox_geoip_preprobe": true,
+	}
+	if req.ProxyID != "" {
+		metadata["proxy_id"] = req.ProxyID
+	}
+	if redactedProxy := proxypool.RedactProxyURL(req.Proxy); redactedProxy != "" {
+		metadata["proxy"] = redactedProxy
+	}
+	h.appendFreeBuffAutoLoginLog(job.id, systemlogs.LevelInfo, "job_accepted", "GitHub auto-login job accepted", metadata)
+
+	go h.runFreeBuffGitHubAutoLoginJob(job.id, req, len(items), append([]string(nil), items...))
+	return result
+}
+
+func (h *AdminHandler) runFreeBuffGitHubAutoLoginJob(jobID string, req freeBuffGitHubAutoLoginReq, accountCount int, items []string) {
+	status := "failed"
+	publicError := ""
+	var result *freeBuffGitHubAutoLoginResp
+
+	h.appendFreeBuffAutoLoginLog(jobID, systemlogs.LevelInfo, "sidecar_started", "GitHub auto-login sidecar started", map[string]any{
+		"account_count": accountCount,
+		"browser":       req.Browser,
+		"proxy_id":      req.ProxyID,
+	})
+	if out, err := h.runFreeBuffGitHubAutoLogin(context.Background(), req, accountCount); err != nil {
+		publicError = freeBuffAutoLoginPublicError(err)
+		log.Printf("freebuff github auto login job %s failed: %s", jobID, publicError)
+		h.appendFreeBuffAutoLoginLog(jobID, systemlogs.LevelError, "job_failed", publicError, map[string]any{
+			"account_count": accountCount,
+		})
+	} else {
+		result = out
+		redactFreeBuffAutoLoginSecrets(result, items)
+		summaryMetadata := freeBuffAutoLoginSummaryMetadata(result, accountCount)
+		h.appendFreeBuffAutoLoginLog(jobID, freeBuffAutoLoginStatusLogLevel(result.Status, len(result.Failures)), "sidecar_completed", "GitHub auto-login sidecar completed", summaryMetadata)
+		views, err := h.freeBuffAccountViewsByID(context.Background(), freeBuffAutoLoginAccountIDs(result.Imported))
+		if err != nil {
+			publicError = "load imported accounts failed"
+			log.Printf("freebuff github auto login job %s failed while loading accounts: %v", jobID, err)
+			h.appendFreeBuffAutoLoginLog(jobID, systemlogs.LevelError, "job_failed", publicError, map[string]any{
+				"account_count": accountCount,
+				"cause":         err.Error(),
+			})
+		} else {
+			result.Accounts = views
+			status = strings.TrimSpace(result.Status)
+			if status == "" {
+				status = "completed"
+			}
+			h.appendFreeBuffAutoLoginLog(jobID, freeBuffAutoLoginStatusLogLevel(status, len(result.Failures)), freeBuffAutoLoginStatusEvent(status, len(result.Failures)), "GitHub auto-login job finished", freeBuffAutoLoginSummaryMetadata(result, accountCount))
+			log.Printf(
+				"freebuff github auto login job %s completed status=%s imported=%d failures=%d first_error=%q",
+				jobID,
+				status,
+				len(result.Imported),
+				len(result.Failures),
+				freeBuffAutoLoginFirstFailure(result.Failures),
+			)
+		}
+	}
+
+	completedAt := time.Now().Unix()
+	h.autoLoginMu.Lock()
+	if job, ok := h.autoLoginJobs[jobID]; ok {
+		job.status = status
+		job.completedAt = completedAt
+		job.error = publicError
+		job.result = result
+	}
+	h.autoLoginMu.Unlock()
+}
+
+func freeBuffAutoLoginHeadless(req freeBuffGitHubAutoLoginReq) bool {
+	if req.Headless == nil {
+		return true
+	}
+	return *req.Headless
+}
+
+func freeBuffAutoLoginSummaryMetadata(result *freeBuffGitHubAutoLoginResp, accountCount int) map[string]any {
+	metadata := map[string]any{
+		"account_count": accountCount,
+	}
+	if result == nil {
+		return metadata
+	}
+	status := strings.TrimSpace(result.Status)
+	if status != "" {
+		metadata["status"] = status
+	}
+	metadata["imported"] = len(result.Imported)
+	metadata["failures"] = len(result.Failures)
+	if firstFailure := freeBuffAutoLoginFirstFailure(result.Failures); firstFailure != "" {
+		metadata["first_failure"] = firstFailure
+	}
+	if samples := freeBuffAutoLoginFailureSamples(result.Failures, 5); len(samples) > 0 {
+		metadata["failure_samples"] = samples
+	}
+	return metadata
+}
+
+func freeBuffAutoLoginStatusLogLevel(status string, failureCount int) string {
+	status = strings.ToLower(strings.TrimSpace(status))
+	if status == "failed" || status == "error" {
+		return systemlogs.LevelError
+	}
+	if failureCount > 0 || status == "partial_failed" || status == "partial" {
+		return systemlogs.LevelWarn
+	}
+	return systemlogs.LevelInfo
+}
+
+func freeBuffAutoLoginStatusEvent(status string, failureCount int) string {
+	status = strings.ToLower(strings.TrimSpace(status))
+	if status == "failed" || status == "error" {
+		return "job_failed"
+	}
+	if failureCount > 0 || status == "partial_failed" || status == "partial" {
+		return "job_partial_failed"
+	}
+	return "job_completed"
+}
+
+func (h *AdminHandler) freeBuffGitHubAutoLoginJobSnapshot(jobID string) (freeBuffGitHubAutoLoginResp, bool) {
+	h.autoLoginMu.Lock()
+	defer h.autoLoginMu.Unlock()
+	job, ok := h.autoLoginJobs[jobID]
+	if !ok {
+		return freeBuffGitHubAutoLoginResp{}, false
+	}
+	return freeBuffGitHubAutoLoginJobResponse(job), true
+}
+
+func (h *AdminHandler) pruneFreeBuffAutoLoginJobsLocked(now time.Time) {
+	if len(h.autoLoginJobs) == 0 {
+		return
+	}
+	cutoff := now.Add(-freeBuffAutoLoginJobRetention).Unix()
+	for id, job := range h.autoLoginJobs {
+		if job != nil && job.completedAt > 0 && job.completedAt < cutoff {
+			delete(h.autoLoginJobs, id)
+		}
+	}
+}
+
+func freeBuffGitHubAutoLoginJobResponse(job *freeBuffAutoLoginJob) freeBuffGitHubAutoLoginResp {
+	resp := freeBuffGitHubAutoLoginResp{
+		Status:    "running",
+		Imported:  []freeBuffGitHubAutoLoginImported{},
+		Failures:  []freeBuffGitHubAutoLoginFailure{},
+		Accounts:  []freeBuffAccountView{},
+		Completed: false,
+	}
+	if job == nil {
+		return resp
+	}
+	resp.JobID = job.id
+	resp.Status = job.status
+	resp.StartedAt = job.startedAt
+	resp.CompletedAt = job.completedAt
+	resp.Error = job.error
+	resp.Completed = job.completedAt > 0
+	if job.result == nil {
+		if resp.Status == "" {
+			resp.Status = "running"
+		}
+		return resp
+	}
+	resp.Status = job.result.Status
+	if strings.TrimSpace(resp.Status) == "" {
+		resp.Status = job.status
+	}
+	resp.Imported = append([]freeBuffGitHubAutoLoginImported(nil), job.result.Imported...)
+	resp.Failures = append([]freeBuffGitHubAutoLoginFailure(nil), job.result.Failures...)
+	resp.Accounts = append([]freeBuffAccountView(nil), job.result.Accounts...)
+	return resp
+}
+
+func freeBuffAutoLoginPublicError(err error) string {
+	var httpErr freeBuffAutoLoginHTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.message
+	}
+	return "freebuff github auto login failed"
+}
+
+func freeBuffAutoLoginFirstFailure(failures []freeBuffGitHubAutoLoginFailure) string {
+	if len(failures) == 0 {
+		return ""
+	}
+	msg := freeBuffAutoLoginSanitizeText(failures[0].Error)
+	if len(msg) > 200 {
+		msg = msg[:200]
+	}
+	return msg
+}
+
+func freeBuffAutoLoginFailureSamples(failures []freeBuffGitHubAutoLoginFailure, limit int) []map[string]string {
+	if limit <= 0 || len(failures) == 0 {
+		return nil
+	}
+	out := make([]map[string]string, 0, min(limit, len(failures)))
+	for i, failure := range failures {
+		if i >= limit {
+			break
+		}
+		out = append(out, map[string]string{
+			"username": strings.TrimSpace(failure.Username),
+			"status":   strings.TrimSpace(failure.Status),
+			"error":    freeBuffAutoLoginSanitizeText(failure.Error),
+		})
+	}
+	return out
+}
+
+func freeBuffAutoLoginSanitizeText(value string) string {
+	value = strings.TrimSpace(value)
+	return freeBuffAutoLoginSensitiveQueryRE.ReplaceAllString(value, "$1[redacted]")
+}
+
 func (h *AdminHandler) freeBuffAccountViewsByID(ctx context.Context, ids []string) ([]freeBuffAccountView, error) {
 	if len(ids) == 0 {
 		return []freeBuffAccountView{}, nil
@@ -325,6 +590,7 @@ func redactFreeBuffAutoLoginSecrets(result *freeBuffGitHubAutoLoginResp, items [
 		for _, secret := range secrets {
 			result.Failures[i].Error = strings.ReplaceAll(result.Failures[i].Error, secret, "[redacted]")
 		}
+		result.Failures[i].Error = freeBuffAutoLoginSanitizeText(result.Failures[i].Error)
 	}
 }
 

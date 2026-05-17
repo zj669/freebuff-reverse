@@ -72,6 +72,7 @@ export interface FreeBuffSchedulerLimits {
 
 export interface FreeBuffSchedulerQueue {
   premium_depth: number;
+  depth_by_model?: Record<string, number>;
   timeout_ms: number;
 }
 
@@ -169,6 +170,11 @@ export interface FreeBuffGitHubAutoLoginFailure {
 
 export interface FreeBuffGitHubAutoLoginResult {
   status: string;
+  job_id?: string;
+  completed: boolean;
+  started_at?: number;
+  completed_at?: number;
+  error?: string;
   imported: FreeBuffGitHubAutoLoginImported[];
   failures: FreeBuffGitHubAutoLoginFailure[];
   accounts: FreeBuffAccount[];

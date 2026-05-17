@@ -96,6 +96,7 @@ The admin UI consumes only these endpoints — see `internal/api/router.go`:
 | `GET` | `/api/admin/freebuff/proxies` | list redacted FreeBuff proxy-pool entries |
 | `POST` | `/api/admin/freebuff/proxies` | create one proxy-pool entry |
 | `POST` | `/api/admin/freebuff/proxies/import` | import proxy-pool entries from pasted text |
+| `POST` | `/api/admin/freebuff/proxies/{id}/test` | manually test one proxy and refresh its health metadata |
 | `PUT` | `/api/admin/freebuff/proxies/{id}` | update proxy-pool entry metadata/enabled state |
 | `DELETE` | `/api/admin/freebuff/proxies/{id}` | delete one proxy-pool entry |
 | `GET` | `/api/admin/auth-keys` | list redacted client auth keys |

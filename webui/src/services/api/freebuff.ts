@@ -11,8 +11,6 @@ import type {
   FreeBuffSchedulerResponse,
 } from '@/types';
 
-const GITHUB_AUTO_LOGIN_TIMEOUT_MS = 30 * 60 * 1000;
-
 export const freebuffApi = {
   models: () => apiClient.get<FreeBuffModelInfo[]>('/api/admin/freebuff/models'),
   proxies: () => apiClient.get<FreeBuffProxy[]>('/api/admin/freebuff/proxies'),
@@ -34,6 +32,8 @@ export const freebuffApi = {
   },
   updateProxy: (id: string, input: FreeBuffProxyInput) =>
     apiClient.put<FreeBuffProxy>(`/api/admin/freebuff/proxies/${encodeURIComponent(id)}`, input),
+  testProxy: (id: string) =>
+    apiClient.post<FreeBuffProxy>(`/api/admin/freebuff/proxies/${encodeURIComponent(id)}/test`),
   deleteProxy: (id: string) =>
     apiClient.delete<void>(`/api/admin/freebuff/proxies/${encodeURIComponent(id)}`),
   accounts: () => apiClient.get<FreeBuffAccount[]>('/api/admin/freebuff/accounts'),
@@ -47,7 +47,10 @@ export const freebuffApi = {
   githubAutoLogin: (input: FreeBuffGitHubAutoLoginInput) =>
     apiClient.post<FreeBuffGitHubAutoLoginResult>(
       '/api/admin/freebuff/accounts/github-auto-login',
-      input,
-      { timeout: GITHUB_AUTO_LOGIN_TIMEOUT_MS }
+      input
+    ),
+  githubAutoLoginStatus: (jobID: string) =>
+    apiClient.get<FreeBuffGitHubAutoLoginResult>(
+      `/api/admin/freebuff/accounts/github-auto-login/${encodeURIComponent(jobID)}`
     ),
 };

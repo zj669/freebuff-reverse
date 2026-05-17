@@ -92,6 +92,27 @@ func applyAdditiveMigrations(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_proxy_entries_proxy_key_unique ON proxy_entries(proxy_key) WHERE proxy_key IS NOT NULL`); err != nil {
 		return fmt.Errorf("proxy_entries.proxy_key index: %w", err)
 	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS system_logs (
+		id            TEXT PRIMARY KEY,
+		level         TEXT NOT NULL,
+		component     TEXT NOT NULL,
+		event         TEXT NOT NULL,
+		message       TEXT NOT NULL,
+		job_id        TEXT,
+		metadata_json TEXT,
+		created_at    INTEGER NOT NULL
+	)`); err != nil {
+		return fmt.Errorf("system_logs table: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_system_logs_created ON system_logs(created_at DESC)`); err != nil {
+		return fmt.Errorf("system_logs.created index: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_system_logs_component_time ON system_logs(component, created_at DESC)`); err != nil {
+		return fmt.Errorf("system_logs.component index: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_system_logs_job_time ON system_logs(job_id, created_at DESC)`); err != nil {
+		return fmt.Errorf("system_logs.job index: %w", err)
+	}
 	return nil
 }
 

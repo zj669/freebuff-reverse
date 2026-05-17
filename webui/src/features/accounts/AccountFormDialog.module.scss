@@ -257,6 +257,21 @@
   color: var(--text);
 }
 
+.githubAutoJobID {
+  display: inline-flex;
+  align-items: center;
+  gap: $spacing-xs;
+  flex-wrap: wrap;
+  color: var(--muted);
+
+  code {
+    color: var(--text);
+    font-family: $font-mono;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+}
+
 .githubAutoFailureList {
   display: flex;
   flex-direction: column;

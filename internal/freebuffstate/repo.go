@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
+	"freebuff-reverse/internal/freebufffacts"
 	"freebuff-reverse/internal/session"
 )
 
@@ -30,6 +32,16 @@ const (
 )
 
 var ErrNotFound = errors.New("freebuffstate: not found")
+
+const (
+	SchedulerFactPremiumWindowTouched  = freebufffacts.SchedulerFactPremiumWindowTouched
+	SchedulerFactEverPremiumTouched    = freebufffacts.SchedulerFactEverPremiumTouched
+	SchedulerFactPremiumRemaining      = freebufffacts.SchedulerFactPremiumRemaining
+	SchedulerFactPremiumRemainingKnown = freebufffacts.SchedulerFactPremiumRemainingKnown
+	SchedulerFactPremiumDepleted       = freebufffacts.SchedulerFactPremiumDepleted
+	SchedulerFactPremiumResetAtUnix    = freebufffacts.SchedulerFactPremiumResetAtUnix
+	SchedulerFactBorrowedUnlimited     = freebufffacts.SchedulerFactBorrowedUnlimited
+)
 
 type Repo struct {
 	db *sql.DB
@@ -175,6 +187,92 @@ func (r *Repo) ListUpstreamSessions(ctx context.Context, accountID string) ([]Up
 		out = append(out, *rec)
 	}
 	return out, rows.Err()
+}
+
+func (r *Repo) SchedulerFacts(ctx context.Context, accountID string, now time.Time) (map[string]any, error) {
+	if r == nil || r.db == nil || accountID == "" {
+		return nil, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	facts := map[string]any{}
+
+	quotas, err := r.ListQuotaSnapshots(ctx, accountID)
+	if err != nil {
+		return nil, err
+	}
+	knownRemaining := false
+	hasPositiveRemaining := false
+	bestPositiveRemaining := 0
+	depletedKnown := false
+	resetAtUnix := int64(0)
+	for _, quota := range quotas {
+		if quota.QuotaGroup != QuotaGroupPremiumShared || quota.LimitCount <= 0 {
+			continue
+		}
+		if quota.RecentCount > 0 {
+			facts[SchedulerFactEverPremiumTouched] = true
+			if quota.ResetAt <= 0 || now.Unix() < quota.ResetAt {
+				facts[SchedulerFactPremiumWindowTouched] = true
+			}
+		}
+		if quota.ResetAt > 0 && (resetAtUnix == 0 || quota.ResetAt < resetAtUnix) {
+			resetAtUnix = quota.ResetAt
+		}
+		if quota.ResetAt > 0 && now.Unix() >= quota.ResetAt {
+			continue
+		}
+		remaining := quota.LimitCount - int(math.Ceil(quota.RecentCount))
+		if remaining < 0 {
+			remaining = 0
+		}
+		knownRemaining = true
+		if remaining > 0 {
+			if !hasPositiveRemaining || remaining < bestPositiveRemaining {
+				bestPositiveRemaining = remaining
+			}
+			hasPositiveRemaining = true
+		}
+	}
+	if resetAtUnix > 0 {
+		facts[SchedulerFactPremiumResetAtUnix] = resetAtUnix
+	}
+	if knownRemaining {
+		facts[SchedulerFactPremiumRemainingKnown] = true
+		if hasPositiveRemaining {
+			facts[SchedulerFactPremiumRemaining] = bestPositiveRemaining
+		} else {
+			facts[SchedulerFactPremiumRemaining] = 0
+			depletedKnown = true
+		}
+		facts[SchedulerFactPremiumDepleted] = depletedKnown
+	}
+
+	sessions, err := r.ListUpstreamSessions(ctx, accountID)
+	if err != nil {
+		return nil, err
+	}
+	activeUnlimited := false
+	for _, session := range sessions {
+		active := session.Status == "active" && session.EndedAt == 0 && (session.ExpiresAt == 0 || now.Unix() < session.ExpiresAt)
+		if session.QuotaGroup == QuotaGroupPremiumShared {
+			facts[SchedulerFactEverPremiumTouched] = true
+			if active {
+				facts[SchedulerFactPremiumWindowTouched] = true
+			}
+		}
+		if active && session.QuotaGroup == QuotaGroupUnlimited {
+			activeUnlimited = true
+		}
+	}
+	if activeUnlimited && !depletedKnown {
+		facts[SchedulerFactBorrowedUnlimited] = true
+	}
+	if len(facts) == 0 {
+		return nil, nil
+	}
+	return facts, nil
 }
 
 func (r *Repo) upsertAccountState(ctx context.Context, tx *sql.Tx, rec AccountState) error {

@@ -222,6 +222,36 @@ func TestCheckerRecordsProxyHealth(t *testing.T) {
 	}
 }
 
+func TestCheckerCheckRecordUpdatesOneInactiveProxy(t *testing.T) {
+	db, err := storage.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	repo := NewRepo(db)
+	rec := &Record{ProxyURL: "http://user:secret@example.com:7890", IsActive: false}
+	if err := repo.Create(rec); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	transport := &probeTransport{
+		status: http.StatusOK,
+		body:   []byte(`{"status":"success","country":"United States","regionName":"Texas","city":"Dallas","query":"198.51.100.10"}`),
+	}
+	checker := NewChecker(repo, transport, CheckerConfig{Concurrency: 1})
+
+	got, err := checker.CheckRecord(context.Background(), rec.ID)
+	if err != nil {
+		t.Fatalf("check record: %v", err)
+	}
+
+	if got.HealthStatus != HealthHealthy || got.LatencyMS <= 0 || got.FailureCount != 0 {
+		t.Fatalf("checked record = %+v", got)
+	}
+	if got.ExitIP != "198.51.100.10" || got.Country != "United States" || got.Region != "Texas" || got.City != "Dallas" {
+		t.Fatalf("checked location = %+v", got)
+	}
+}
+
 func TestCheckerRecordsProviderLimitResponse(t *testing.T) {
 	db, err := storage.Open(":memory:")
 	if err != nil {

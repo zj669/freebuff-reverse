@@ -172,6 +172,28 @@
   max-width: 240px;
 }
 
+.systemLogFilters {
+  margin-bottom: $spacing-md;
+}
+
+.messageText {
+  display: inline-block;
+  max-width: 360px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.metadataText {
+  display: inline-block;
+  max-width: 320px;
+  color: var(--muted);
+  font-family: $font-mono;
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .search {
   flex: 1 1 320px;
   min-width: 240px;

@@ -55,6 +55,10 @@ type StateRecorder interface {
 	RecordSessionState(ctx context.Context, event StateEvent) error
 }
 
+type schedulerFactsReader interface {
+	SchedulerFacts(ctx context.Context, accountID string, now time.Time) (map[string]any, error)
+}
+
 type Manager struct {
 	cfg Config
 
@@ -324,8 +328,12 @@ func (m *Manager) scheduleSession(
 	if m.pool == nil {
 		return channels.SessionScheduleDecision{}, ErrAccountPool
 	}
+	now := time.Now()
 	accounts, err := m.pool.SlotCandidates(channelID, policy.MaxSessionsPerAccount(), nil)
 	if err != nil {
+		return channels.SessionScheduleDecision{}, err
+	}
+	if err := m.attachSchedulerFacts(ctx, accounts, now); err != nil {
 		return channels.SessionScheduleDecision{}, err
 	}
 	decision, err := scheduler.ScheduleSession(ctx, channels.SessionScheduleRequest{
@@ -334,7 +342,7 @@ func (m *Manager) scheduleSession(
 		Inbound:      in,
 		Accounts:     accounts,
 		Sessions:     m.SchedulingCandidates(channelID),
-		Now:          time.Now(),
+		Now:          now,
 	})
 	if err != nil {
 		return channels.SessionScheduleDecision{}, err
@@ -343,6 +351,23 @@ func (m *Manager) scheduleSession(
 		decision.Action = channels.SessionScheduleCreate
 	}
 	return decision, nil
+}
+
+func (m *Manager) attachSchedulerFacts(ctx context.Context, accounts []channels.AccountCandidate, now time.Time) error {
+	reader, ok := m.cfg.StateRecorder.(schedulerFactsReader)
+	if !ok || reader == nil {
+		return nil
+	}
+	for i := range accounts {
+		facts, err := reader.SchedulerFacts(ctx, accounts[i].Account.ID, now)
+		if err != nil {
+			return err
+		}
+		if len(facts) > 0 {
+			accounts[i].ProviderFacts = facts
+		}
+	}
+	return nil
 }
 
 func scheduleAction(action channels.SessionScheduleAction) channels.SessionScheduleAction {

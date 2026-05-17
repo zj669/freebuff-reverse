@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"freebuff-reverse/internal/channels"
 	"freebuff-reverse/internal/session"
@@ -95,6 +96,56 @@ func TestRecordSessionStatePersistsAccountQuotaAndSession(t *testing.T) {
 	}
 	if upstream.QuotaGroup != QuotaGroupPremiumShared || upstream.ExpiresAt != 1778916612 {
 		t.Fatalf("upstream quota/expiry = %+v", upstream)
+	}
+}
+
+func TestSchedulerFactsReconstructPremiumWindowHistory(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "freebuffstate-scheduler-facts.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := NewRepo(db)
+	now := time.Now()
+	resetAt := now.Add(time.Hour).UTC().Format(time.RFC3339Nano)
+	if err := repo.RecordSessionState(context.Background(), session.StateEvent{
+		ChannelID:      ChannelID,
+		AccountID:      "acc-1",
+		LocalSessionID: "sess-1",
+		State: channels.State{
+			stateInstanceID:    "inst-pro",
+			stateModel:         "deepseek/deepseek-v4-pro",
+			stateStatus:        "active",
+			stateExpiresAtUnix: now.Add(30 * time.Minute).Unix(),
+			stateRateLimitsByModel: map[string]any{
+				"deepseek/deepseek-v4-pro": map[string]any{
+					"model":       "deepseek/deepseek-v4-pro",
+					"limit":       5,
+					"resetAt":     resetAt,
+					"recentCount": 2.4,
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("record session state: %v", err)
+	}
+
+	facts, err := repo.SchedulerFacts(context.Background(), "acc-1", now)
+	if err != nil {
+		t.Fatalf("scheduler facts: %v", err)
+	}
+	if facts[SchedulerFactPremiumWindowTouched] != true || facts[SchedulerFactEverPremiumTouched] != true {
+		t.Fatalf("facts = %+v, want premium touched flags", facts)
+	}
+	if facts[SchedulerFactPremiumRemainingKnown] != true || facts[SchedulerFactPremiumRemaining] != 2 {
+		t.Fatalf("facts = %+v, want known remaining quota of 2", facts)
+	}
+	if resetUnix, ok := facts[SchedulerFactPremiumResetAtUnix].(int64); !ok || resetUnix <= now.Unix() {
+		t.Fatalf("facts = %+v, want future reset unix", facts)
+	}
+	if facts[SchedulerFactPremiumDepleted] == true {
+		t.Fatalf("facts = %+v, did not expect depleted premium quota", facts)
 	}
 }
 

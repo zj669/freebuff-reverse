@@ -6,11 +6,13 @@ interface ProxyPoolState {
   proxies: FreeBuffProxy[];
   loading: boolean;
   saving: boolean;
+  testingID: string;
   error: string | null;
   importResult: FreeBuffProxyImportResult | null;
   fetch: () => Promise<void>;
   create: (input: FreeBuffProxyInput) => Promise<FreeBuffProxy>;
   update: (id: string, input: FreeBuffProxyInput) => Promise<FreeBuffProxy>;
+  test: (id: string) => Promise<FreeBuffProxy>;
   remove: (id: string) => Promise<void>;
   importText: (text: string) => Promise<FreeBuffProxyImportResult>;
 }
@@ -25,6 +27,7 @@ export const useProxyPoolStore = create<ProxyPoolState>((set, get) => ({
   proxies: [],
   loading: false,
   saving: false,
+  testingID: '',
   error: null,
   importResult: null,
 
@@ -72,6 +75,21 @@ export const useProxyPoolStore = create<ProxyPoolState>((set, get) => ({
     }
   },
 
+  test: async (id) => {
+    set({ testingID: id, error: null });
+    try {
+      const proxy = await freebuffApi.testProxy(id);
+      set({ proxies: upsertProxy(get().proxies, proxy), testingID: '' });
+      return proxy;
+    } catch (err) {
+      set({
+        testingID: '',
+        error: err instanceof Error ? err.message : 'Failed to test proxy',
+      });
+      throw err;
+    }
+  },
+
   remove: async (id) => {
     set({ saving: true, error: null });
     try {
@@ -100,10 +118,7 @@ export const useProxyPoolStore = create<ProxyPoolState>((set, get) => ({
         skipped_proxies: skippedProxies,
         failures,
       };
-      const proxies = imported.reduce(
-        (list, proxy) => upsertProxy(list, proxy),
-        get().proxies
-      );
+      const proxies = imported.reduce((list, proxy) => upsertProxy(list, proxy), get().proxies);
       set({ proxies, saving: false, importResult: normalized });
       return normalized;
     } catch (err) {

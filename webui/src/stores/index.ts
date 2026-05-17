@@ -4,6 +4,7 @@ export { useChannelsStore } from './useChannelsStore';
 export { useAccountsStore } from './useAccountsStore';
 export { useSessionsStore } from './useSessionsStore';
 export { useLogsStore } from './useLogsStore';
+export { useSystemLogsStore } from './useSystemLogsStore';
 export { useMetricsStore } from './useMetricsStore';
 export { useUsageStore } from './useUsageStore';
 export { useFreeBuffStore } from './useFreeBuffStore';

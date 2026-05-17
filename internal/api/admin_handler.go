@@ -21,6 +21,7 @@ import (
 	"freebuff-reverse/internal/proxypool"
 	"freebuff-reverse/internal/runtimeconfig"
 	"freebuff-reverse/internal/session"
+	"freebuff-reverse/internal/systemlogs"
 )
 
 type AdminHandler struct {
@@ -33,16 +34,21 @@ type AdminHandler struct {
 	proxyResolver  *proxypool.Resolver
 	authKeys       *authkeys.Repo
 	logs           *logs.Repo
+	systemLogs     *systemlogs.Repo
 	metrics        MetricsReader
 	transport      channels.Transport
+
+	proxyCheckConfig proxypool.CheckerConfig
 
 	freeBuffAutoLoginDBPath      string
 	freeBuffAutoLoginPython      string
 	freeBuffAutoLoginScript      string
 	freeBuffAutoLoginProfileRoot string
 
-	loginMu     sync.Mutex
-	loginDrafts map[string]accountLoginDraft
+	loginMu       sync.Mutex
+	loginDrafts   map[string]accountLoginDraft
+	autoLoginMu   sync.Mutex
+	autoLoginJobs map[string]*freeBuffAutoLoginJob
 }
 
 type AdminOption func(*AdminHandler)
@@ -65,10 +71,22 @@ func WithAuthKeysRepo(repo *authkeys.Repo) AdminOption {
 	}
 }
 
+func WithSystemLogsRepo(repo *systemlogs.Repo) AdminOption {
+	return func(h *AdminHandler) {
+		h.systemLogs = repo
+	}
+}
+
 func WithProxyPoolRepo(repo *proxypool.Repo) AdminOption {
 	return func(h *AdminHandler) {
 		h.proxies = repo
 		h.proxyResolver = proxypool.NewResolver(repo)
+	}
+}
+
+func WithProxyHealthcheckConfig(cfg proxypool.CheckerConfig) AdminOption {
+	return func(h *AdminHandler) {
+		h.proxyCheckConfig = cfg
 	}
 }
 
@@ -110,11 +128,13 @@ func NewAdminHandler(
 		logs:                         lr,
 		metrics:                      ma,
 		transport:                    tp,
+		proxyCheckConfig:             proxypool.DefaultCheckerConfig(),
 		freeBuffAutoLoginDBPath:      defaultFreeBuffAutoLoginDBPath,
 		freeBuffAutoLoginPython:      defaultFreeBuffAutoLoginPython,
 		freeBuffAutoLoginScript:      defaultFreeBuffAutoLoginScript,
 		freeBuffAutoLoginProfileRoot: defaultFreeBuffAutoLoginProfileRoot,
 		loginDrafts:                  make(map[string]accountLoginDraft),
+		autoLoginJobs:                make(map[string]*freeBuffAutoLoginJob),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -351,7 +371,7 @@ func (h *AdminHandler) ListFreeBuffScheduler(w http.ResponseWriter, r *http.Requ
 		})
 		return
 	}
-	accounts, err := h.freeBuffSchedulerAccounts(adapter)
+	accounts, err := h.freeBuffSchedulerAccounts(r.Context(), adapter)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -372,7 +392,7 @@ func (h *AdminHandler) ListFreeBuffScheduler(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, snapshot)
 }
 
-func (h *AdminHandler) freeBuffSchedulerAccounts(adapter channels.ChannelAdapter) ([]channels.AccountCandidate, error) {
+func (h *AdminHandler) freeBuffSchedulerAccounts(ctx context.Context, adapter channels.ChannelAdapter) ([]channels.AccountCandidate, error) {
 	if h.accounts == nil || h.accounts.Repo() == nil {
 		return []channels.AccountCandidate{}, nil
 	}
@@ -383,6 +403,18 @@ func (h *AdminHandler) freeBuffSchedulerAccounts(adapter channels.ChannelAdapter
 	candidates, err := h.accounts.SlotCandidates(freebuffstate.ChannelID, maxSessions, nil)
 	if err != nil {
 		return nil, err
+	}
+	if h.freebuffStates != nil {
+		now := time.Now()
+		for i := range candidates {
+			facts, err := h.freebuffStates.SchedulerFacts(ctx, candidates[i].Account.ID, now)
+			if err != nil {
+				return nil, err
+			}
+			if len(facts) > 0 {
+				candidates[i].ProviderFacts = facts
+			}
+		}
 	}
 	return candidates, nil
 }

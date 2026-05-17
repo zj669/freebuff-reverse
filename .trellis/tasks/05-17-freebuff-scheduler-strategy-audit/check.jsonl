@@ -1,0 +1,4 @@
+{"file":".trellis/tasks/05-17-freebuff-scheduler-strategy-audit/prd.md","reason":"Audit acceptance criteria."}
+{"file":".trellis/tasks/05-17-freebuff-scheduler-strategy-audit/design.md","reason":"Audit matrix design and risk focus."}
+{"file":".trellis/spec/backend/freebuffreverse-contracts.md","reason":"Backend response contract verification."}
+{"file":".trellis/spec/frontend/freebuffreverse-operations-console.md","reason":"Frontend scheduler rendering contract verification."}

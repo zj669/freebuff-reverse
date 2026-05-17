@@ -6,6 +6,7 @@ export { accountsApi } from './accounts';
 export { accountLoginsApi } from './accountLogins';
 export { sessionsApi } from './sessions';
 export { logsApi } from './logs';
+export { systemLogsApi } from './systemLogs';
 export { metricsApi } from './metrics';
 export { usageApi } from './usage';
 export { freebuffApi } from './freebuff';

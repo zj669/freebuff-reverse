@@ -183,6 +183,25 @@ func (h *AdminHandler) UpdateFreeBuffProxy(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, proxyEntryViewFromRecord(rec))
 }
 
+func (h *AdminHandler) TestFreeBuffProxy(w http.ResponseWriter, r *http.Request) {
+	if h.proxies == nil {
+		writeJSONError(w, http.StatusInternalServerError, "proxy pool unavailable")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing id")
+		return
+	}
+	checker := proxypool.NewChecker(h.proxies, proxypool.NewProbeTransport(), h.proxyCheckConfig)
+	rec, err := checker.CheckRecord(r.Context(), id)
+	if err != nil {
+		h.writeProxyPoolError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, proxyEntryViewFromRecord(rec))
+}
+
 func (h *AdminHandler) DeleteFreeBuffProxy(w http.ResponseWriter, r *http.Request) {
 	if h.proxies == nil {
 		writeJSONError(w, http.StatusInternalServerError, "proxy pool unavailable")

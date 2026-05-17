@@ -29,6 +29,7 @@ POST /api/admin/freebuff/accounts/github-auto-login
 GET  /api/admin/freebuff/proxies
 POST /api/admin/freebuff/proxies
 POST /api/admin/freebuff/proxies/import
+POST /api/admin/freebuff/proxies/{id}/test
 PUT  /api/admin/freebuff/proxies/{id}
 DELETE /api/admin/freebuff/proxies/{id}
 GET  /api/admin/freebuff/scheduler
@@ -131,6 +132,119 @@ This exposes the facts operators need without forcing the frontend to preserve o
 
 **Consequence**: Frontend and backend changes should be coordinated by task phase, with tests updated to the new contract instead of preserving old behavior.
 
+## Scenario: FreeBuff scheduler scores and per-model premium queues are backend-owned
+
+### 1. Scope / Trigger
+
+- Trigger: backend work changes `/api/admin/freebuff/scheduler`, FreeBuff premium/unlimited account ordering, scheduler queue state, or session selection diagnostics.
+- Applies to `internal/channels/freebuff/scheduler.go`, `internal/session/manager.go`, `internal/api/admin_handler.go`, and the FreeBuffReverse Account Pools/Sessions UI.
+
+### 2. Signatures
+
+`GET /api/admin/freebuff/scheduler` account rows must support:
+
+```go
+Score       *float64 `json:"score,omitempty"`
+ScoreBand   string   `json:"score_band,omitempty"`   // high | medium | low
+ScoreStatus string   `json:"score_status,omitempty"` // available | unavailable
+ScoreReasons []string `json:"score_reasons,omitempty"`
+```
+
+Session rows must support:
+
+```go
+Pool            string   `json:"pool,omitempty"`
+AccountState    string   `json:"account_state,omitempty"`
+SelectionScore  *float64 `json:"selection_score,omitempty"`
+SelectionReason string   `json:"selection_reason,omitempty"`
+BorrowedUnlimited bool   `json:"borrowed_unlimited,omitempty"`
+Reclaimable       bool   `json:"reclaimable,omitempty"`
+```
+
+Queue rows must keep aggregate depth and expose model-specific depth when non-empty:
+
+```go
+PremiumDepth int            `json:"premium_depth"`
+DepthByModel map[string]int `json:"depth_by_model,omitempty"`
+```
+
+### 3. Contracts
+
+- The browser must not calculate scheduler score. It may only render `score`, `score_band`, `score_status`, and `score_reasons` returned by the backend.
+- Score is deterministic after hard eligibility filters. Blocked, inactive, or locally ineligible accounts return `score_status:"unavailable"` and no numeric score.
+- The default account score context is premium-session creation because that is the scarce resource operators need to inspect first.
+- Premium score must favor current-window premium history, known quota snapshots, smallest positive remaining premium quota, lower cooldown/session pressure, and near reset only as a small tie-breaker.
+- Fresh premium accounts may receive an available score, but reasons must make clear they are preserved capacity, not already-burned premium accounts.
+- Premium queue pressure is per premium model/selection key. One model's first queued request must not cause another model to burst-create.
+- Session diagnostics should join current account pool/state and selection reason into scheduler session rows whenever the backend has those facts.
+
+### 4. Validation & Error Matrix
+
+| Condition | Required behavior |
+|---|---|
+| Account is inactive, blocked, in cooldown, or over local session/quota limits | Return no numeric score and `score_status:"unavailable"` or a low/blocked reason, not a fabricated high score. |
+| Current-window premium quota history exists with known remaining capacity | Score includes `current_window_premium_history`, `known_quota_snapshot`, and remaining-quota reasons. |
+| Backend has only partial scheduler facts | Return explicit score status/reasons; frontend renders unknown/unavailable instead of inferring. |
+| Two premium models queue independently | `queue.depth_by_model` tracks both models separately; burst threshold is evaluated per model. |
+| Session row has account scheduler facts | Return pool/state/selection score/reason on the scheduler session row. |
+
+### 5. Good/Base/Bad Cases
+
+- Good: Account Pools shows `87.5 high` with reasons such as `current_window_premium_history` and `known_quota_snapshot`, all sourced from `/api/admin/freebuff/scheduler`.
+- Good: Sessions shows selected account, model, quota group, selection score, selection reason, borrowed/unlimited/reclaimable flags, and remaining lifetime.
+- Base: score data is not available; backend returns `score_status:"unavailable"` or omits score, and the UI shows `unknown`.
+- Bad: frontend derives score from `quota_snapshots` or `runtime.session_count`.
+- Bad: global queue depth lets `deepseek/deepseek-v4-pro` queue pressure trigger a burst for `moonshotai/kimi-k2.6`.
+
+### 6. Tests Required
+
+- Scheduler unit tests assert account scores include numeric score/status/band/reasons for premium touched accounts and unavailable status for blocked accounts.
+- Scheduler unit tests assert `depth_by_model` is per premium model and aggregate `premium_depth` is the sum.
+- Scheduler snapshot tests assert session rows include pool, account state, selection score, selection reason, and reclaimability flags.
+- Frontend type-check/build must pass with optional `score`, `score_status`, `selection_score`, and `queue.depth_by_model`.
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```tsx
+const score = quota.limit_count - quota.recent_count;
+```
+
+This moves scheduler policy into the browser and loses cooldown, session pressure, touched-window, and admission context.
+
+#### Correct
+
+```tsx
+const label = typeof account.score === "number"
+  ? account.score.toFixed(1)
+  : account.score_status || "unknown";
+```
+
+The frontend renders backend-owned scheduler facts and preserves explicit unknown states.
+
+#### Wrong
+
+```go
+queueDepth++
+if queueDepth >= burstThreshold {
+    burstCreate()
+}
+```
+
+This lets one premium model's queue affect another model's admission.
+
+#### Correct
+
+```go
+queueDepthByModel[model]++
+if queueDepthByModel[model] >= burstThreshold {
+    burstCreate()
+}
+```
+
+Premium sessions are model-bound, so burst pressure must be scoped to the requested premium model.
+
 ## Scenario: FreeBuff proxy pool and account-bound transport
 
 ### 1. Scope / Trigger
@@ -183,6 +297,7 @@ FreeBuff proxy admin routes:
 GET    /api/admin/freebuff/proxies
 POST   /api/admin/freebuff/proxies
 POST   /api/admin/freebuff/proxies/import
+POST   /api/admin/freebuff/proxies/{id}/test
 PUT    /api/admin/freebuff/proxies/{id}
 DELETE /api/admin/freebuff/proxies/{id}
 ```
@@ -288,6 +403,7 @@ scripts/freebuff_auto_login.py --proxy <full-proxy-url> --proxy-id <proxy-entry-
 - Fresh create/update/import paths must reject or skip normalized duplicates. Duplicate imports must skip existing rows unchanged; do not update name, notes, enabled state, health state, or timestamps.
 - Existing historical duplicate rows with `proxy_key IS NULL` must remain readable after migration. Application-level duplicate lookup must compare normalized URLs against legacy rows so new imports do not add more duplicates.
 - `POST /api/admin/freebuff/proxies` returns `409 {"error":"proxy already exists"}` for duplicates. `POST /api/admin/freebuff/proxies/import` returns `200` with skipped duplicate detail because partial success is the intended batch contract.
+- `POST /api/admin/freebuff/proxies/{id}/test` manually probes one proxy, including disabled proxies, updates the same health/location fields as the background checker, and returns the redacted proxy entry view.
 - Health status values are `unknown`, `healthy`, and `unhealthy`. Disabled proxies keep their last recorded health state but are not probed automatically.
 - The background health checker probes enabled proxies through `TransportProfile.ProxyURL` against a normal exit/geo validation URL, defaulting to `GET http://ip-api.com/json/?fields=status,message,country,regionName,city,query`.
 - Gateway wiring must use the proxy-pool standard-library probe transport for heartbeat checks, not the channel TLS-client transport used for upstream FreeBuff traffic. Health checks must not be able to crash the gateway when a proxy is bad, exhausted, or returns provider-level errors.
@@ -348,6 +464,7 @@ scripts/freebuff_auto_login.py --proxy <full-proxy-url> --proxy-id <proxy-entry-
 - API handler tests for proxy CRUD/import, account create/update binding, clearing binding, redacted responses, and disabled/missing proxy errors.
 - API handler tests assert `POST /api/admin/freebuff/proxies/import` returns non-null `proxies`, `skipped_proxies`, and `failures`, and reports duplicate skipped counts without full credentials.
 - API handler tests assert single duplicate proxy creation returns 409.
+- API handler tests assert manual proxy test updates health/location fields and returns no full credentials.
 - FreeBuff adapter/session tests proving resolved proxy URLs reach session creation, account refresh, chat, stream, ads, run setup, and finalization transport profiles.
 - Sidecar or smoke tests proving GitHub auto-login receives `--proxy-id` and persists `metadata.proxy_id`.
 - Frontend type-check/build tests proving typed `proxy_binding`, proxy health fields, and import skipped counts are consumed instead of parsing raw metadata in pages.

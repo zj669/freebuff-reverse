@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import contextlib
 import datetime as dt
 import hashlib
 import hmac
@@ -22,9 +23,12 @@ import json
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import struct
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -335,6 +339,112 @@ def parse_proxy(proxy_url: str | None) -> dict[str, str] | None:
     return proxy
 
 
+@contextlib.contextmanager
+def browser_proxy_conf(proxy_conf: dict[str, str] | None) -> Iterable[dict[str, str] | None]:
+    if not proxy_conf or not proxy_needs_local_bridge(proxy_conf):
+        yield proxy_conf
+        return
+
+    bridge = start_local_proxy_bridge(proxy_conf)
+    try:
+        yield {"server": bridge.server}
+    finally:
+        bridge.close()
+
+
+@dataclass
+class LocalProxyBridge:
+    server: str
+    process: subprocess.Popen[str]
+    auth_file: str
+
+    def close(self) -> None:
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+        if self.auth_file:
+            try:
+                os.unlink(self.auth_file)
+            except OSError:
+                pass
+
+
+def proxy_needs_local_bridge(proxy_conf: dict[str, str]) -> bool:
+    server = proxy_conf.get("server", "")
+    scheme = urllib.parse.urlparse(server).scheme.lower()
+    return scheme in {"socks5", "socks5h"} and bool(
+        proxy_conf.get("username") or proxy_conf.get("password")
+    )
+
+
+def start_local_proxy_bridge(proxy_conf: dict[str, str]) -> LocalProxyBridge:
+    try:
+        import pproxy  # noqa: F401
+    except ImportError as exc:
+        raise RuntimeError(
+            "Authenticated SOCKS proxies require pproxy. Install scripts/freebuff_auto_login_requirements.txt."
+        ) from exc
+
+    server = proxy_conf["server"]
+    parsed = urllib.parse.urlparse(server)
+    if not parsed.hostname or not parsed.port:
+        raise ValueError(f"invalid SOCKS proxy server: {server}")
+
+    auth_file = tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False)
+    try:
+        auth_file.write(f"{proxy_conf.get('username', '')}:{proxy_conf.get('password', '')}")
+        auth_file.close()
+        port = free_local_port()
+        remote = f"{parsed.scheme}://{parsed.hostname}:{parsed.port}##{auth_file.name}"
+        listen = f"http://127.0.0.1:{port}/"
+        process = subprocess.Popen(
+            [sys.executable, "-m", "pproxy", "-l", listen, "-r", remote],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        bridge = LocalProxyBridge(
+            server=f"http://127.0.0.1:{port}",
+            process=process,
+            auth_file=auth_file.name,
+        )
+        try:
+            wait_local_port(port, process)
+        except Exception:
+            bridge.close()
+            raise
+        log("local proxy bridge started for authenticated SOCKS proxy")
+        return bridge
+    except Exception:
+        try:
+            os.unlink(auth_file.name)
+        except OSError:
+            pass
+        raise
+
+
+def free_local_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def wait_local_port(port: int, process: subprocess.Popen[str]) -> None:
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError("local proxy bridge exited before accepting connections")
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                return
+        except OSError:
+            time.sleep(0.1)
+    raise TimeoutError("local proxy bridge did not start")
+
+
 def run_browser_login(
     spec: AccountSpec,
     code: LoginCode,
@@ -350,26 +460,27 @@ def run_browser_login(
     profile_dir.mkdir(parents=True, exist_ok=True)
     proxy_conf = parse_proxy(proxy)
     deadline = time.time() + timeout_seconds
-    if browser == "camoufox":
-        run_camoufox_flow(
+    with browser_proxy_conf(proxy_conf) as browser_proxy:
+        if browser == "camoufox":
+            run_camoufox_flow(
+                spec,
+                code,
+                profile_dir=profile_dir,
+                headless=headless,
+                proxy_conf=browser_proxy,
+                deadline=deadline,
+                manual_timeout_seconds=manual_timeout_seconds,
+            )
+            return
+        run_playwright_flow(
             spec,
             code,
             profile_dir=profile_dir,
             headless=headless,
-            proxy_conf=proxy_conf,
+            proxy_conf=browser_proxy,
             deadline=deadline,
             manual_timeout_seconds=manual_timeout_seconds,
         )
-        return
-    run_playwright_flow(
-        spec,
-        code,
-        profile_dir=profile_dir,
-        headless=headless,
-        proxy_conf=proxy_conf,
-        deadline=deadline,
-        manual_timeout_seconds=manual_timeout_seconds,
-    )
 
 
 def run_camoufox_flow(
@@ -462,24 +573,24 @@ def authorize_freebuff_login(
     settle(page, 1.0)
     log(f"FreeBuff login page loaded url={current_url(page)}")
 
-    if "github.com" not in current_url(page):
-        clicked = click_first(
-            page,
-            [
-                'button:has-text("Continue with GitHub")',
-                'a:has-text("Continue with GitHub")',
-                'button:has-text("GitHub")',
-                'a:has-text("GitHub")',
-                'a[href*="github.com"]',
-                'xpath=//*[contains(normalize-space(.), "GitHub")]/ancestor-or-self::*[self::button or self::a][1]',
-            ],
-            timeout_ms=5_000,
-        )
-        if not clicked:
+    for _ in range(3):
+        if freebuff_login_completed(page):
+            log(f"FreeBuff login completed without GitHub redirect url={current_url(page)}")
+            return
+        if "github.com" in current_url(page):
+            break
+        action = click_freebuff_login_action(page)
+        if action == "":
             raise LoginFlowError(f"FreeBuff GitHub login button not found at {current_url(page)}")
-        log(f"FreeBuff GitHub button clicked url={current_url(page)}")
-        if not wait_for_url_contains(page, ["github.com"], timeout_ms=30_000):
-            raise LoginFlowError(f"FreeBuff did not redirect to GitHub after OAuth click url={current_url(page)}")
+        state = wait_for_freebuff_or_github(page, timeout_ms=60_000)
+        if state == "completed":
+            log(f"FreeBuff login completed via {action} url={current_url(page)}")
+            return
+        if state == "github":
+            break
+        if action == "switch_account":
+            continue
+        raise LoginFlowError(f"FreeBuff did not redirect to GitHub after {action} url={current_url(page)}")
 
     handle_github_until_freebuff(
         page,
@@ -487,6 +598,75 @@ def authorize_freebuff_login(
         deadline=deadline,
         manual_timeout_seconds=manual_timeout_seconds,
     )
+
+
+def click_freebuff_login_action(page: Any) -> str:
+    if click_first(
+        page,
+        [
+            'button:has-text("Continue as")',
+            'button:has-text("Continue with this account")',
+            'button:has-text("Continue")',
+        ],
+        timeout_ms=2_000,
+    ):
+        log(f"FreeBuff continue-session button clicked url={current_url(page)}")
+        return "continue_session"
+
+    if click_first(
+        page,
+        [
+            'button:has-text("Continue with GitHub")',
+            'button:has-text("Sign in with GitHub")',
+            'button:has-text("Log in with GitHub")',
+            'button:has-text("GitHub")',
+            'a[href*="/api/auth/github"]',
+            'a[href*="/auth/github"]',
+            'a[href*="github.com/login/oauth"]',
+        ],
+        timeout_ms=3_000,
+    ):
+        log(f"FreeBuff GitHub auth button clicked url={current_url(page)}")
+        return "github_auth"
+
+    if click_first(
+        page,
+        [
+            'button:has-text("Use another account")',
+            'button:has-text("Sign in with another")',
+            'button:has-text("Switch account")',
+        ],
+        timeout_ms=2_000,
+    ):
+        log(f"FreeBuff switch-account button clicked url={current_url(page)}")
+        settle(page, 1.0)
+        return "switch_account"
+
+    return ""
+
+
+def wait_for_freebuff_or_github(page: Any, *, timeout_ms: int) -> str:
+    deadline = time.time() + timeout_ms / 1000
+    while time.time() < deadline:
+        url = current_url(page)
+        if "github.com" in url:
+            return "github"
+        if freebuff_login_completed(page):
+            return "completed"
+        settle(page, 0.5)
+    return ""
+
+
+def freebuff_login_completed(page: Any) -> bool:
+    url = current_url(page)
+    if "freebuff.com/onboard" in url:
+        return True
+    try:
+        body = page.locator("body").inner_text(timeout=1_000)
+    except Exception:
+        body = ""
+    text = body.lower()
+    return "login successful" in text or "successfully logged in" in text
 
 
 def handle_github_until_freebuff(
@@ -542,15 +722,9 @@ def handle_github_until_freebuff(
             if submitted_totp:
                 message = read_flash(page) or "GitHub TOTP page remained after submit"
                 raise LoginFlowError(message)
-            if not is_visible(page, "#app_totp", timeout_ms=15_000):
+            if not submit_github_totp(page, spec, timeout_ms=15_000):
                 raise LoginFlowError("GitHub TOTP input not found")
-            page.fill("#app_totp", totp_now(spec.totp_secret))
-            try:
-                page.click('button[type="submit"]', timeout=3_000)
-            except Exception:
-                page.keyboard.press("Enter")
             submitted_totp = True
-            log("GitHub TOTP submitted")
             wait_for_url_leaves(page, "two-factor", timeout_ms=30_000)
             continue
 
@@ -572,7 +746,7 @@ def handle_github_until_freebuff(
                 continue
             raise AwaitingUserError("GitHub requires passkey/trusted-device interaction")
 
-        if handle_github_2fa_settings_check(page):
+        if handle_github_2fa_settings_check(page, spec):
             continue
 
         if "login/oauth/authorize" in url:
@@ -594,6 +768,9 @@ def handle_github_until_freebuff(
                 ],
                 timeout_ms=8_000,
             ):
+                if "github.com" not in current_url(page):
+                    log(f"GitHub flow left github.com url={current_url(page)}")
+                    return
                 log(debug_page_summary(page, "oauth-authorize"))
                 raise LoginFlowError("GitHub OAuth authorize button not found")
             log("GitHub OAuth authorize clicked")
@@ -616,9 +793,39 @@ def handle_github_until_freebuff(
 
 def current_url(page: Any) -> str:
     try:
-        return str(page.url)
+        return redact_url_for_log(str(page.url))
     except Exception as exc:
         return f"<unavailable:{exc.__class__.__name__}>"
+
+
+def redact_url_for_log(value: str) -> str:
+    sensitive = {"auth_code", "code", "token", "authtoken", "fingerprinthash"}
+    try:
+        parsed = urllib.parse.urlsplit(value)
+    except Exception:
+        return value
+    if not parsed.query:
+        return value
+    pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+    changed = False
+    redacted: list[tuple[str, str]] = []
+    for key, item in pairs:
+        if key.lower() in sensitive:
+            redacted.append((key, "[redacted]"))
+            changed = True
+        else:
+            redacted.append((key, item))
+    if not changed:
+        return value
+    return urllib.parse.urlunsplit(
+        (
+            parsed.scheme,
+            parsed.netloc,
+            parsed.path,
+            urllib.parse.urlencode(redacted),
+            parsed.fragment,
+        )
+    )
 
 
 def settle(page: Any, seconds: float) -> None:
@@ -631,6 +838,13 @@ def is_visible(page: Any, selector: str, *, timeout_ms: int) -> bool:
         return True
     except Exception:
         return False
+
+
+def first_visible_selector(page: Any, selectors: Iterable[str], *, timeout_ms: int) -> str:
+    for selector in selectors:
+        if is_visible(page, selector, timeout_ms=timeout_ms):
+            return selector
+    return ""
 
 
 def click_first(page: Any, selectors: Iterable[str], *, timeout_ms: int) -> bool:
@@ -671,7 +885,45 @@ def read_flash(page: Any) -> str:
     return ""
 
 
-def handle_github_2fa_settings_check(page: Any) -> bool:
+def submit_github_totp(page: Any, spec: AccountSpec, *, timeout_ms: int) -> bool:
+    selector = first_visible_selector(
+        page,
+        [
+            "#app_totp",
+            'input[name="app_otp"]',
+            'input[name="otp"]',
+            'input[name="totp"]',
+            'input[autocomplete="one-time-code"]',
+            'input[inputmode="numeric"]',
+            'input[type="tel"]',
+            'input[type="text"]',
+        ],
+        timeout_ms=timeout_ms,
+    )
+    if selector == "":
+        return False
+    page.fill(selector, totp_now(spec.totp_secret))
+    if not click_first(
+        page,
+        [
+            'button:has-text("Verify")',
+            'button:has-text("Continue")',
+            'button:has-text("Confirm")',
+            'button:has-text("Submit")',
+            'input[type="submit"][value*="Verify"]',
+            'input[type="submit"][value*="Continue"]',
+            'input[type="submit"][value*="Confirm"]',
+            'button[type="submit"]',
+            'input[type="submit"]',
+        ],
+        timeout_ms=3_000,
+    ):
+        page.keyboard.press("Enter")
+    log("GitHub TOTP submitted")
+    return True
+
+
+def handle_github_2fa_settings_check(page: Any, spec: AccountSpec) -> bool:
     try:
         body = page.locator("body").inner_text(timeout=1_000)
     except Exception:
@@ -679,17 +931,30 @@ def handle_github_2fa_settings_check(page: Any) -> bool:
     if "Verify your two-factor authentication" not in body and "skip 2FA verification" not in body:
         return False
     log("GitHub 2FA settings verification prompt detected")
+    if submit_github_totp(page, spec, timeout_ms=2_000):
+        settle(page, 1.0)
+        return True
     if not click_first(
         page,
         [
             'button:has-text("skip 2FA verification")',
             'button:has-text("Skip 2FA verification")',
             'button:has-text("Skip")',
+            'a:has-text("skip 2FA verification")',
+            'a:has-text("Skip 2FA verification")',
+            'a:has-text("Skip")',
+            'button:has-text("Not now")',
+            'a:has-text("Not now")',
+            'button:has-text("Remind me later")',
+            'a:has-text("Remind me later")',
+            'button:has-text("Ask me later")',
+            'a:has-text("Ask me later")',
             'input[type="submit"][value*="skip"]',
             'input[type="submit"][value*="Skip"]',
         ],
         timeout_ms=3_000,
     ):
+        log(debug_page_summary(page, "2fa-settings-check"))
         raise AwaitingUserError("GitHub 2FA settings verification prompt could not be skipped")
     log("GitHub 2FA settings verification skipped")
     settle(page, 1.0)
