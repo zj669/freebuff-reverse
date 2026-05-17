@@ -2,13 +2,7 @@ name: freebuff-reverse
 
 services:
   freebuff-reverse:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        APP_UID: "${APP_UID:-1000}"
-        APP_GID: "${APP_GID:-1000}"
-    image: freebuff-reverse:local
+    image: ghcr.io/zj669/freebuff-reverse:latest
     container_name: freebuff-reverse
     restart: unless-stopped
     environment:

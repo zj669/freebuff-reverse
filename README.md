@@ -181,8 +181,8 @@ traffic is occupying premium-capable capacity.
 For Docker deployment:
 
 - Docker Engine with the Docker Compose plugin.
-- Enough disk space for the Python/browser runtime used by FreeBuff GitHub
-  auto-login.
+- Enough disk space for the published Python/browser runtime image used by
+  FreeBuff GitHub auto-login.
 
 For local development:
 
@@ -192,6 +192,8 @@ For local development:
 
 ## Quick Start With Docker
 
+The default Compose file uses `ghcr.io/zj669/freebuff-reverse:latest`.
+
 ```bash
 cp .env.example .env
 ```
@@ -199,7 +201,7 @@ cp .env.example .env
 Edit `.env` and set a strong `ADMIN_PASSWORD`.
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 docker compose ps
 ```
 
@@ -221,6 +223,13 @@ The default Compose deployment stores persistent runtime state under `./data`:
 - Browser profiles used by FreeBuff GitHub auto-login.
 
 Keep `.env` and the configured data directory private.
+
+Upgrade later with:
+
+```bash
+docker compose pull
+docker compose up -d
+```
 
 ## First-Time Setup
 
@@ -304,8 +313,6 @@ The Docker path is configured through `.env` and `docker-compose.yml`.
 | `ADMIN_PASSWORD` | required in Compose | Admin console password. Use a strong value. |
 | `FREEBUFF_REVERSE_PORT` | `30080` | Host port mapped to the gateway. |
 | `FREEBUFF_REVERSE_DATA_DIR` | `./data` | Host-mounted persistent data directory. |
-| `APP_UID` | `1000` | Container runtime UID. Match the data directory owner when needed. |
-| `APP_GID` | `1000` | Container runtime GID. Match the data directory owner when needed. |
 | `SESSION_WAIT_ON_FULL` | `false` | Wait for session capacity instead of rejecting immediately. |
 | `TRANSPORT_REQUEST_REUSE` | `false` | Enables request-scoped transport reuse. |
 | `FREEBUFF_TRANSPORT_REUSE` | `false` | FreeBuff-specific transport reuse toggle. |
@@ -435,7 +442,7 @@ Common issues:
 | Client gets `401` | Create an auth key in the admin console and send it as `Bearer`, `x-api-key`, or `api-key`. |
 | Requests cannot acquire a session | Check FreeBuff account state, scheduler snapshot, quota status, and proxy binding health. |
 | Upstream calls are slow | Enable request transport reuse and use `FREEBUFF_RUN_SETUP_MODE=session_reuse`. |
-| Docker build is slow | Browser dependencies for GitHub auto-login are installed during image build. |
+| Docker pull is slow | The published image includes browser dependencies for GitHub auto-login. |
 
 ## Contributing
 

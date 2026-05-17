@@ -173,6 +173,8 @@ quota 未知的账号。被低阶流量借用的高级账号会标记为可回�
 
 ### Docker 快速启动
 
+默认 Compose 文件直接使用 `ghcr.io/zj669/freebuff-reverse:latest`。
+
 ```bash
 cp .env.example .env
 ```
@@ -186,7 +188,7 @@ ADMIN_PASSWORD=change-me-use-a-long-random-password
 启动服务：
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 docker compose ps
 ```
 
@@ -208,6 +210,13 @@ http://127.0.0.1:30080/
 - FreeBuff GitHub 自动登录使用的浏览器 profile。
 
 `.env` 和数据目录都应保持私有。
+
+后续升级：
+
+```bash
+docker compose pull
+docker compose up -d
+```
 
 ### 首次配置
 
@@ -283,8 +292,6 @@ Docker 部署主要通过 `.env` 和 `docker-compose.yml` 配置。
 | `ADMIN_PASSWORD` | Compose 中必填 | 管理控制台密码，生产环境必须使用强密码。 |
 | `FREEBUFF_REVERSE_PORT` | `30080` | 映射到宿主机的端口。 |
 | `FREEBUFF_REVERSE_DATA_DIR` | `./data` | 宿主机上的持久化数据目录。 |
-| `APP_UID` | `1000` | 容器运行 UID，需要时与数据目录属主保持一致。 |
-| `APP_GID` | `1000` | 容器运行 GID，需要时与数据目录属组保持一致。 |
 | `SESSION_WAIT_ON_FULL` | `false` | 容量满时是否等待 session，而不是立即拒绝。 |
 | `TRANSPORT_REQUEST_REUSE` | `false` | 是否启用请求级 transport 复用。 |
 | `FREEBUFF_TRANSPORT_REUSE` | `false` | FreeBuff 专用 transport 复用开关。 |

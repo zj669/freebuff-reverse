@@ -17,8 +17,9 @@
 Build commands:
 
 ```bash
-docker build -t freebuff-reverse:local .
-docker compose up -d --build
+docker build -t ghcr.io/zj669/freebuff-reverse:latest .
+docker compose up -d
+docker compose pull
 docker compose down
 ```
 
@@ -72,13 +73,14 @@ Environment contracts:
 Naming contracts:
 
 - Product, module, binary, image, container, Compose project, env prefix, and default DB filename use `freebuff-reverse`.
+- The default Compose image is `ghcr.io/zj669/freebuff-reverse:latest`; do not add an operator-facing image-name variable unless there is a concrete deployment requirement.
 - GitNexus may still refer to the repository index as `any-reverse`; that is a tool index identifier, not the product/runtime name.
 
 ### 4. Validation & Error Matrix
 
 | Condition | Required behavior |
 |---|---|
-| Host bind mount directory is created by Docker as root | Entrypoint creates required subdirectories, `chown`s `/data`, browser path, and cache path, then drops to `app`. |
+| Host bind mount directory is created by Docker as root | Entrypoint creates required subdirectories, `chown`s `/data`, then drops to `app`. Browser and cache directories are already owned by `app` in the image. |
 | Container starts without `ADMIN_PASSWORD` | App exits with a clear startup error; Compose docs require setting it. |
 | `/data` is not writable after ownership repair | Container should fail fast instead of falling back to an in-image DB. |
 | Browser dependency install changes | Validate Docker build and GitHub auto-login script import/runtime dependencies inside the image. |
@@ -88,7 +90,7 @@ Naming contracts:
 
 ### 5. Good / Base / Bad Cases
 
-- Good: `FREEBUFF_REVERSE_DATA_DIR=/srv/freebuff-reverse/data docker compose up -d --build` starts healthy, writes `/srv/freebuff-reverse/data/freebuff-reverse.db`, and preserves it after `docker compose down`.
+- Good: `FREEBUFF_REVERSE_DATA_DIR=/srv/freebuff-reverse/data docker compose up -d` starts healthy, writes `/srv/freebuff-reverse/data/freebuff-reverse.db`, and preserves it after `docker compose down`.
 - Base: default `.env` values map host `./data` to container `/data` and run the app on host port `30080`.
 - Bad: image runs as a non-root user without first fixing a Docker-created root-owned bind mount, causing SQLite `unable to open database file`.
 - Bad: Python/browser dependencies are omitted from the default image while the admin UI still exposes auto-login controls.
@@ -97,8 +99,8 @@ Naming contracts:
 
 - Local baseline: `go test ./...`, `go vet ./...`, `cd webui && npm run type-check`, `cd webui && npm run lint`, `cd webui && npm run build`, `git diff --check`.
 - Compose config check with non-default host port and data dir.
-- Docker build: `docker build -t freebuff-reverse:local .`.
-- Compose smoke: `docker compose up -d --build`, `docker compose ps`, root HTTP request, admin login with configured `ADMIN_PASSWORD`, and `docker compose down`.
+- Docker build when changing image layout: `docker build -t ghcr.io/zj669/freebuff-reverse:latest .`.
+- Compose smoke: `docker compose up -d`, `docker compose ps`, root HTTP request, admin login with configured `ADMIN_PASSWORD`, and `docker compose down`.
 - Persistence smoke: verify the host data directory remains and contains `freebuff-reverse.db` after `down`.
 - Service smoke when practical: `SERVICE_BASE=<compose-url> ADMIN_PASSWORD=<password> python3 scripts/verify_freebuff_service.py`.
 
@@ -122,7 +124,7 @@ CMD ["/app/freebuff-reverse"]
 
 ```sh
 mkdir -p /data/freebuff-login-profiles "$PLAYWRIGHT_BROWSERS_PATH" "$XDG_CACHE_HOME"
-chown -R app:app /data "$PLAYWRIGHT_BROWSERS_PATH" "$XDG_CACHE_HOME"
+chown -R app:app /data
 exec gosu app "$@"
 ```
 

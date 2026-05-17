@@ -26,6 +26,8 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 FROM python:3.12-slim-bookworm AS runtime
 
 ARG DEBIAN_FRONTEND=noninteractive
+ARG APP_UID=1000
+ARG APP_GID=1000
 
 ENV LISTEN_ADDR=:30080 \
     DB_PATH=/data/freebuff-reverse.db \
@@ -40,33 +42,24 @@ ENV LISTEN_ADDR=:30080 \
 
 COPY scripts/freebuff_auto_login_requirements.txt /tmp/freebuff_auto_login_requirements.txt
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl libgtk-3-0 tini tzdata \
-    && python -m pip install --upgrade pip \
-    && python -m pip install -r /tmp/freebuff_auto_login_requirements.txt \
-    && python -m playwright install --with-deps chromium \
-    && python -m camoufox fetch \
-    && rm -rf /var/lib/apt/lists/* /tmp/freebuff_auto_login_requirements.txt
-
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends gosu \
-    && rm -rf /var/lib/apt/lists/*
-
-ARG APP_UID=1000
-ARG APP_GID=1000
-
 RUN set -eux \
     && groupadd --gid "$APP_GID" app \
     && useradd --uid "$APP_UID" --gid app --home-dir /home/app --create-home --shell /usr/sbin/nologin app \
     && mkdir -p /app/scripts /data/freebuff-login-profiles "$PLAYWRIGHT_BROWSERS_PATH" "$XDG_CACHE_HOME" \
-    && chown -R app:app /app /data "$PLAYWRIGHT_BROWSERS_PATH" "$XDG_CACHE_HOME" /home/app
+    && apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gosu libgtk-3-0 tini tzdata \
+    && python -m pip install --upgrade pip \
+    && python -m pip install -r /tmp/freebuff_auto_login_requirements.txt \
+    && python -m playwright install --with-deps chromium \
+    && python -m camoufox fetch \
+    && chown -R app:app /app /data "$PLAYWRIGHT_BROWSERS_PATH" "$XDG_CACHE_HOME" /home/app \
+    && rm -rf /var/lib/apt/lists/* /tmp/freebuff_auto_login_requirements.txt
 
-COPY --from=go-build /out/freebuff-reverse /app/freebuff-reverse
-COPY docker-entrypoint.sh /app/docker-entrypoint.sh
-COPY scripts/freebuff_auto_login.py /app/scripts/freebuff_auto_login.py
+COPY --from=go-build --chown=app:app /out/freebuff-reverse /app/freebuff-reverse
+COPY --chown=app:app docker-entrypoint.sh /app/docker-entrypoint.sh
+COPY --chown=app:app scripts/freebuff_auto_login.py /app/scripts/freebuff_auto_login.py
 
-RUN chmod 0755 /app/freebuff-reverse /app/docker-entrypoint.sh /app/scripts/freebuff_auto_login.py \
-    && chown -R app:app /app
+RUN chmod 0755 /app/freebuff-reverse /app/docker-entrypoint.sh /app/scripts/freebuff_auto_login.py
 
 WORKDIR /app
 EXPOSE 30080
