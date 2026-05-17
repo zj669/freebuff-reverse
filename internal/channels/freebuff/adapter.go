@@ -253,15 +253,9 @@ func (a *Adapter) CreateSession(ctx context.Context, acc channels.Account, key s
 			}
 			return nil, channels.AccountUnavailablef("freebuff: active session model %q is not reclaimable for requested %q", session.Model, model)
 		}
-		if _, err := a.releaseSession(ctx, tp, baseURL, acc.Credential, rt.transportProfile); err != nil {
-			return nil, channels.AccountUnavailablef("freebuff: release unlimited session model %q for requested %q: %v", session.Model, model, err)
-		}
-		afterRelease, err := a.fetchActiveSession(ctx, tp, baseURL, acc.Credential, "", rt.transportProfile)
+		afterRelease, err := a.releaseReclaimableSession(ctx, tp, baseURL, acc.Credential, rt.transportProfile, session.Model, model)
 		if err != nil {
-			return nil, channels.AccountUnavailablef("freebuff: verify released session model %q for requested %q: %v", session.Model, model, err)
-		}
-		if afterRelease.Status == "active" && afterRelease.InstanceID != "" {
-			return nil, channels.AccountUnavailablef("freebuff: active session model %q remains after release for requested %q", afterRelease.Model, model)
+			return nil, err
 		}
 		session.mergeQuotaFallback(afterRelease)
 	}
@@ -325,6 +319,53 @@ func (a *Adapter) ReclaimedSessionState(state channels.State) (channels.State, b
 	}
 	out[stateStatus] = "ended"
 	return out, true
+}
+
+func (a *Adapter) ReclaimSessionForRequest(ctx context.Context, acc channels.Account, state channels.State, in *channels.InboundRequest, tp channels.Transport) (channels.State, bool, error) {
+	if !a.CanReclaimSessionForRequest(state, in) {
+		return nil, false, nil
+	}
+	if state == nil || state.String(stateInstanceID) == "" {
+		return nil, false, nil
+	}
+	if strings.TrimSpace(acc.Credential) == "" {
+		return nil, false, channels.AccountUnavailablef("freebuff: account %q has empty credential", acc.ID)
+	}
+	if tp == nil {
+		return nil, false, channels.AccountUnavailablef("freebuff: transport unavailable for reclaim")
+	}
+	requestedModel, err := modelFromKey(a.SelectionKey(in))
+	if err != nil {
+		return nil, false, err
+	}
+	activeModel := state.String(stateModel)
+	baseURL := firstNonEmptyString(state.String(stateBaseURL), a.baseURLFor(acc))
+	afterRelease, err := a.releaseReclaimableSession(ctx, tp, baseURL, acc.Credential, accountTransportProfile(acc), activeModel, requestedModel)
+	if err != nil {
+		return nil, false, err
+	}
+	reclaimed, ok := a.ReclaimedSessionState(state)
+	if !ok {
+		return nil, false, nil
+	}
+	if afterRelease.RawJSON != "" {
+		reclaimed[stateRawSessionJSON] = afterRelease.RawJSON
+	}
+	return reclaimed, true, nil
+}
+
+func (a *Adapter) releaseReclaimableSession(ctx context.Context, tp channels.Transport, baseURL, credential string, transportProfile channels.TransportProfile, activeModel, requestedModel string) (upstreamSession, error) {
+	if _, err := a.releaseSession(ctx, tp, baseURL, credential, transportProfile); err != nil {
+		return upstreamSession{}, channels.AccountUnavailablef("freebuff: release unlimited session model %q for requested %q: %v", activeModel, requestedModel, err)
+	}
+	afterRelease, err := a.fetchActiveSession(ctx, tp, baseURL, credential, "", transportProfile)
+	if err != nil {
+		return upstreamSession{}, channels.AccountUnavailablef("freebuff: verify released session model %q for requested %q: %v", activeModel, requestedModel, err)
+	}
+	if afterRelease.Status == "active" && afterRelease.InstanceID != "" {
+		return upstreamSession{}, channels.AccountUnavailablef("freebuff: active session model %q remains after release for requested %q", afterRelease.Model, requestedModel)
+	}
+	return afterRelease, nil
 }
 
 func (a *Adapter) RefreshAccountState(ctx context.Context, acc channels.Account, tp channels.Transport) (channels.State, error) {

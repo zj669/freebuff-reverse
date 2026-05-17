@@ -713,8 +713,8 @@ func TestManagerExpiresIdleFreeBuffUnlimitedSessionBeforeDifferentModel(t *testi
 	tp := &sessionTransport{responses: []*channels.OutboundResponse{
 		{Status: http.StatusNoContent, Headers: http.Header{}},
 		jsonSessionResponse(map[string]any{"status": "active", "instanceId": "inst-flash", "model": "deepseek/deepseek-v4-flash", "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)}),
-		jsonSessionResponse(map[string]any{"status": "active", "instanceId": "inst-flash", "model": "deepseek/deepseek-v4-flash", "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)}),
 		jsonSessionResponse(map[string]any{"status": "ended", "instanceId": "inst-flash", "model": "deepseek/deepseek-v4-flash"}),
+		jsonSessionResponse(map[string]any{"status": "none"}),
 		jsonSessionResponse(map[string]any{"status": "none"}),
 		jsonSessionResponse(map[string]any{"status": "active", "instanceId": "inst-pro", "model": "deepseek/deepseek-v4-pro", "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)}),
 	}}
@@ -747,11 +747,11 @@ func TestManagerExpiresIdleFreeBuffUnlimitedSessionBeforeDifferentModel(t *testi
 	if len(tp.requests) != 6 {
 		t.Fatalf("request count = %d, want 6", len(tp.requests))
 	}
-	if tp.requests[3].Method != http.MethodDelete {
-		t.Fatalf("request 3 method = %s, want DELETE", tp.requests[3].Method)
+	if tp.requests[2].Method != http.MethodDelete {
+		t.Fatalf("request 2 method = %s, want DELETE", tp.requests[2].Method)
 	}
-	if tp.requests[4].Method != http.MethodGet {
-		t.Fatalf("request 4 method = %s, want GET", tp.requests[4].Method)
+	if tp.requests[3].Method != http.MethodGet {
+		t.Fatalf("request 3 method = %s, want GET release verification", tp.requests[3].Method)
 	}
 	if got := tp.requests[5].Headers.Get("x-freebuff-model"); got != "deepseek/deepseek-v4-pro" {
 		t.Fatalf("joined model = %q, want pro", got)
@@ -771,6 +771,70 @@ func TestManagerExpiresIdleFreeBuffUnlimitedSessionBeforeDifferentModel(t *testi
 	}
 	if got := recorder.events[1].State.String("freebuff_status"); got != "ended" {
 		t.Fatalf("reclaimed state status = %q, want ended", got)
+	}
+}
+
+func TestManagerDoesNotRecordEndedWhenFreeBuffReclaimReleaseFails(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-freebuff-reclaim-fail.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	account := &accounts.Record{
+		ChannelID:  freebuff.ID,
+		Name:       "freebuff",
+		Credential: "secret-token",
+		IsActive:   true,
+	}
+	if err := repo.Create(account); err != nil {
+		t.Fatalf("create account: %v", err)
+	}
+	tp := &sessionTransport{responses: []*channels.OutboundResponse{
+		{Status: http.StatusNoContent, Headers: http.Header{}},
+		jsonSessionResponse(map[string]any{"status": "active", "instanceId": "inst-flash", "model": "deepseek/deepseek-v4-flash", "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)}),
+		{
+			Status:      http.StatusInternalServerError,
+			Headers:     http.Header{},
+			Body:        []byte(`{"error":"busy"}`),
+			BodyPreview: []byte(`{"error":"busy"}`),
+		},
+	}}
+	adapter := freebuff.New(freebuff.WithBaseURL("https://codebuff.test"))
+	registry := channels.NewRegistry()
+	if err := registry.Register(adapter); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	recorder := &recordingStateRecorder{}
+	manager := NewManager(registry, accounts.NewPool(repo), tp, Config{StateRecorder: recorder})
+
+	flashLease, err := manager.Acquire(context.Background(), freebuff.ID, freebuffRequest("deepseek/deepseek-v4-flash"))
+	if err != nil {
+		t.Fatalf("acquire flash: %v", err)
+	}
+	flashSessionID := flashLease.SessionID
+	flashLease.Release(channels.VerdictHealthy)
+
+	_, err = manager.Acquire(context.Background(), freebuff.ID, freebuffRequest("deepseek/deepseek-v4-pro"))
+	if err == nil {
+		t.Fatal("acquire pro succeeded, want capacity error after reclaim release failure")
+	}
+	if len(tp.requests) != 3 {
+		t.Fatalf("request count = %d, want initial fetch, join, failed DELETE", len(tp.requests))
+	}
+	if tp.requests[2].Method != http.MethodDelete {
+		t.Fatalf("request 2 method = %s, want DELETE", tp.requests[2].Method)
+	}
+	snapshots := manager.Snapshot()
+	if len(snapshots) != 1 || snapshots[0].ID != flashSessionID {
+		t.Fatalf("snapshots = %+v, want unreclaimed flash session", snapshots)
+	}
+	if len(recorder.events) != 1 {
+		t.Fatalf("recorded events = %d, want only flash active", len(recorder.events))
+	}
+	if got := recorder.events[0].State.String("freebuff_status"); got != "active" {
+		t.Fatalf("recorded status = %q, want active", got)
 	}
 }
 

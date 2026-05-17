@@ -425,6 +425,7 @@ func (m *Manager) expireReclaimableIdleSessions(ctx context.Context, adapter cha
 	if !ok {
 		return nil
 	}
+	executor, _ := adapter.(channels.SessionReclaimExecutor)
 	sessions := m.sessionsBy(func(s *Session) bool {
 		return s.ChannelID == adapter.ID()
 	})
@@ -437,15 +438,61 @@ func (m *Manager) expireReclaimableIdleSessions(ctx context.Context, adapter cha
 			continue
 		}
 		if reclaimer.CanReclaimSessionForRequest(s.State, in) {
-			if state, ok := reclaimer.ReclaimedSessionState(s.State); ok {
-				if err := m.recordSessionStateWithState(ctx, s, state); err != nil {
-					return err
+			state, ok, err := m.reclaimSessionState(ctx, executor, reclaimer, s, in)
+			if err != nil {
+				if errors.Is(err, channels.ErrAccountUnavailable) {
+					continue
 				}
+				return err
+			}
+			if !ok {
+				continue
+			}
+			if err := m.recordSessionStateWithState(ctx, s, state); err != nil {
+				return err
 			}
 			m.expire(s)
 		}
 	}
 	return nil
+}
+
+func (m *Manager) reclaimSessionState(
+	ctx context.Context,
+	executor channels.SessionReclaimExecutor,
+	fallback channels.SessionReclaimPolicy,
+	s *Session,
+	in *channels.InboundRequest,
+) (channels.State, bool, error) {
+	if executor == nil {
+		state, ok := fallback.ReclaimedSessionState(s.State)
+		return state, ok, nil
+	}
+	acc, err := m.reclaimAccount(ctx, s.AccountID)
+	if err != nil {
+		return nil, false, err
+	}
+	return executor.ReclaimSessionForRequest(ctx, acc, s.State, in, m.transport)
+}
+
+func (m *Manager) reclaimAccount(ctx context.Context, accountID string) (channels.Account, error) {
+	if m.pool == nil || m.pool.Repo() == nil {
+		return channels.Account{}, ErrAccountPool
+	}
+	rec, err := m.pool.Repo().Get(accountID)
+	if err != nil {
+		return channels.Account{}, err
+	}
+	acc := rec.ToChannel()
+	if m.cfg.AccountMetadataResolver == nil {
+		return acc, nil
+	}
+	metadata, err := m.cfg.AccountMetadataResolver.ResolveAccountMetadata(ctx, acc)
+	if err != nil {
+		return channels.Account{}, fmt.Errorf("session: account metadata: %w", err)
+	}
+	acc.Metadata = metadata
+	return acc, nil
 }
 
 func (m *Manager) recordSessionState(ctx context.Context, s *Session) error {

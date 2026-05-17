@@ -21,7 +21,7 @@
 | Scheduler survives restart by reconstructing premium history from persisted quota/session facts. | `freebuffstate.Repo`, `session.Manager`, admin handler | Facts are built from SQLite quota/session snapshots in `internal/freebuffstate/repo.go:192`; injected into acquisition in `internal/session/manager.go:331`; injected into admin scheduler snapshot in `internal/api/admin_handler.go:395`. | `TestSchedulerFactsReconstructPremiumWindowHistory`; `TestListFreeBuffSchedulerReturnsProviderSnapshot`; `TestPremiumSchedulerMergesProviderFactsIntoOrderingAndSnapshot`. | Fixed in this task |
 | Low-tier scheduling uses low-tier/depleted/borrowed accounts first, then borrows untouched premium, with touched premium last. | `premiumScheduler` | Unlimited ordering tiers are in `internal/channels/freebuff/scheduler.go:471`; borrowed state is recorded in `internal/channels/freebuff/scheduler.go:296`. | `TestUnlimitedSchedulerBorrowsFreshPremiumBeforeTouchedPremium`; scheduler snapshot tests. | Implemented |
 | Active premium sessions are not reclaimed for unlimited traffic. | FreeBuff adapter reclaim policy | Premium active sessions are rejected as non-reclaimable in `internal/channels/freebuff/adapter.go:250`; scheduler session rows mark only unlimited sessions reclaimable in `internal/channels/freebuff/scheduler.go:742`. | `TestCreateSessionPreservesPremiumActiveModel`; `TestSchedulerSnapshotIncludesScoresAndSessionSelectionFields`. | Implemented |
-| Low-tier/unlimited sessions can switch/reclaim. | FreeBuff adapter and session manager | Adapter allows reclaimable unlimited sessions via `CanReclaimSessionForRequest` in `internal/channels/freebuff/adapter.go:302`; manager expires idle reclaimable sessions before create in `internal/session/manager.go:430`. | `TestCreateSessionReclaimsUnlimitedActiveModel`; manager reclaim tests. | Implemented, with risk below |
+| Low-tier/unlimited sessions can switch/reclaim. | FreeBuff adapter and session manager | Adapter allows reclaimable unlimited sessions via `CanReclaimSessionForRequest` in `internal/channels/freebuff/adapter.go:296`; manager calls provider reclaim before local record/expire in `internal/session/manager.go:423`. | `TestCreateSessionReclaimsUnlimitedActiveModel`; `TestManagerExpiresIdleFreeBuffUnlimitedSessionBeforeDifferentModel`; `TestManagerDoesNotRecordEndedWhenFreeBuffReclaimReleaseFails`. | Fixed in this task |
 | Backend owns score, score reasons, score status/band, session selection score/reason, pool/state, borrowed/reclaimable flags. | `premiumScheduler.Snapshot` | Account score fields are built in `internal/channels/freebuff/scheduler.go:688`; session selection diagnostics are joined in `internal/channels/freebuff/scheduler.go:731`. | `TestSchedulerSnapshotIncludesScoresAndSessionSelectionFields`; frontend `npm run type-check`. | Fixed in this task |
 | Frontend renders backend scheduler facts and does not calculate its own score. | `webui` view-model/pages | Types expose backend fields in `webui/src/types/freebuff.ts:73`; score label only reads backend values in `webui/src/features/freebuffOperations/viewModel.ts:159`. | `npm run type-check`; `npm run build`. | Implemented |
 
@@ -29,12 +29,18 @@
 
 | Risk | Evidence | Severity | Recommendation |
 |---|---|---|---|
-| Idle unlimited reclaim records local state as `ended` before the adapter has confirmed upstream release. The next `CreateSession` path verifies/release upstream (`internal/channels/freebuff/adapter.go:256`), but admin state can temporarily say ended before provider release has actually completed. | `internal/session/manager.go:439` records reclaimed state and `internal/session/manager.go:445` expires the local session before the adapter performs provider release. | Medium | Add an adapter-owned reclaim/release hook that performs upstream release first, verifies no active upstream session remains, and only then records local ended state. |
 | A depleted account with an active premium session is still shown primarily through account-level quota state. Reuse is correct at session level, but account pool naming can be clearer for `premium_reuse_only` vs `low_tier`. | Account pool state is quota-history based in `internal/channels/freebuff/scheduler.go:780`; active premium sessions are exposed separately in session rows. | Low | Add a session-aware account state when the account is depleted but still has a healthy active premium session, e.g. `premium_reuse_only`. |
+
+## Fixed Medium Risk
+
+| Risk | Fix | Evidence | Tests |
+|---|---|---|---|
+| Idle unlimited reclaim could record local `ended` before upstream release was confirmed. | Added generic `channels.SessionReclaimExecutor`; FreeBuff now releases upstream and verifies no active session remains before manager records `ended` and expires the local session. Release/verification failures keep the original local session active. | `internal/channels/contract.go:114`; `internal/session/manager.go:423`; `internal/channels/freebuff/adapter.go:324`. | `TestManagerExpiresIdleFreeBuffUnlimitedSessionBeforeDifferentModel`; `TestManagerDoesNotRecordEndedWhenFreeBuffReclaimReleaseFails`; `TestCreateSessionReclaimsUnlimitedActiveModel`. |
 
 ## Validation Results
 
 - `go test ./internal/channels/freebuff ./internal/freebuffstate ./internal/session ./internal/accounts ./internal/api -count=1`: pass.
+- `go test ./internal/session ./internal/channels/freebuff ./internal/api -count=1`: pass after provider-owned reclaim fix.
 - `go test ./... -count=1`: pass.
 - `go vet ./...`: pass.
 - `npm run type-check`: pass.

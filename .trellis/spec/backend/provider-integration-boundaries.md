@@ -268,12 +268,14 @@ FreeBuff batch account onboarding:
 | FreeBuff premium quota snapshot is exhausted and no compatible active session exists | account is skipped before `POST /api/v1/freebuff/session` |
 | FreeBuff premium quota snapshot is exhausted but compatible active session exists | reuse the active session |
 | FreeBuff premium quota snapshot is exhausted and requested model is unlimited | do not block the unlimited model |
+| Provider-owned reclaim is available | upstream release and verification complete before local `ended` state is recorded |
 
 #### 5. Good / Base / Bad Cases
 
 - Good: `session.Manager` records a just-created FreeBuff session through `StateRecorder`, then admin UI reads `freebuffstate.Repo`.
 - Base: manual refresh calls `AccountStateRefresher.RefreshAccountState`, then records the returned `channels.State`.
 - Bad: `accounts.Pool` parses `freebuff_rate_limits_by_model` directly or stores Pacific-day session quota in `accounts.quota_used`.
+- Bad: `session.Manager` records a FreeBuff reclaimed session as `ended` before the adapter confirms the upstream session is released.
 - Good: FreeBuff returns `channels.AccountUnavailablef("premium session quota exhausted...")`; the manager releases that account's slot and tries another account.
 
 #### 6. Tests Required
@@ -284,6 +286,7 @@ FreeBuff batch account onboarding:
 - Adapter tests cover active and `status:"none"` session responses so empty upstream model does not become the default model.
 - Manager tests cover retrying the next account after `ErrAccountUnavailable` and wrapping `accounts.ErrNoEligibleAccount` when every candidate is unavailable.
 - Adapter tests cover premium quota exhaustion blocking new premium starts, not blocking compatible active premium reuse, and not blocking unlimited models.
+- Manager tests cover provider-owned reclaim success and release failure: success records `ended` only after release verification; failure leaves the original local session active.
 
 #### 7. Wrong vs Correct
 
@@ -305,6 +308,89 @@ _ = recorder.RecordSessionState(ctx, session.StateEvent{
     AccountID: s.AccountID,
     State:     s.State,
 })
+```
+
+### Scenario: Provider-owned reclaim must confirm upstream release before local expiry
+
+#### 1. Scope / Trigger
+
+- Trigger: a provider can switch or reclaim an upstream session before creating another session for the same account.
+- Applies to `internal/channels/contract.go`, `internal/session/manager.go`, and provider adapters such as FreeBuff where upstream has a single active session per account.
+
+#### 2. Signatures
+
+Optional provider reclaim executor:
+
+```go
+type SessionReclaimExecutor interface {
+    ReclaimSessionForRequest(
+        ctx context.Context,
+        acc Account,
+        state State,
+        in *InboundRequest,
+        tp Transport,
+    ) (State, bool, error)
+}
+```
+
+Cheap local predicate:
+
+```go
+type SessionReclaimPolicy interface {
+    CanReclaimSessionForRequest(state State, in *InboundRequest) bool
+    ReclaimedSessionState(state State) (State, bool)
+}
+```
+
+#### 3. Contracts
+
+- `SessionReclaimPolicy.CanReclaimSessionForRequest` remains the no-I/O predicate used to identify idle reclaim candidates.
+- If a provider implements `SessionReclaimExecutor`, `session.Manager` must call it before recording local `ended` state or expiring the local session.
+- The executor owns provider grammar: upstream release call, follow-up verification call, provider-specific transport profile, and returned ended state.
+- The manager may resolve the session account and pass account credentials/metadata to the executor, but it must not import provider packages or understand provider session JSON.
+- If the executor returns `channels.ErrAccountUnavailable`, the manager leaves the local session active and continues looking for other capacity.
+- Local `RecordSessionState(... status=ended ...)` must happen only after the executor returns a verified ended state.
+
+#### 4. Validation & Error Matrix
+
+| Condition | Required behavior |
+|---|---|
+| Provider executor confirms release and verification shows no active upstream session | record ended state, expire local session, then continue creation |
+| Provider executor release fails | do not record ended state; do not expire the local session |
+| Provider executor verification still sees an active upstream session | do not record ended state; do not expire the local session |
+| Adapter does not implement `SessionReclaimExecutor` | fall back to local `ReclaimedSessionState` behavior |
+| Account metadata resolution fails before reclaim | never record ended without provider confirmation |
+
+#### 5. Good / Base / Bad Cases
+
+- Good: FreeBuff idle unlimited session is released with upstream `DELETE`, verified with `GET`, then local state is recorded as `ended`.
+- Base: a simple provider has only local sessions and no upstream reclaim side effect; it implements only `SessionReclaimPolicy`.
+- Bad: manager writes `freebuff_status:"ended"` and frees the local slot before FreeBuff confirms the upstream session is gone.
+
+#### 6. Tests Required
+
+- Manager test proving FreeBuff reclaim request order is `DELETE -> GET verify -> RecordSessionState(ended) -> local expire`.
+- Manager test proving a FreeBuff release failure does not record `ended` and leaves the original local session active.
+- Adapter tests proving premium sessions remain non-reclaimable for unlimited traffic.
+
+#### 7. Wrong vs Correct
+
+Wrong:
+
+```go
+state, _ := reclaimer.ReclaimedSessionState(s.State)
+_ = recorder.RecordSessionState(ctx, state)
+m.expire(s)
+```
+
+Correct:
+
+```go
+state, ok, err := executor.ReclaimSessionForRequest(ctx, acc, s.State, in, transport)
+if err == nil && ok {
+    _ = recorder.RecordSessionState(ctx, state)
+    m.expire(s)
+}
 ```
 
 ### 5b. Admin account onboarding stays channel-owned

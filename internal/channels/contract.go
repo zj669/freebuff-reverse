@@ -111,6 +111,10 @@ type SessionReclaimPolicy interface {
 	ReclaimedSessionState(state State) (State, bool)
 }
 
+type SessionReclaimExecutor interface {
+	ReclaimSessionForRequest(ctx context.Context, acc Account, state State, in *InboundRequest, tp Transport) (State, bool, error)
+}
+
 type StreamAdapter interface {
 	PrepareStreamOutbound(ctx context.Context, lease *Lease, in *InboundRequest) (*OutboundRequest, error)
 	ClassifyStreamResponse(status int, headers http.Header, bodyPreview []byte) ResponseClass
