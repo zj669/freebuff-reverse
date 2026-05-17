@@ -542,3 +542,37 @@ Implemented deduplicated proxy imports, heartbeat health checks with exit-region
 ### Next Steps
 
 - None - task complete
+
+
+## Session 13: FreeBuff scheduler strategy audit
+
+**Date**: 2026-05-17
+**Task**: FreeBuff scheduler strategy audit
+**Branch**: `main`
+
+### Summary
+
+Audited and completed FreeBuff scheduler strategy implementation, added backend scheduler scores and persisted quota facts, and fixed reclaim ordering so local ended state is recorded only after upstream release verification.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5d04a84` | (see git log) |
+| `cfcab41` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
