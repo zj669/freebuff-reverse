@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"any-reverse/internal/channels"
-	"any-reverse/internal/phasetiming"
-	"any-reverse/internal/proxypool"
+	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/phasetiming"
+	"freebuff-reverse/internal/proxypool"
 )
 
 const (
@@ -24,7 +24,7 @@ const (
 
 	defaultBaseURL     = "https://www.codebuff.com"
 	defaultAuthBaseURL = "https://freebuff.com"
-	userAgent          = "any-reverse/freebuff"
+	userAgent          = "freebuff-reverse/freebuff"
 
 	agentID = "base2-free"
 

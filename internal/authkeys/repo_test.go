@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"any-reverse/internal/storage"
+	"freebuff-reverse/internal/storage"
 )
 
 func TestCreateListsAndAuthenticatesKeyWithoutPersistingSecret(t *testing.T) {

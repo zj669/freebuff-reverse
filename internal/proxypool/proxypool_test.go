@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"any-reverse/internal/channels"
-	"any-reverse/internal/storage"
+	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/storage"
 )
 
 func TestNormalizeAndRedactProxyURL(t *testing.T) {

@@ -1,4 +1,4 @@
-module any-reverse
+module freebuff-reverse
 
 go 1.24.1
 

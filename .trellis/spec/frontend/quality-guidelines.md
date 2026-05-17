@@ -1,6 +1,6 @@
 # Quality Guidelines
 
-> Frontend code standards specific to the `any-reverse` admin UI. Strict TS, layered architecture, single-file build budget, a11y minimum bar.
+> Frontend code standards specific to the `freebuff-reverse` admin UI. Strict TS, layered architecture, single-file build budget, a11y minimum bar.
 
 ---
 
@@ -87,7 +87,7 @@ No Go file imports TS; no TS file imports from `cmd/`, `internal/`, or `web/`. T
 
 ### 10. Polluting `localStorage`
 
-All storage keys must be declared in `utils/constants.ts` as `STORAGE_KEY_<NAME>` and prefixed `any-reverse-` to avoid collisions when the UI is opened from multiple gateway instances.
+All storage keys must be declared in `utils/constants.ts` as `STORAGE_KEY_<NAME>` and prefixed `freebuff-reverse.` to avoid collisions when the UI is opened from multiple gateway instances.
 
 ---
 
@@ -128,7 +128,7 @@ When a primitive needs store access, it's not a primitive — promote to `compon
 ### 5. i18n for all visible strings
 
 Use `useTranslation()` and `t('key')` for any string a user sees. Hardcoded Chinese or English strings in JSX are not allowed except for:
-- Brand names (`any-reverse`).
+- Brand names (`freebuff-reverse`).
 - Pure-symbol UI (`→`, `↑`).
 - Developer-facing error messages logged to console (we strip those).
 

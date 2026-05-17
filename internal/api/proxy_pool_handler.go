@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"any-reverse/internal/proxypool"
+	"freebuff-reverse/internal/proxypool"
 )
 
 type proxyEntryView struct {

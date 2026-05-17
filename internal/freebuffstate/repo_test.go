@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"any-reverse/internal/channels"
-	"any-reverse/internal/session"
-	"any-reverse/internal/storage"
+	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/session"
+	"freebuff-reverse/internal/storage"
 )
 
 func TestRecordSessionStatePersistsAccountQuotaAndSession(t *testing.T) {

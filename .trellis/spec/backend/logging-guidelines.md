@@ -1,6 +1,6 @@
 # Logging Guidelines
 
-> Two-track logging in `any-reverse`: process logs (stdlib `log`) for operations, request_logs (DB) for audit.
+> Two-track logging in `freebuff-reverse`: process logs (stdlib `log`) for operations, request_logs (DB) for audit.
 
 ---
 

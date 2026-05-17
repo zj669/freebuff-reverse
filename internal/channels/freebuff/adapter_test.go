@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"any-reverse/internal/channels"
-	"any-reverse/internal/phasetiming"
-	"any-reverse/internal/proxypool"
+	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/phasetiming"
+	"freebuff-reverse/internal/proxypool"
 )
 
 type recordedRequest struct {

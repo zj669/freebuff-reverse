@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"any-reverse/internal/authkeys"
+	"freebuff-reverse/internal/authkeys"
 )
 
 const adminSessionCookie = "freebuffreverse_admin"

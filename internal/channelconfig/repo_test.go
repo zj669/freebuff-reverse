@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"any-reverse/internal/storage"
+	"freebuff-reverse/internal/storage"
 )
 
 func newTestRepo(t *testing.T) (*Repo, func()) {

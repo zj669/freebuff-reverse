@@ -1,6 +1,6 @@
 # Error Handling
 
-> Error patterns in `any-reverse`. Sentinel + wrap + boundary translation.
+> Error patterns in `freebuff-reverse`. Sentinel + wrap + boundary translation.
 
 ---
 

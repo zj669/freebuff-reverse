@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"any-reverse/internal/accounts"
-	"any-reverse/internal/channels"
+	"freebuff-reverse/internal/accounts"
+	"freebuff-reverse/internal/channels"
 )
 
 const maxAdminJSONBodyBytes = 32 << 20

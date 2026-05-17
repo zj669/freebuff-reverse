@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"any-reverse/internal/channels"
+	"freebuff-reverse/internal/channels"
 )
 
 func TestPremiumSchedulerPrefersCurrentWindowTouchedAccounts(t *testing.T) {

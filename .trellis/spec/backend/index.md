@@ -1,12 +1,12 @@
 # Backend Development Guidelines
 
-> Coding standards for `any-reverse` — a Go HTTP gateway proxying inbound traffic to pluggable channel adapters with session pooling and request-log auditing.
+> Coding standards for `freebuff-reverse` — a Go HTTP gateway proxying inbound traffic to pluggable channel adapters with session pooling and request-log auditing.
 
 ---
 
 ## Project Snapshot
 
-- **Language**: Go 1.22, module `any-reverse`.
+- **Language**: Go 1.24.1, module `freebuff-reverse`.
 - **Layout**: `cmd/gateway` (single binary entrypoint) + `internal/*` (all logic) + `web/` (embedded static).
 - **Storage**: SQLite via `modernc.org/sqlite` (CGo-free), embedded schema, WAL journal mode.
 - **Concurrency**: `sync.Mutex`/`RWMutex`, `sync/atomic`, `golang.org/x/sync/singleflight`, no `sync.Map`.
@@ -23,6 +23,7 @@
 | [Database Guidelines](./database-guidelines.md) | SQLite + embedded schema, repo pattern, query conventions | Filled |
 | [Error Handling](./error-handling.md) | Sentinel + wrap pattern, boundary translation, JSON error shape | Filled |
 | [Logging Guidelines](./logging-guidelines.md) | Two-track logs (process vs request_logs), what NOT to log | Filled |
+| [Deployment Guidelines](./deployment-guidelines.md) | Docker image, Compose env, persistent data, browser sidecar runtime | Filled |
 | [Admin Usage Analytics](./admin-usage-analytics.md) | `/api/admin/usage/*`, request log metadata, account usage rollups, SPA fallback | Filled |
 | [FreeBuffReverse Backend Contracts](./freebuffreverse-contracts.md) | FreeBuff-only admin contracts, no legacy compatibility, scheduler/account/session response rules | Filled |
 | [Provider Integration Boundaries](./provider-integration-boundaries.md) | Third-party provider/adapter isolation, sync vs stream paths, retry/finalization boundaries | Filled |
@@ -39,6 +40,7 @@
 | Add a column or table | [Database Guidelines](./database-guidelines.md) → "Migrations" + "Column conventions" |
 | Add an HTTP endpoint | [Error Handling](./error-handling.md) → "Status code matrix" + [Quality Guidelines](./quality-guidelines.md) → "Validation & Error Matrix" |
 | Add or change admin monitoring, request-log metadata, or usage rollups | [Admin Usage Analytics](./admin-usage-analytics.md) + [Database Guidelines](./database-guidelines.md) |
+| Change Docker, Compose, deployment docs, runtime env wiring, or mounted paths | [Deployment Guidelines](./deployment-guidelines.md) + [Database Guidelines](./database-guidelines.md) |
 | Add or change FreeBuffReverse admin API shapes, scheduler/account-pool responses, account scores, selected-session-account fields, or frontend-facing compatibility behavior | [FreeBuffReverse Backend Contracts](./freebuffreverse-contracts.md) |
 | Add a channel adapter or third-party provider integration | [Provider Integration Boundaries](./provider-integration-boundaries.md) + [Quality Guidelines](./quality-guidelines.md) → "Forbidden Patterns #1" + read `internal/channels/contract.go` |
 | Add provider streaming, finalization, or account fallback | [Provider Integration Boundaries](./provider-integration-boundaries.md) → "Sync and stream paths are separate" + [Quality Guidelines](./quality-guidelines.md) → "Lease lifecycle" |

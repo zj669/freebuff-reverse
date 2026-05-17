@@ -309,7 +309,7 @@ _ = recorder.RecordSessionState(ctx, session.StateEvent{
 
 ### 5b. Admin account onboarding stays channel-owned
 
-Aether separates "select provider" from "select auth method" and keeps provider-specific auth mechanics behind provider-owned endpoints. Use the same boundary for `any-reverse` account setup.
+Aether separates "select provider" from "select auth method" and keeps provider-specific auth mechanics behind provider-owned endpoints. Use the same boundary for `freebuff-reverse` account setup.
 
 Rules:
 

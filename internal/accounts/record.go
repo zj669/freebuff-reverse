@@ -1,6 +1,6 @@
 package accounts
 
-import "any-reverse/internal/channels"
+import "freebuff-reverse/internal/channels"
 
 type Record struct {
 	ID               string         `json:"id"`

@@ -1,6 +1,6 @@
 package freebuff
 
-import "any-reverse/internal/channels"
+import "freebuff-reverse/internal/channels"
 
 func init() {
 	channels.RegisterBuiltin(func(r *channels.Registry) error {

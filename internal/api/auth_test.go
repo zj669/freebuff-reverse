@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"any-reverse/internal/authkeys"
-	"any-reverse/internal/storage"
+	"freebuff-reverse/internal/authkeys"
+	"freebuff-reverse/internal/storage"
 )
 
 func TestAdminAuthenticatorLoginMeAndRequire(t *testing.T) {

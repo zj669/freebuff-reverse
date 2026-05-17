@@ -6,8 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"any-reverse/internal/channels"
-	"any-reverse/internal/freebuffstate"
+	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/freebuffstate"
 )
 
 func TestModelHandlerReturnsAnthropicModelPageForEnabledFreeBuffModels(t *testing.T) {

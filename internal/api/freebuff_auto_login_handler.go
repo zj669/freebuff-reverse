@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"any-reverse/internal/accounts"
-	"any-reverse/internal/freebuffstate"
+	"freebuff-reverse/internal/accounts"
+	"freebuff-reverse/internal/freebuffstate"
 )
 
 const (
-	defaultFreeBuffAutoLoginDBPath      = "./any-reverse.db"
+	defaultFreeBuffAutoLoginDBPath      = "./freebuff-reverse.db"
 	defaultFreeBuffAutoLoginPython      = "python3"
 	defaultFreeBuffAutoLoginScript      = "./scripts/freebuff_auto_login.py"
 	defaultFreeBuffAutoLoginProfileRoot = "./data/freebuff-login-profiles"

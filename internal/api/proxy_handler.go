@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"strings"
 
-	"any-reverse/internal/accounts"
-	"any-reverse/internal/channels"
-	"any-reverse/internal/orchestration"
+	"freebuff-reverse/internal/accounts"
+	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/orchestration"
 )
 
 type ProxyHandler struct {

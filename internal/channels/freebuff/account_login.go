@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"any-reverse/internal/channels"
+	"freebuff-reverse/internal/channels"
 )
 
 const (

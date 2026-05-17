@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"any-reverse/internal/idgen"
+	"freebuff-reverse/internal/idgen"
 )
 
 var ErrNotFound = errors.New("proxypool: not found")

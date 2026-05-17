@@ -1,6 +1,6 @@
 # Aether-Style Runtime Architecture
 
-> Architecture contracts for gradually adapting `any-reverse` toward the useful parts of Aether without copying Aether's full platform. Keep the gateway small: encode the boundaries, not the entire product.
+> Architecture contracts for gradually adapting `freebuff-reverse` toward the useful parts of Aether without copying Aether's full platform. Keep the gateway small: encode the boundaries, not the entire product.
 
 ---
 
@@ -191,7 +191,7 @@ Snapshot fields may be distributed across `Lease`, `OutboundRequest`, and adapte
 
 #### 3.4 Candidate fallback and retry isolation
 
-Aether records eligible/skipped candidates and performs retry/failover from provider-neutral decisions. `any-reverse` should keep a smaller version:
+Aether records eligible/skipped candidates and performs retry/failover from provider-neutral decisions. `freebuff-reverse` should keep a smaller version:
 
 - candidate source: `accounts.Pool` + `SessionPolicy`;
 - retry signal: typed provider classification or typed error converted to generic retryable/non-retryable;
@@ -250,7 +250,7 @@ Rules:
 
 #### 3.7 Local versus remote/proxy execution isolation
 
-Aether separates direct local execution, local tunnel relay, and remote execution behind an execution plan. For `any-reverse`:
+Aether separates direct local execution, local tunnel relay, and remote execution behind an execution plan. For `freebuff-reverse`:
 
 - `internal/transport` owns direct HTTP mechanics.
 - Any future remote/tunnel execution belongs behind a `Transport` or `StreamTransport` implementation.
@@ -405,7 +405,7 @@ state, err := policy.CreateSession(ctx, acc, policy.SelectionKey(in), transport)
 
 ### Decision: Copy Aether's boundaries, not Aether's table count
 
-Context: Aether has separate provider, endpoint, key, usage ledger, request candidate, wallet, settlement, and proxy node subsystems. `any-reverse` currently needs a smaller gateway.
+Context: Aether has separate provider, endpoint, key, usage ledger, request candidate, wallet, settlement, and proxy node subsystems. `freebuff-reverse` currently needs a smaller gateway.
 
 Decision: keep current SQLite tables and package layout until product needs require expansion, but enforce Aether's useful runtime boundaries now:
 
@@ -418,7 +418,7 @@ Decision: keep current SQLite tables and package layout until product needs requ
 
 ### Decision: Usage event before persistent ledger
 
-Context: Aether writes rich pending/streaming/terminal usage records and settlement snapshots. `any-reverse` currently has request logs, in-memory metrics, and simple account quota.
+Context: Aether writes rich pending/streaming/terminal usage records and settlement snapshots. `freebuff-reverse` currently has request logs, in-memory metrics, and simple account quota.
 
 Decision: the next expansion should introduce a small `usage.Event` and recorder fanout first. A persistent ledger is out of scope until retention, replay, billing, and dashboard requirements are explicit.
 
@@ -426,4 +426,4 @@ Decision: the next expansion should introduce a small `usage.Event` and recorder
 
 Context: Aether can bridge non-SSE sync JSON into stream frames and can rewrite provider-private stream formats.
 
-Decision: if `any-reverse` needs sync-to-stream or cross-format streaming, implement a named bridge or `StreamRewriter` in provider-owned code. Generic transport and API code must continue to treat it as stream execution with terminal usage/finalization, not as buffered sync execution.
+Decision: if `freebuff-reverse` needs sync-to-stream or cross-format streaming, implement a named bridge or `StreamRewriter` in provider-owned code. Generic transport and API code must continue to treat it as stream execution with terminal usage/finalization, not as buffered sync execution.

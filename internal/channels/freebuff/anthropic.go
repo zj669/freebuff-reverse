@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"any-reverse/internal/channels"
-	"any-reverse/internal/phasetiming"
+	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/phasetiming"
 )
 
 func decodeAnthropicBody(raw []byte) (map[string]any, string, bool, error) {

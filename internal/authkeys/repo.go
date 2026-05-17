@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"any-reverse/internal/idgen"
+	"freebuff-reverse/internal/idgen"
 )
 
 var ErrNotFound = errors.New("authkeys: not found")

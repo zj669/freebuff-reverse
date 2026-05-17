@@ -1,14 +1,14 @@
 # Directory Structure
 
-> How `any-reverse` Go backend is organized.
+> How `freebuff-reverse` Go backend is organized.
 
 ---
 
 ## Overview
 
-`any-reverse` is a Go HTTP gateway that proxies inbound requests to upstream "channels" (third-party services) through pluggable adapters. It follows the standard Go project layout: `cmd/` for binaries, `internal/` for all non-exported code, `web/` for static assets embedded via `embed.FS`.
+`freebuff-reverse` is a Go HTTP gateway that proxies inbound requests to upstream "channels" (third-party services) through pluggable adapters. It follows the standard Go project layout: `cmd/` for binaries, `internal/` for all non-exported code, `web/` for static assets embedded via `embed.FS`.
 
-- All packages live under module `any-reverse` (see `go.mod`).
+- All packages live under module `freebuff-reverse` (see `go.mod`).
 - No `pkg/` directory — nothing is meant to be imported by external projects.
 - Each `internal/<name>` folder is a single Go package with the same name as the folder.
 
@@ -17,7 +17,7 @@
 ## Directory Layout
 
 ```
-any-reverse/
+freebuff-reverse/
 ├── cmd/
 │   └── gateway/
 │       └── main.go              # the only entrypoint; wires deps, runs HTTP server

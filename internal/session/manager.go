@@ -9,9 +9,9 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"any-reverse/internal/accounts"
-	"any-reverse/internal/channels"
-	"any-reverse/internal/idgen"
+	"freebuff-reverse/internal/accounts"
+	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/idgen"
 )
 
 var (

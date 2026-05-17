@@ -1,12 +1,12 @@
 # Quality Guidelines
 
-> Code standards specific to `any-reverse`. Concurrency, contracts, and review checks.
+> Code standards specific to `freebuff-reverse`. Concurrency, contracts, and review checks.
 
 ---
 
 ## Overview
 
-`any-reverse` is a concurrent HTTP gateway. Most quality issues are about **resource lifecycle** (leases, slots, semaphores, transactions) and **adapter contract conformance**, not formatting. The Go compiler + `go vet` catch the rest.
+`freebuff-reverse` is a concurrent HTTP gateway. Most quality issues are about **resource lifecycle** (leases, slots, semaphores, transactions) and **adapter contract conformance**, not formatting. The Go compiler + `go vet` catch the rest.
 
 Rules below are project-specific. General Go style (`gofmt`, `goimports`, lowercase package names) is assumed.
 
@@ -20,7 +20,7 @@ Channel adapters must self-register from their own package's `init()` and be imp
 
 ```go
 // ❌ wrong — couples main.go to specific adapter
-import "any-reverse/internal/channels/freebuff"
+import "freebuff-reverse/internal/channels/freebuff"
 registry.Register(freebuff.New(...))
 
 // ✅ right — comment in main.go:34 documents the pattern
@@ -281,7 +281,7 @@ lease.Release(verdict)
 
 ```go
 // ❌ main.go now depends on freebuff
-import "any-reverse/internal/channels/freebuff"
+import "freebuff-reverse/internal/channels/freebuff"
 registry.Register(freebuff.New())
 ```
 

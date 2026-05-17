@@ -11,13 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"any-reverse/internal/accounts"
-	"any-reverse/internal/channels"
-	"any-reverse/internal/logs"
-	"any-reverse/internal/metrics"
-	"any-reverse/internal/session"
-	"any-reverse/internal/storage"
-	"any-reverse/internal/usage"
+	"freebuff-reverse/internal/accounts"
+	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/logs"
+	"freebuff-reverse/internal/metrics"
+	"freebuff-reverse/internal/session"
+	"freebuff-reverse/internal/storage"
+	"freebuff-reverse/internal/usage"
 )
 
 type fakeAdapter struct {

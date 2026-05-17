@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"any-reverse/internal/channels"
-	"any-reverse/internal/quota"
+	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/quota"
 )
 
 var (

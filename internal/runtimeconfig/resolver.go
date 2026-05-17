@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"math"
 
-	"any-reverse/internal/accounts"
-	"any-reverse/internal/channelconfig"
-	"any-reverse/internal/session"
+	"freebuff-reverse/internal/accounts"
+	"freebuff-reverse/internal/channelconfig"
+	"freebuff-reverse/internal/session"
 )
 
 const (

@@ -11,7 +11,7 @@ The frontend has a **source root** and an **embed target**. They must stay separ
 - The deployment artifact is one Go binary with one HTML file inside. Nothing else ships.
 
 ```
-any-reverse/
+freebuff-reverse/
 ├── webui/                       # ← FRONTEND SOURCE (not deployed, not embedded)
 │   ├── package.json
 │   ├── package-lock.json
@@ -131,7 +131,7 @@ A "page" is the root component of a route. Rules:
 3. Pages read from stores via selectors and dispatch through actions. Pages **must not** call `apiClient` directly — the store owns API calls.
 4. If a page grows past ~300 lines, extract sub-sections into `webui/src/features/<domain>/`.
 
-### Initial route table (matches `any-reverse` admin API)
+### Initial route table (matches `freebuff-reverse` admin API)
 
 ```ts
 // webui/src/router/MainRoutes.tsx

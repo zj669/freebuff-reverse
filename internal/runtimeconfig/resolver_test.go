@@ -4,10 +4,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"any-reverse/internal/accounts"
-	"any-reverse/internal/channelconfig"
-	"any-reverse/internal/session"
-	"any-reverse/internal/storage"
+	"freebuff-reverse/internal/accounts"
+	"freebuff-reverse/internal/channelconfig"
+	"freebuff-reverse/internal/session"
+	"freebuff-reverse/internal/storage"
 )
 
 func TestAccountMaxConcurrentMetadata(t *testing.T) {

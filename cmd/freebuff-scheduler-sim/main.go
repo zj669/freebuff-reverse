@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 
-	"any-reverse/internal/channels/freebuff"
+	"freebuff-reverse/internal/channels/freebuff"
 )
 
 func main() {

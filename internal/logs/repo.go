@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"any-reverse/internal/idgen"
+	"freebuff-reverse/internal/idgen"
 )
 
 type Entry struct {

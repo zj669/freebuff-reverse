@@ -1,6 +1,6 @@
 # Database Guidelines
 
-> SQLite usage in `any-reverse`. Single embedded DB, no migrations system, repo pattern.
+> SQLite usage in `freebuff-reverse`. Single embedded DB, no migrations system, repo pattern.
 
 ---
 
@@ -156,7 +156,7 @@ migration list before serving traffic. To change schema:
    in `storage.Open`; do not put the index only in `schema.sql`, because old DBs will apply
    schema before receiving the new column.
 4. **Never drop or rename columns/tables** without an explicit migration plan; existing `.db` files will not be backfilled.
-5. The DB file path comes from env `DB_PATH` (default `./any-reverse.db`). Multi-process write to the same file is not safe — WAL only protects multi-reader.
+5. The DB file path comes from env `DB_PATH` (default `./freebuff-reverse.db`). Multi-process write to the same file is not safe — WAL only protects multi-reader.
 
 ---
 

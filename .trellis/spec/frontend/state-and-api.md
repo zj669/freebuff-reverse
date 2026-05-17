@@ -138,7 +138,7 @@ export interface ApiError extends Error {
 
 One module per backend resource. Each exports a single object named `<resource>Api` with method-name keys matching CRUD verbs.
 
-### `any-reverse` endpoint mapping
+### `freebuff-reverse` endpoint mapping
 
 The Go backend exposes admin endpoints in `internal/api/router.go`. Each resource maps to one
 service module:
@@ -525,7 +525,7 @@ if (typeof window !== 'undefined') {
 }
 ```
 
-Note: `any-reverse` does not currently have a `/login` endpoint — auth is just "do you have the right management key". The login flow is therefore a credential capture + probe, not a real authentication exchange.
+Note: `freebuff-reverse` does not currently have a `/login` endpoint — auth is just "do you have the right management key". The login flow is therefore a credential capture + probe, not a real authentication exchange.
 
 ---
 
@@ -551,7 +551,7 @@ try {
 
 ## Caching
 
-The reference project keeps a 30-second cache per config section. For `any-reverse`, the data sets are small enough that caching is **not** required in v1. If/when traffic warrants it:
+The reference project keeps a 30-second cache per config section. For `freebuff-reverse`, the data sets are small enough that caching is **not** required in v1. If/when traffic warrants it:
 
 - Cache at the store level, never in `services/api/*`.
 - Key by the request shape (e.g., `Map<string, { data, timestamp }>`).

@@ -7,7 +7,7 @@ import (
 	"sort"
 	"time"
 
-	"any-reverse/internal/channels"
+	"freebuff-reverse/internal/channels"
 )
 
 type SchedulerSimulationInput struct {

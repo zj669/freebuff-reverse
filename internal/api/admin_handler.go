@@ -11,16 +11,16 @@ import (
 	"sync"
 	"time"
 
-	"any-reverse/internal/accounts"
-	"any-reverse/internal/authkeys"
-	"any-reverse/internal/channelconfig"
-	"any-reverse/internal/channels"
-	"any-reverse/internal/freebuffstate"
-	"any-reverse/internal/logs"
-	"any-reverse/internal/metrics"
-	"any-reverse/internal/proxypool"
-	"any-reverse/internal/runtimeconfig"
-	"any-reverse/internal/session"
+	"freebuff-reverse/internal/accounts"
+	"freebuff-reverse/internal/authkeys"
+	"freebuff-reverse/internal/channelconfig"
+	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/freebuffstate"
+	"freebuff-reverse/internal/logs"
+	"freebuff-reverse/internal/metrics"
+	"freebuff-reverse/internal/proxypool"
+	"freebuff-reverse/internal/runtimeconfig"
+	"freebuff-reverse/internal/session"
 )
 
 type AdminHandler struct {

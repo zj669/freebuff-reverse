@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"any-reverse/internal/channels"
-	"any-reverse/internal/phasetiming"
-	"any-reverse/internal/session"
-	"any-reverse/internal/usage"
+	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/phasetiming"
+	"freebuff-reverse/internal/session"
+	"freebuff-reverse/internal/usage"
 )
 
 type UsageRecorder interface {

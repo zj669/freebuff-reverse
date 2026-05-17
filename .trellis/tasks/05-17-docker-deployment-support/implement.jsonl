@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "Backend build and entrypoint conventions for the Docker image."}
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "Verify Docker artifacts do not violate Go package/layout boundaries."}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Docker deployment must persist SQLite via DB_PATH and avoid unsafe multi-process DB access."}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Needed if implementation adds an HTTP health endpoint."}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend deployment artifact is generated web/index.html embedded into the Go binary."}
+{"file": ".trellis/spec/frontend/tech-stack.md", "reason": "Docker build must run the standard Vite single-file build path."}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "Search existing env/build/deploy conventions before adding new Docker files."}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Docker deployment spans frontend build, backend runtime, scripts, env vars, and persistent storage."}

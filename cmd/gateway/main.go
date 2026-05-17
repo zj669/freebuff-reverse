@@ -10,23 +10,23 @@ import (
 	"syscall"
 	"time"
 
-	"any-reverse/internal/accounts"
-	"any-reverse/internal/api"
-	"any-reverse/internal/authkeys"
-	"any-reverse/internal/channelconfig"
-	"any-reverse/internal/channels"
-	_ "any-reverse/internal/channels/freebuff"
-	"any-reverse/internal/freebuffstate"
-	"any-reverse/internal/logs"
-	"any-reverse/internal/metrics"
-	"any-reverse/internal/orchestration"
-	"any-reverse/internal/proxypool"
-	"any-reverse/internal/runtimeconfig"
-	"any-reverse/internal/session"
-	"any-reverse/internal/storage"
-	"any-reverse/internal/transport"
-	"any-reverse/internal/usage"
-	"any-reverse/web"
+	"freebuff-reverse/internal/accounts"
+	"freebuff-reverse/internal/api"
+	"freebuff-reverse/internal/authkeys"
+	"freebuff-reverse/internal/channelconfig"
+	"freebuff-reverse/internal/channels"
+	_ "freebuff-reverse/internal/channels/freebuff"
+	"freebuff-reverse/internal/freebuffstate"
+	"freebuff-reverse/internal/logs"
+	"freebuff-reverse/internal/metrics"
+	"freebuff-reverse/internal/orchestration"
+	"freebuff-reverse/internal/proxypool"
+	"freebuff-reverse/internal/runtimeconfig"
+	"freebuff-reverse/internal/session"
+	"freebuff-reverse/internal/storage"
+	"freebuff-reverse/internal/transport"
+	"freebuff-reverse/internal/usage"
+	"freebuff-reverse/web"
 )
 
 func main() {
@@ -144,7 +144,7 @@ type config struct {
 func loadConfig() config {
 	c := config{
 		ListenAddr:                   getenv("LISTEN_ADDR", ":30080"),
-		DBPath:                       getenv("DB_PATH", "./any-reverse.db"),
+		DBPath:                       getenv("DB_PATH", "./freebuff-reverse.db"),
 		WaitOnFull:                   getenv("SESSION_WAIT_ON_FULL", "false") == "true",
 		AdminPassword:                getenv("ADMIN_PASSWORD", "admin"),
 		AdminSessionTTL:              12 * time.Hour,

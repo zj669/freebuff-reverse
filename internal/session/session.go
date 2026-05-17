@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"any-reverse/internal/channels"
+	"freebuff-reverse/internal/channels"
 )
 
 type Health int32

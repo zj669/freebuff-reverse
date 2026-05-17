@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Check DB_PATH, mounted /data behavior, and SQLite persistence assumptions."}
+{"file": ".trellis/spec/frontend/tech-stack.md", "reason": "Check webui build and generated web/index.html are produced through the expected build path."}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Check health endpoint response shape if one is added."}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Check Docker flow across build, runtime env, scripts, admin UI, and smoke tests."}

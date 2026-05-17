@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"any-reverse/internal/channels"
-	"any-reverse/internal/logs"
+	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/logs"
 )
 
 type captureLogs struct {

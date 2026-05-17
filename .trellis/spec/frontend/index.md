@@ -1,6 +1,6 @@
 # Frontend Development Guidelines
 
-> Coding standards for the `any-reverse` admin web UI. Modeled on [router-for-me/Cli-Proxy-API-Management-Center](https://github.com/router-for-me/Cli-Proxy-API-Management-Center) (React 19 + TypeScript + Vite, single-file build).
+> Coding standards for the `freebuff-reverse` admin web UI. Modeled on [router-for-me/Cli-Proxy-API-Management-Center](https://github.com/router-for-me/Cli-Proxy-API-Management-Center) (React 19 + TypeScript + Vite, single-file build).
 
 ---
 
@@ -62,7 +62,7 @@ These specs describe the **target architecture**. New UI work should follow them
 |----------------------|------------|
 | Bootstrap the React project | [Tech Stack & Build](./tech-stack.md) → "Project Bootstrap" + "Single-Artifact Build Contract" |
 | Add a new page | [Directory Structure](./directory-structure.md) → "Pages" + `MainRoutes.tsx` pattern |
-| Add an API call | [State & API Layer](./state-and-api.md) → "Service object shape" + the `any-reverse` endpoint table |
+| Add an API call | [State & API Layer](./state-and-api.md) → "Service object shape" + the `freebuff-reverse` endpoint table |
 | Change FreeBuffReverse navigation, admin pages, account pools, sessions, traffic, or settings | [FreeBuffReverse Operations Console](./freebuffreverse-operations-console.md) |
 | Add a Zustand store | [State & API Layer](./state-and-api.md) → "Store conventions" |
 | Add a UI primitive | [Component Conventions](./component-conventions.md) → "Props shape" + "Variants" |
@@ -72,7 +72,7 @@ These specs describe the **target architecture**. New UI work should follow them
 
 ---
 
-## `any-reverse` Backend Surface (Authoritative)
+## `freebuff-reverse` Backend Surface (Authoritative)
 
 The admin UI consumes only these endpoints — see `internal/api/router.go`:
 

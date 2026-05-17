@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"any-reverse/internal/session"
+	"freebuff-reverse/internal/session"
 )
 
 const (

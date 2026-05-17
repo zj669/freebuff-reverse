@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"any-reverse/internal/channels"
-	"any-reverse/internal/phasetiming"
+	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/phasetiming"
 )
 
 type asyncTestTransport struct {

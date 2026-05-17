@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"any-reverse/internal/channels"
+	"freebuff-reverse/internal/channels"
 )
 
 const defaultModel = "minimax/minimax-m2.7"

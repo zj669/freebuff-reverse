@@ -35,7 +35,7 @@ from typing import Any, Callable, Iterable
 
 
 CHANNEL_ID = "freebuff"
-DEFAULT_DB_PATH = os.environ.get("DB_PATH", "./any-reverse.db")
+DEFAULT_DB_PATH = os.environ.get("DB_PATH", "./freebuff-reverse.db")
 DEFAULT_PROFILE_ROOT = os.environ.get(
     "FREEBUFF_LOGIN_PROFILE_ROOT",
     "./data/freebuff-login-profiles",
@@ -43,7 +43,7 @@ DEFAULT_PROFILE_ROOT = os.environ.get(
 FREEBUFF_AUTH_BASE = os.environ.get("FREEBUFF_AUTH_BASE_URL", "https://freebuff.com")
 CODEBUFF_BASE = os.environ.get("FREEBUFF_CODEBUFF_BASE_URL", "https://www.codebuff.com")
 LOGIN_USER_AGENT = "ai-sdk/openai-compatible/2.0.42/codebuff"
-CODEBUFF_USER_AGENT = "any-reverse/freebuff"
+CODEBUFF_USER_AGENT = "freebuff-reverse/freebuff"
 FREEBUFF_LOGIN_METHOD = "github_auto"
 
 PREMIUM_MODELS = {

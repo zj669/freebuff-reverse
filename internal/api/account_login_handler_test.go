@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"any-reverse/internal/accounts"
-	"any-reverse/internal/channels"
-	"any-reverse/internal/session"
-	"any-reverse/internal/storage"
+	"freebuff-reverse/internal/accounts"
+	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/session"
+	"freebuff-reverse/internal/storage"
 )
 
 type fakeAccountLoginAdapter struct {

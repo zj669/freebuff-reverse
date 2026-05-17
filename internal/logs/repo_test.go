@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"any-reverse/internal/storage"
+	"freebuff-reverse/internal/storage"
 )
 
 func TestAppendListWithTokens(t *testing.T) {

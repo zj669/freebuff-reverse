@@ -8,10 +8,10 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"any-reverse/internal/authkeys"
-	"any-reverse/internal/channels"
-	"any-reverse/internal/freebuffstate"
-	"any-reverse/internal/storage"
+	"freebuff-reverse/internal/authkeys"
+	"freebuff-reverse/internal/channels"
+	"freebuff-reverse/internal/freebuffstate"
+	"freebuff-reverse/internal/storage"
 )
 
 func TestBuildRouterRegistersAdminAndModelAuthRoutes(t *testing.T) {

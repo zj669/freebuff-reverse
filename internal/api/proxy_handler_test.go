@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"any-reverse/internal/channels"
+	"freebuff-reverse/internal/channels"
 )
 
 func TestWriteProxyExecutionErrorMapsCapacityLimitedTo429(t *testing.T) {
