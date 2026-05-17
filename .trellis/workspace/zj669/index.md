@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 11
+- **Total Sessions**: 12
 - **Last Active**: 2026-05-17
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~511 | Active |
+| `journal-1.md` | ~544 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 12 | 2026-05-17 | Proxy pool health metadata and dedupe import | `2c34554` | `main` |
 | 11 | 2026-05-17 | Docker deployment and freebuff-reverse rename | `5a5ff27` | `main` |
 | 10 | 2026-05-17 | FreeBuff proxy pool account binding | `21a2d42`, `88fd961`, `9e4e8a3`, `5cda519` | `main` |
 | 9 | 2026-05-17 | FreeBuff premium account scheduler | `65297e5` | `main` |

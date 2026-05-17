@@ -509,3 +509,36 @@ Added Docker/Compose deployment with browser-enabled auto-login runtime, persist
 ### Next Steps
 
 - None - task complete
+
+
+## Session 12: Proxy pool health metadata and dedupe import
+
+**Date**: 2026-05-17
+**Task**: Proxy pool health metadata and dedupe import
+**Branch**: `main`
+
+### Summary
+
+Implemented deduplicated proxy imports, heartbeat health checks with exit-region metadata, safe standard proxy probe transport, editable proxy rows, and verified through tests plus Chrome DevTools E2E.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `2c34554` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
