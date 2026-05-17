@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -26,6 +26,14 @@ import type {
 import styles from './OperationsConsole.module.scss';
 
 const eventLimit = 150;
+const autoRefreshIntervals = {
+  off: 0,
+  '5s': 5_000,
+  '10s': 10_000,
+  '30s': 30_000,
+} as const;
+
+type AutoRefreshValue = keyof typeof autoRefreshIntervals;
 
 function responseClassVariant(cls: ResponseClass): 'ok' | 'warn' | 'bad' | 'muted' {
   if (cls === 'ok') return 'ok';
@@ -72,6 +80,8 @@ export function MonitoringPage() {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [limitInput, setLimitInput] = useState(String(LOG_DEFAULT_LIMIT));
+  const [autoRefresh, setAutoRefresh] = useState<AutoRefreshValue>('off');
+  const autoRefreshInFlightRef = useRef(false);
 
   const summary = useUsageStore((s) => s.summary);
   const usageAccounts = useUsageStore((s) => s.accounts);
@@ -83,6 +93,7 @@ export function MonitoringPage() {
   const fetchLogs = useLogsStore((s) => s.fetch);
   const metrics = useMetricsStore((s) => s.list);
   const metricsSeries = useMetricsStore((s) => s.series);
+  const metricsLoading = useMetricsStore((s) => s.loading);
   const fetchMetrics = useMetricsStore((s) => s.fetch);
 
   const query = useMemo<UsageQuery>(
@@ -95,27 +106,41 @@ export function MonitoringPage() {
     [range, search]
   );
 
-  const loadTraffic = useCallback(() => {
+  const loadTraffic = useCallback(async () => {
     const limit = clampLimit(Number(limitInput));
-    return Promise.allSettled([
+    const results = await Promise.allSettled([
       fetchUsage(query),
       fetchLogs({ channel: FREEBUFF_CHANNEL_ID, limit }),
       fetchMetrics('1h'),
-    ]).then((results) => {
-      const failed = results.find(
-        (item): item is PromiseRejectedResult => item.status === 'rejected'
-      );
-      if (failed) {
-        const message =
-          failed.reason instanceof Error ? failed.reason.message : t('common.error.generic');
-        useNotificationsStore.getState().notify({ kind: 'error', message });
-      }
-    });
+    ]);
+    const failed = results.find(
+      (item): item is PromiseRejectedResult => item.status === 'rejected'
+    );
+    if (failed) {
+      const message =
+        failed.reason instanceof Error ? failed.reason.message : t('common.error.generic');
+      useNotificationsStore.getState().notify({ kind: 'error', message });
+    }
   }, [fetchLogs, fetchMetrics, fetchUsage, limitInput, query, t]);
 
   useEffect(() => {
     void loadTraffic();
   }, [loadTraffic]);
+
+  useEffect(() => {
+    const interval = autoRefreshIntervals[autoRefresh];
+    if (interval <= 0) return undefined;
+    const refresh = () => {
+      if (autoRefreshInFlightRef.current) return;
+      autoRefreshInFlightRef.current = true;
+      void loadTraffic().finally(() => {
+        autoRefreshInFlightRef.current = false;
+      });
+    };
+    refresh();
+    const id = window.setInterval(refresh, interval);
+    return () => window.clearInterval(id);
+  }, [autoRefresh, loadTraffic]);
 
   const rangeOptions = [
     { value: 'today', label: t('traffic.range.today') },
@@ -129,6 +154,12 @@ export function MonitoringPage() {
     { value: 'ok', label: t('logs.class.ok') },
     { value: 'warn', label: t('traffic.status.warn') },
     { value: 'bad', label: t('traffic.status.bad') },
+  ];
+  const autoRefreshOptions = [
+    { value: 'off', label: t('traffic.autoRefresh.off') },
+    { value: '5s', label: t('traffic.autoRefresh.5s') },
+    { value: '10s', label: t('traffic.autoRefresh.10s') },
+    { value: '30s', label: t('traffic.autoRefresh.30s') },
   ];
 
   const filteredEvents = useMemo(() => {
@@ -300,7 +331,7 @@ export function MonitoringPage() {
           <Button
             size="sm"
             onClick={() => void loadTraffic()}
-            loading={usageLoading || logsLoading}
+            loading={usageLoading || logsLoading || metricsLoading}
           >
             {t('common.refresh')}
           </Button>
@@ -340,6 +371,14 @@ export function MonitoringPage() {
             min={LOG_MIN_LIMIT}
             max={LOG_MAX_LIMIT}
             onChange={(event) => setLimitInput(event.target.value)}
+          />
+        </div>
+        <div className={styles.filterNarrow}>
+          <Select
+            label={t('traffic.filter.autoRefresh')}
+            value={autoRefresh}
+            options={autoRefreshOptions}
+            onChange={(event) => setAutoRefresh(event.target.value as AutoRefreshValue)}
           />
         </div>
       </section>
