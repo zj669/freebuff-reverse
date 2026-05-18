@@ -6,14 +6,15 @@ This project ships a ready-to-run Docker image:
 ghcr.io/zj669/freebuff-reverse:latest
 ```
 
-The default `docker-compose.yml` uses that image directly. You do not need to
-configure an image name or build the image before starting the service.
+The checked-in `docker-compose.yml` uses that image directly. You do not need
+to configure an image name or build the image before starting the service.
 
 ## Quick Start
 
-From the repository root:
+From the project directory:
 
 ```bash
+cd /path/to/any-reverse
 cp .env.example .env
 ```
 
@@ -22,6 +23,7 @@ Edit `.env` and set `ADMIN_PASSWORD` to a strong password.
 Start the service:
 
 ```bash
+docker pull ghcr.io/zj669/freebuff-reverse:latest
 docker compose up -d
 docker compose ps
 ```
@@ -36,72 +38,15 @@ Log in with the `ADMIN_PASSWORD` from `.env`.
 
 ## Pull-Only Deployment
 
-Use this path on a server that only needs to run the published image and does
-not need the source checkout.
-
-Create a deployment directory:
+Use the checked-in `docker-compose.yml` as the deployment file. On a server
+that only needs to run the published image, copy `docker-compose.yml` and
+`.env.example` from this repository into the deployment directory, then run:
 
 ```bash
-mkdir -p /opt/freebuff-reverse
 cd /opt/freebuff-reverse
-```
-
-Create `.env`:
-
-```bash
-cat > .env <<'EOF'
-ADMIN_PASSWORD=change-me-use-a-long-random-password
-FREEBUFF_REVERSE_PORT=30080
-FREEBUFF_REVERSE_DATA_DIR=./data
-TZ=Asia/Shanghai
-EOF
-```
-
-Create `docker-compose.yml`:
-
-```bash
-cat > docker-compose.yml <<'EOF'
-name: freebuff-reverse
-
-services:
-  freebuff-reverse:
-    image: ghcr.io/zj669/freebuff-reverse:latest
-    container_name: freebuff-reverse
-    restart: unless-stopped
-    environment:
-      LISTEN_ADDR: ":30080"
-      DB_PATH: "/data/freebuff-reverse.db"
-      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env before starting}"
-      SESSION_WAIT_ON_FULL: "${SESSION_WAIT_ON_FULL:-true}"
-      SESSION_CREATE_MAX_PARALLEL_GLOBAL: "${SESSION_CREATE_MAX_PARALLEL_GLOBAL:-128}"
-      SESSION_CREATE_MAX_PARALLEL_PER_KEY: "${SESSION_CREATE_MAX_PARALLEL_PER_KEY:-32}"
-      SESSION_CREATE_MAX_PARALLEL_PER_MODEL: "${SESSION_CREATE_MAX_PARALLEL_PER_MODEL:-32}"
-      SESSION_CREATE_MAX_PARALLEL_PER_GROUP: "${SESSION_CREATE_MAX_PARALLEL_PER_GROUP:-96}"
-      FREEBUFF_MODEL_MAX_ACCOUNT_RATIO: "${FREEBUFF_MODEL_MAX_ACCOUNT_RATIO:-0.35}"
-      FREEBUFF_MODEL_BURST_ACCOUNT_RATIO: "${FREEBUFF_MODEL_BURST_ACCOUNT_RATIO:-0.10}"
-      TRANSPORT_REQUEST_REUSE: "${TRANSPORT_REQUEST_REUSE:-false}"
-      FREEBUFF_TRANSPORT_REUSE: "${FREEBUFF_TRANSPORT_REUSE:-false}"
-      FREEBUFF_TRANSPORT_REUSE_SCOPE: "${FREEBUFF_TRANSPORT_REUSE_SCOPE:-}"
-      FREEBUFF_RUN_SETUP_MODE: "${FREEBUFF_RUN_SETUP_MODE:-session_reuse}"
-      FREEBUFF_SESSION_RUN_MAX_AGE_MS: "${FREEBUFF_SESSION_RUN_MAX_AGE_MS:-3600000}"
-      TZ: "${TZ:-Asia/Shanghai}"
-    ports:
-      - "${FREEBUFF_REVERSE_PORT:-30080}:30080"
-    volumes:
-      - "${FREEBUFF_REVERSE_DATA_DIR:-./data}:/data"
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:30080/"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 20s
-EOF
-```
-
-Pull and start:
-
-```bash
-docker compose pull
+cp .env.example .env
+# Edit .env and set ADMIN_PASSWORD before starting.
+docker pull ghcr.io/zj669/freebuff-reverse:latest
 docker compose up -d
 docker compose ps
 ```

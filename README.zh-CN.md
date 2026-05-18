@@ -173,9 +173,13 @@ quota 未知的账号。被低阶流量借用的高级账号会标记为可回�
 
 ### Docker 快速启动
 
-默认 Compose 文件直接使用 `ghcr.io/zj669/freebuff-reverse:latest`。
+仓库里的 `docker-compose.yml` 已经配置为使用
+`ghcr.io/zj669/freebuff-reverse:latest`。
+
+进入项目目录：
 
 ```bash
+cd /path/to/any-reverse
 cp .env.example .env
 ```
 
@@ -188,54 +192,13 @@ ADMIN_PASSWORD=change-me-use-a-long-random-password
 启动服务：
 
 ```bash
+docker pull ghcr.io/zj669/freebuff-reverse:latest
 docker compose up -d
 docker compose ps
 ```
 
-如果服务器上没有源码仓库，也可以直接拉取已发布镜像部署：
-
-```bash
-mkdir -p /opt/freebuff-reverse
-cd /opt/freebuff-reverse
-
-cat > .env <<'EOF'
-ADMIN_PASSWORD=change-me-use-a-long-random-password
-FREEBUFF_REVERSE_PORT=30080
-FREEBUFF_REVERSE_DATA_DIR=./data
-TZ=Asia/Shanghai
-EOF
-
-cat > docker-compose.yml <<'EOF'
-name: freebuff-reverse
-
-services:
-  freebuff-reverse:
-    image: ghcr.io/zj669/freebuff-reverse:latest
-    container_name: freebuff-reverse
-    restart: unless-stopped
-    environment:
-      LISTEN_ADDR: ":30080"
-      DB_PATH: "/data/freebuff-reverse.db"
-      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env before starting}"
-      TZ: "${TZ:-Asia/Shanghai}"
-    ports:
-      - "${FREEBUFF_REVERSE_PORT:-30080}:30080"
-    volumes:
-      - "${FREEBUFF_REVERSE_DATA_DIR:-./data}:/data"
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:30080/"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 20s
-EOF
-
-docker compose pull
-docker compose up -d
-docker compose ps
-```
-
-更完整的 pull-only 部署模板、运行参数和 digest 固定方式见
+如果部署目录不是源码目录，先把仓库里的 `docker-compose.yml` 和
+`.env.example` 复制到部署目录。更多运行参数和 digest 固定方式见
 [docs/deployment/docker.md](docs/deployment/docker.md#pull-only-deployment)。
 
 打开管理控制台：

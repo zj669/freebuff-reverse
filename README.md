@@ -189,65 +189,28 @@ For local development:
 
 ## Quick Start With Docker
 
-The default Compose file uses `ghcr.io/zj669/freebuff-reverse:latest`.
+The checked-in `docker-compose.yml` uses
+`ghcr.io/zj669/freebuff-reverse:latest`.
+
+From the project directory:
 
 ```bash
+cd /path/to/any-reverse
 cp .env.example .env
 ```
 
 Edit `.env` and set a strong `ADMIN_PASSWORD`.
 
 ```bash
+docker pull ghcr.io/zj669/freebuff-reverse:latest
 docker compose up -d
 docker compose ps
 ```
 
-For a server that does not have the source checkout, deploy the published
-image directly:
-
-```bash
-mkdir -p /opt/freebuff-reverse
-cd /opt/freebuff-reverse
-
-cat > .env <<'EOF'
-ADMIN_PASSWORD=change-me-use-a-long-random-password
-FREEBUFF_REVERSE_PORT=30080
-FREEBUFF_REVERSE_DATA_DIR=./data
-TZ=Asia/Shanghai
-EOF
-
-cat > docker-compose.yml <<'EOF'
-name: freebuff-reverse
-
-services:
-  freebuff-reverse:
-    image: ghcr.io/zj669/freebuff-reverse:latest
-    container_name: freebuff-reverse
-    restart: unless-stopped
-    environment:
-      LISTEN_ADDR: ":30080"
-      DB_PATH: "/data/freebuff-reverse.db"
-      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env before starting}"
-      TZ: "${TZ:-Asia/Shanghai}"
-    ports:
-      - "${FREEBUFF_REVERSE_PORT:-30080}:30080"
-    volumes:
-      - "${FREEBUFF_REVERSE_DATA_DIR:-./data}:/data"
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:30080/"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 20s
-EOF
-
-docker compose pull
-docker compose up -d
-docker compose ps
-```
-
-For the full pull-only deployment template, runtime knobs, and digest pinning,
-see [docs/deployment/docker.md](docs/deployment/docker.md#pull-only-deployment).
+If you deploy from a separate directory, copy this repository's
+`docker-compose.yml` and `.env.example` there first. For runtime knobs and
+digest pinning, see
+[docs/deployment/docker.md](docs/deployment/docker.md#pull-only-deployment).
 
 Open the admin console:
 
