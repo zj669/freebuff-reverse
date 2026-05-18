@@ -9,7 +9,7 @@ services:
       LISTEN_ADDR: ":30080"
       DB_PATH: "/data/freebuff-reverse.db"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env before starting}"
-      SESSION_WAIT_ON_FULL: "${SESSION_WAIT_ON_FULL:-false}"
+      SESSION_WAIT_ON_FULL: "${SESSION_WAIT_ON_FULL:-true}"
       FREEBUFF_AUTO_LOGIN_PYTHON: "python"
       FREEBUFF_AUTO_LOGIN_SCRIPT: "/app/scripts/freebuff_auto_login.py"
       FREEBUFF_AUTO_LOGIN_PROFILE_ROOT: "/data/freebuff-login-profiles"

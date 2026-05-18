@@ -53,7 +53,7 @@ to set `ADMIN_PASSWORD`.
 | `ADMIN_PASSWORD` | required | Admin UI login password. Do not use `admin` in production. |
 | `FREEBUFF_REVERSE_PORT` | `30080` | Host port mapped to container port `30080`. |
 | `FREEBUFF_REVERSE_DATA_DIR` | `./data` | Host directory mounted to `/data` inside the container. |
-| `SESSION_WAIT_ON_FULL` | `false` | Whether session acquisition waits when capacity is full. |
+| `SESSION_WAIT_ON_FULL` | `true` | Whether session acquisition waits when capacity is full. |
 | `TRANSPORT_REQUEST_REUSE` | `false` | Enables request-scoped transport reuse when set true. |
 | `FREEBUFF_TRANSPORT_REUSE` | `false` | FreeBuff-specific alias for request-scoped transport reuse. |
 | `FREEBUFF_TRANSPORT_REUSE_SCOPE` | empty | Set to `request` to enable request-scoped reuse. |

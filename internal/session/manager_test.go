@@ -164,6 +164,67 @@ func (tp *sessionTransport) defaultRespond(req *channels.OutboundRequest) *chann
 	return nil
 }
 
+type reclaimingAdapter struct {
+	id      string
+	once    sync.Once
+	started chan struct{}
+	release chan struct{}
+}
+
+func (a *reclaimingAdapter) ID() string { return a.id }
+func (a *reclaimingAdapter) InboundPathPrefix() string {
+	return "/channels/" + a.id
+}
+func (a *reclaimingAdapter) SessionPolicy() channels.SessionPolicy { return a }
+func (a *reclaimingAdapter) AuthFlow() channels.AuthFlow           { return nil }
+func (a *reclaimingAdapter) PrepareOutbound(context.Context, *channels.Lease, *channels.InboundRequest) (*channels.OutboundRequest, error) {
+	return nil, nil
+}
+func (a *reclaimingAdapter) ClassifyResponse(int, http.Header, []byte) channels.ResponseClass {
+	return channels.ClassOk
+}
+func (a *reclaimingAdapter) SelectionKey(in *channels.InboundRequest) string {
+	if in == nil {
+		return ""
+	}
+	return string(in.Body)
+}
+func (a *reclaimingAdapter) SessionTTL() time.Duration { return time.Hour }
+func (a *reclaimingAdapter) MaxSessionsPerAccount() int {
+	return 1
+}
+func (a *reclaimingAdapter) MaxConcurrentPerSession() int {
+	return 1
+}
+func (a *reclaimingAdapter) CreateSession(_ context.Context, _ channels.Account, key string, _ channels.Transport) (channels.State, error) {
+	return channels.State{"model": key}, nil
+}
+func (a *reclaimingAdapter) ClassifySessionHealth(channels.State, channels.ResponseClass) channels.Verdict {
+	return channels.VerdictHealthy
+}
+func (a *reclaimingAdapter) Heartbeat(context.Context, channels.Account, channels.State, channels.Transport) error {
+	return nil
+}
+func (a *reclaimingAdapter) CanReclaimSessionForRequest(state channels.State, in *channels.InboundRequest) bool {
+	return state.String("model") != a.SelectionKey(in)
+}
+func (a *reclaimingAdapter) ReclaimedSessionState(state channels.State) (channels.State, bool) {
+	return channels.State{"model": state.String("model"), "status": "ended"}, true
+}
+func (a *reclaimingAdapter) ReclaimSessionForRequest(ctx context.Context, _ channels.Account, state channels.State, in *channels.InboundRequest, _ channels.Transport) (channels.State, bool, error) {
+	if !a.CanReclaimSessionForRequest(state, in) {
+		return nil, false, nil
+	}
+	a.once.Do(func() { close(a.started) })
+	select {
+	case <-a.release:
+	case <-ctx.Done():
+		return nil, false, ctx.Err()
+	}
+	reclaimed, ok := a.ReclaimedSessionState(state)
+	return reclaimed, ok, nil
+}
+
 func TestManagerRetriesNextAccountWhenProviderMarksAccountUnavailable(t *testing.T) {
 	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-retry.db"))
 	if err != nil {
@@ -773,6 +834,91 @@ func TestManagerExpiresIdleFreeBuffUnlimitedSessionBeforeDifferentModel(t *testi
 	}
 	if got := recorder.events[1].State.String("freebuff_status"); got != "ended" {
 		t.Fatalf("reclaimed state status = %q, want ended", got)
+	}
+}
+
+func TestManagerDoesNotLeaseSessionWhileReclaiming(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-reclaiming-session.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	first := &accounts.Record{ChannelID: "demo", Name: "first", Credential: "token-1", Priority: 100, IsActive: true}
+	second := &accounts.Record{ChannelID: "demo", Name: "second", Credential: "token-2", Priority: 50, IsActive: true}
+	if err := repo.Create(first); err != nil {
+		t.Fatalf("create first account: %v", err)
+	}
+	if err := repo.Create(second); err != nil {
+		t.Fatalf("create second account: %v", err)
+	}
+
+	adapter := &reclaimingAdapter{
+		id:      "demo",
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	registry := channels.NewRegistry()
+	if err := registry.Register(adapter); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	manager := NewManager(registry, accounts.NewPool(repo), nil, Config{})
+
+	firstLease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{
+		ChannelID: "demo",
+		Body:      []byte("model-a"),
+	})
+	if err != nil {
+		t.Fatalf("acquire first model: %v", err)
+	}
+	reclaimingSessionID := firstLease.SessionID
+	firstLease.Release(channels.VerdictHealthy)
+
+	type acquireResult struct {
+		lease *channels.Lease
+		err   error
+	}
+	reclaimDone := make(chan acquireResult, 1)
+	go func() {
+		lease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{
+			ChannelID: "demo",
+			Body:      []byte("model-b"),
+		})
+		reclaimDone <- acquireResult{lease: lease, err: err}
+	}()
+
+	select {
+	case <-adapter.started:
+	case <-time.After(time.Second):
+		t.Fatal("reclaim did not start")
+	}
+
+	secondLease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{
+		ChannelID: "demo",
+		Body:      []byte("model-a"),
+	})
+	if err != nil {
+		t.Fatalf("acquire while reclaiming: %v", err)
+	}
+	defer secondLease.Release(channels.VerdictHealthy)
+	if secondLease.SessionID == reclaimingSessionID {
+		t.Fatalf("acquired reclaiming session %s", reclaimingSessionID)
+	}
+
+	close(adapter.release)
+	var reclaimed acquireResult
+	select {
+	case reclaimed = <-reclaimDone:
+	case <-time.After(time.Second):
+		t.Fatal("reclaiming acquire did not finish")
+	}
+	if reclaimed.err != nil {
+		t.Fatalf("reclaiming acquire: %v", reclaimed.err)
+	}
+	defer reclaimed.lease.Release(channels.VerdictHealthy)
+	if reclaimed.lease.SessionID == reclaimingSessionID {
+		t.Fatalf("reclaiming acquire reused expired session %s", reclaimingSessionID)
 	}
 }
 

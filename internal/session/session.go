@@ -66,8 +66,34 @@ func (s *Session) isHealthy() bool {
 	return Health(s.health.Load()) == HealthHealthy
 }
 
+func (s *Session) beginRefresh() bool {
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+	if Health(s.health.Load()) != HealthHealthy || s.inFlight != 0 {
+		return false
+	}
+	s.health.Store(int32(HealthRefreshing))
+	s.notifyLimitChangedLocked()
+	return true
+}
+
+func (s *Session) restoreHealthyFromRefreshing() bool {
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+	if Health(s.health.Load()) != HealthRefreshing {
+		return false
+	}
+	s.health.Store(int32(HealthHealthy))
+	s.notifyLimitChangedLocked()
+	return true
+}
+
 func (s *Session) tryAcquire() bool {
 	s.limitMu.Lock()
+	if Health(s.health.Load()) != HealthHealthy {
+		s.limitMu.Unlock()
+		return false
+	}
 	if s.inFlight >= s.maxConcurrency {
 		s.limitMu.Unlock()
 		return false
@@ -81,6 +107,10 @@ func (s *Session) tryAcquire() bool {
 func (s *Session) acquireCtx(ctx context.Context) error {
 	for {
 		s.limitMu.Lock()
+		if Health(s.health.Load()) != HealthHealthy {
+			s.limitMu.Unlock()
+			return ErrNoCapacity
+		}
 		if s.inFlight < s.maxConcurrency {
 			s.inFlight++
 			s.limitMu.Unlock()
@@ -146,7 +176,14 @@ func (s *Session) notifyLimitChangedLocked() {
 }
 
 func (s *Session) markExpired() bool {
-	return s.health.CompareAndSwap(int32(HealthHealthy), int32(HealthExpired))
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+	if Health(s.health.Load()) == HealthExpired {
+		return false
+	}
+	s.health.Store(int32(HealthExpired))
+	s.notifyLimitChangedLocked()
+	return true
 }
 
 func (s *Session) fireOnExpire() {

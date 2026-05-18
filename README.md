@@ -313,7 +313,7 @@ The Docker path is configured through `.env` and `docker-compose.yml`.
 | `ADMIN_PASSWORD` | required in Compose | Admin console password. Use a strong value. |
 | `FREEBUFF_REVERSE_PORT` | `30080` | Host port mapped to the gateway. |
 | `FREEBUFF_REVERSE_DATA_DIR` | `./data` | Host-mounted persistent data directory. |
-| `SESSION_WAIT_ON_FULL` | `false` | Wait for session capacity instead of rejecting immediately. |
+| `SESSION_WAIT_ON_FULL` | `true` | Wait for session capacity instead of rejecting immediately. |
 | `TRANSPORT_REQUEST_REUSE` | `false` | Enables request-scoped transport reuse. |
 | `FREEBUFF_TRANSPORT_REUSE` | `false` | FreeBuff-specific transport reuse toggle. |
 | `FREEBUFF_TRANSPORT_REUSE_SCOPE` | empty | Set to `request` for request-scoped transport reuse. |

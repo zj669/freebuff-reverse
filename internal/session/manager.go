@@ -504,17 +504,27 @@ func (m *Manager) expireReclaimableIdleSessions(ctx context.Context, adapter cha
 			continue
 		}
 		if reclaimer.CanReclaimSessionForRequest(s.State, in) {
+			if !s.beginRefresh() {
+				continue
+			}
+			if s.inFlightCount() != 0 {
+				s.restoreHealthyFromRefreshing()
+				continue
+			}
 			state, ok, err := m.reclaimSessionState(ctx, executor, reclaimer, s, in)
 			if err != nil {
+				s.restoreHealthyFromRefreshing()
 				if errors.Is(err, channels.ErrAccountUnavailable) {
 					continue
 				}
 				return err
 			}
 			if !ok {
+				s.restoreHealthyFromRefreshing()
 				continue
 			}
 			if err := m.recordSessionStateWithState(ctx, s, state); err != nil {
+				m.expire(s)
 				return err
 			}
 			m.expire(s)

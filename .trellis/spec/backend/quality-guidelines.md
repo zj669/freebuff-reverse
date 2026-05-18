@@ -151,6 +151,91 @@ if s.tryAcquire() {
 rememberWaitableOnlyAfterAllImmediateCandidatesAreChecked(s)
 ```
 
+### 1b. Provider-owned session reclaim must reserve the local session first
+
+#### 1. Scope / Trigger
+
+- Trigger: changing `internal/session/manager.go`, `internal/session/session.go`, provider reclaim hooks, or any logic that releases/replaces an upstream provider session while local requests may still acquire leases.
+- Applies to FreeBuff unlimited-session reclaim and any future provider where one local session maps to a remote session/resource that can be deleted or replaced.
+
+#### 2. Signatures
+
+```go
+func (m *Manager) expireReclaimableIdleSessions(ctx context.Context, adapter channels.ChannelAdapter, in *channels.InboundRequest) error
+
+type SessionReclaimPolicy interface {
+    CanReclaimSessionForRequest(state State, in *InboundRequest) bool
+    ReclaimedSessionState(state State) (State, bool)
+}
+
+type SessionReclaimExecutor interface {
+    ReclaimSessionForRequest(ctx context.Context, acc Account, state State, in *InboundRequest, tp Transport) (State, bool, error)
+}
+```
+
+#### 3. Contracts
+
+- Before a provider-owned reclaim performs I/O such as `DELETE /session`, the manager must atomically move the local session out of the healthy/acquirable state, for example `Healthy -> Refreshing`.
+- `candidateSessions` and all acquire paths must lease only healthy sessions. A refreshing session is visible for diagnostics but unavailable for new leases.
+- The `Healthy -> Refreshing` reservation must be synchronized with `tryAcquire` / `acquireCtx` and the in-flight counter. A stale candidate slice must still fail at the final lease acquisition step once the session is refreshing.
+- After marking a session refreshing, re-check `inFlight == 0` before calling the provider. If in-flight work appears, restore the session to healthy and skip reclaim.
+- If provider reclaim returns no-op or an account-unavailable error before deleting the upstream resource, restore the session to healthy.
+- If provider reclaim confirms the upstream resource was released, do not restore the local session to healthy. Record ended state when possible, then expire the local session so account slots and provider runtime are released.
+- Do not hold `Manager` or `Session` mutexes across provider I/O. Hold the `Session` limit mutex only long enough to reserve or restore health state and read/update in-flight counters.
+
+#### 4. Validation & Error Matrix
+
+| Condition | Required behavior |
+|---|---|
+| Session is already full or has in-flight work | Do not reclaim; leave existing leases alone. |
+| Session becomes in-flight after initial idle check | Restore `Refreshing -> Healthy` and skip reclaim. |
+| Concurrent acquire races with reclaim | Acquire must not lease the refreshing session; it may create another eligible session/account or return capacity. |
+| Provider reclaim returns `ok=false` | Restore the local session to healthy. |
+| Provider reclaim returns `channels.ErrAccountUnavailable` before release | Restore healthy and continue to other candidates. |
+| Provider release succeeds but state recording fails | Expire the local session before returning the error; never leave a healthy local session pointing at a released upstream resource. |
+| Reclaim succeeds | Record provider ended state, expire the local session, release the account slot, and finalize provider runtime. |
+
+#### 5. Good / Base / Bad Cases
+
+- Good: a `deepseek` request marks an idle `minimax` FreeBuff session refreshing before releasing it upstream, so concurrent `minimax` traffic cannot reuse the soon-to-be-deleted instance id.
+- Base: no concurrent request arrives; reclaim records ended state and creates the requested replacement session.
+- Bad: code checks `inFlight == 0`, performs provider `DELETE`, and only later expires the local session. A concurrent request can acquire the stale lease and receive upstream `waiting_room_required`.
+
+#### 6. Tests Required
+
+- Session unit test proving `Refreshing` is not healthy and can transition to expired.
+- Session unit test proving `beginRefresh` fails while work is in flight, then blocks both `tryAcquire` and `acquireCtx` after reserving the idle session.
+- Manager regression test where one goroutine blocks inside provider reclaim while another acquire for the old model runs; the second acquire must not receive the reclaiming session id.
+- Existing reclaim failure tests must continue to prove failed provider release does not record ended state or drop the old session.
+
+#### 7. Wrong vs Correct
+
+#### Wrong
+
+```go
+if s.inFlightCount() == 0 && reclaimer.CanReclaimSessionForRequest(s.State, in) {
+    state, ok, err := reclaimSessionState(ctx, s)
+    if ok {
+        m.expire(s)
+    }
+}
+```
+
+#### Correct
+
+```go
+if !s.beginRefresh() {
+    return
+}
+if s.inFlightCount() != 0 {
+    s.restoreHealthyFromRefreshing()
+    return
+}
+state, ok, err := reclaimSessionState(ctx, s)
+// restore only if the provider did not release the upstream resource;
+// otherwise record ended state and expire the local session.
+```
+
 ### 2. Resource reservation with rollback
 
 When a function reserves multiple resources (pool slot + session create), any failure after a successful reservation **must** release every earlier reservation before returning. Use the named-callback pattern, not `defer` — `defer` would run on success too:

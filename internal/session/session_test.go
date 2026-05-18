@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -74,6 +75,48 @@ func TestSessionAcquireCtxCancelsWhileFull(t *testing.T) {
 	cancel()
 	if err := s.acquireCtx(ctx); err == nil {
 		t.Fatal("expected context cancellation")
+	}
+}
+
+func TestSessionRefreshingStateBlocksCandidatesAndCanExpire(t *testing.T) {
+	s := newSession("s1", "demo", "acc1", "key", channels.State{}, time.Hour, 1, false, nil)
+	if !s.isHealthy() {
+		t.Fatal("new session should be healthy")
+	}
+	if !s.beginRefresh() {
+		t.Fatal("begin refresh failed")
+	}
+	if s.isHealthy() {
+		t.Fatal("refreshing session should not be healthy")
+	}
+	if !s.markExpired() {
+		t.Fatal("refreshing session should expire")
+	}
+	if s.restoreHealthyFromRefreshing() {
+		t.Fatal("expired session should not restore to healthy")
+	}
+	if s.markExpired() {
+		t.Fatal("expired session should not expire twice")
+	}
+}
+
+func TestSessionRefreshReservationBlocksStaleCandidateAcquire(t *testing.T) {
+	s := newSession("s1", "demo", "acc1", "key", channels.State{}, time.Hour, 1, true, nil)
+	if !s.tryAcquire() {
+		t.Fatal("initial acquire failed")
+	}
+	if s.beginRefresh() {
+		t.Fatal("refresh should not start while a request is in flight")
+	}
+	s.releaseSem()
+	if !s.beginRefresh() {
+		t.Fatal("refresh should reserve an idle session")
+	}
+	if s.tryAcquire() {
+		t.Fatal("tryAcquire should reject a stale refreshing candidate")
+	}
+	if err := s.acquireCtx(context.Background()); !errors.Is(err, ErrNoCapacity) {
+		t.Fatalf("acquireCtx err = %v, want ErrNoCapacity", err)
 	}
 }
 
