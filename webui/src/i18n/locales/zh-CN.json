@@ -595,6 +595,8 @@
       "deleted": "账号已删除",
       "githubAutoSubmitted": "自动登录已在后台开始",
       "githubAutoImported": "自动登录完成：导入 {{imported}} 个，失败 {{failed}} 个",
+      "githubProtocolSubmitted": "协议登录已在后台开始",
+      "githubProtocolImported": "协议登录完成：导入 {{imported}} 个，失败 {{failed}} 个",
       "fetchError": "拉取账号列表失败",
       "deleteError": "删除账号失败"
     },
@@ -638,7 +640,8 @@
       "authMethod": {
         "credential": "凭据",
         "github": "GitHub",
-        "github_auto": "GitHub 自动登录"
+        "github_auto": "GitHub 自动登录",
+        "github_protocol": "GitHub 协议登录"
       },
       "credentialImport": {
         "dropTitle": "拖入凭证文件或点击选择",
@@ -663,6 +666,23 @@
         "result": "导入 {{imported}} 个，失败 {{failed}} 个",
         "jobId": "任务 ID，可在设置的系统日志中筛选：",
         "jobError": "自动登录失败：{{error}}",
+        "error": {
+          "fileType": "仅支持 .txt 文件",
+          "fileRead": "文件读取失败"
+        }
+      },
+      "githubProtocol": {
+        "dropTitle": "拖入 GitHub 凭证文件或点击选择",
+        "dropHint": "每行一个 github_user----github_password----totp_secret",
+        "manualLabel": "GitHub 凭证",
+        "placeholder": "github_user----github_password----totp_secret\nanother_user----another_password----another_totp_secret",
+        "hint": "协议路径直接执行 FreeBuff GitHub OAuth 表单和 TOTP 流程，只写入 FreeBuff Token；GitHub 密码和 TOTP seed 不会保存。",
+        "action": "开始协议登录",
+        "runningAction": "协议登录中",
+        "pending": "后台协议登录进行中",
+        "result": "导入 {{imported}} 个，失败 {{failed}} 个",
+        "jobId": "任务 ID，可在设置的系统日志中筛选：",
+        "jobError": "协议登录失败：{{error}}",
         "error": {
           "fileType": "仅支持 .txt 文件",
           "fileRead": "文件读取失败"

@@ -15,7 +15,7 @@ const (
 	systemLogMetadataMaxBytes = 500
 )
 
-var systemLogSensitiveQueryRE = regexp.MustCompile(`(?i)([?&](?:auth_code|code|token|authToken|fingerprintHash)=)[^&\s"']+`)
+var systemLogSensitiveQueryRE = regexp.MustCompile(`(?i)([?&](?:auth_code|code|state|token|authToken|fingerprintHash)=)[^&\s"']+`)
 
 func (h *AdminHandler) ListSystemLogs(w http.ResponseWriter, r *http.Request) {
 	if h.systemLogs == nil {

@@ -217,12 +217,16 @@ function GitHubAutoLoginPanel({
   const notify = useNotificationsStore((s) => s.notify);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
+  const textKey =
+    method.id === 'github_protocol' || method.credential_input_mode === 'github_protocol'
+      ? 'githubProtocol'
+      : 'githubAuto';
 
   const readFile = async (file: File) => {
     if (!isAcceptedTextCredentialFile(file)) {
       notify({
         kind: 'error',
-        message: t('accounts.form.githubAuto.error.fileType'),
+        message: t(`accounts.form.${textKey}.error.fileType`),
       });
       return;
     }
@@ -231,7 +235,7 @@ function GitHubAutoLoginPanel({
     } catch {
       notify({
         kind: 'error',
-        message: t('accounts.form.githubAuto.error.fileRead'),
+        message: t(`accounts.form.${textKey}.error.fileRead`),
       });
     } finally {
       if (fileInputRef.current) {
@@ -278,12 +282,12 @@ function GitHubAutoLoginPanel({
         onDrop={handleDrop}
       >
         <span className={styles.credentialDropTitle}>
-          {t('accounts.form.githubAuto.dropTitle', {
+          {t(`accounts.form.${textKey}.dropTitle`, {
             defaultValue: method.credential_drop_title,
           })}
         </span>
         <span className={styles.credentialDropHint}>
-          {t('accounts.form.githubAuto.dropHint', {
+          {t(`accounts.form.${textKey}.dropHint`, {
             defaultValue: method.credential_drop_hint,
           })}
         </span>
@@ -291,21 +295,21 @@ function GitHubAutoLoginPanel({
 
       <div className={styles.row}>
         <label className={styles.label} htmlFor="account-github-auto-credentials">
-          {t('accounts.form.githubAuto.manualLabel')}
+          {t(`accounts.form.${textKey}.manualLabel`)}
         </label>
         <textarea
           id="account-github-auto-credentials"
           className={styles.credentialImportTextarea}
           value={value}
           disabled={disabled}
-          placeholder={t('accounts.form.githubAuto.placeholder', {
+          placeholder={t(`accounts.form.${textKey}.placeholder`, {
             defaultValue: method.credential_placeholder,
           })}
           spellCheck={false}
           onChange={(e) => onChange(e.target.value)}
         />
         <span className={styles.loginHint}>
-          {t('accounts.form.githubAuto.hint', {
+          {t(`accounts.form.${textKey}.hint`, {
             defaultValue: method.credential_import_hint,
           })}
         </span>
@@ -316,20 +320,20 @@ function GitHubAutoLoginPanel({
         <div className={styles.githubAutoResult}>
           <span>
             {result.completed
-              ? t('accounts.form.githubAuto.result', {
+              ? t(`accounts.form.${textKey}.result`, {
                   imported: result.imported.length,
                   failed: result.failures.length,
                 })
-              : t('accounts.form.githubAuto.pending')}
+              : t(`accounts.form.${textKey}.pending`)}
           </span>
           {result.error && (
             <span className={styles.error}>
-              {t('accounts.form.githubAuto.jobError', { error: result.error })}
+              {t(`accounts.form.${textKey}.jobError`, { error: result.error })}
             </span>
           )}
           {result.job_id && (
             <span className={styles.githubAutoJobID}>
-              {t('accounts.form.githubAuto.jobId')}
+              {t(`accounts.form.${textKey}.jobId`)}
               <code>{result.job_id}</code>
             </span>
           )}
@@ -355,8 +359,8 @@ function GitHubAutoLoginPanel({
           onClick={onSubmit}
         >
           {running
-            ? t('accounts.form.githubAuto.runningAction')
-            : t('accounts.form.githubAuto.action')}
+            ? t(`accounts.form.${textKey}.runningAction`)
+            : t(`accounts.form.${textKey}.action`)}
         </Button>
       </div>
     </div>
@@ -412,13 +416,19 @@ export function AccountFormDialog({
     !editing &&
     selectedAuthMethod.kind === 'credential' &&
     selectedAuthMethod.credential_input_mode === 'import';
-  const githubAutoMode =
+  const githubCredentialLoginMode =
     !editing &&
     selectedAuthMethod.kind === 'credential' &&
-    selectedAuthMethod.credential_input_mode === 'github_auto';
+    (selectedAuthMethod.credential_input_mode === 'github_auto' ||
+      selectedAuthMethod.credential_input_mode === 'github_protocol');
+  const githubProtocolMode =
+    selectedAuthMethod.id === 'github_protocol' ||
+    selectedAuthMethod.credential_input_mode === 'github_protocol';
   const showAdvancedFields = !!editing;
-  const showCredential = !!editing || (!externalMode && !credentialImportMode && !githubAutoMode);
-  const showName = !!editing || (!externalMode && !credentialImportMode && !githubAutoMode);
+  const showCredential =
+    !!editing || (!externalMode && !credentialImportMode && !githubCredentialLoginMode);
+  const showName =
+    !!editing || (!externalMode && !credentialImportMode && !githubCredentialLoginMode);
   const showMetadata = !!editing;
   const isFreeBuffAccount = (values.channel_id || fixedChannelId) === FREEBUFF_CHANNEL_ID;
   const showProxySelector = isFreeBuffAccount && !externalMode;
@@ -494,7 +504,7 @@ export function AccountFormDialog({
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (submitting) return;
-    if (externalMode || githubAutoMode) return;
+    if (externalMode || githubCredentialLoginMode) return;
 
     if (showMetadata && !parsedMetadata.ok) {
       setErrors({ metadata: parsedMetadata.error });
@@ -533,20 +543,26 @@ export function AccountFormDialog({
 
   const finishGitHubAutoLogin = (result: FreeBuffGitHubAutoLoginResult) => {
     const notify = useNotificationsStore.getState().notify;
+    const notifyKey = githubProtocolMode ? 'githubProtocol' : 'githubAuto';
     if (result.error) {
       notify({
         kind: 'error',
-        message: t('accounts.form.githubAuto.jobError', { error: result.error }),
+        message: t(`accounts.form.${notifyKey}.jobError`, { error: result.error }),
         timeoutMs: 8000,
       });
       return;
     }
     notify({
       kind: result.failures.length > 0 ? 'warn' : 'success',
-      message: t('accounts.notify.githubAutoImported', {
-        imported: result.imported.length,
-        failed: result.failures.length,
-      }),
+      message: t(
+        githubProtocolMode
+          ? 'accounts.notify.githubProtocolImported'
+          : 'accounts.notify.githubAutoImported',
+        {
+          imported: result.imported.length,
+          failed: result.failures.length,
+        }
+      ),
       timeoutMs: result.failures.length > 0 ? 8000 : 5000,
     });
     if (result.imported.length > 0) {
@@ -563,7 +579,9 @@ export function AccountFormDialog({
       while (githubAutoPollTokenRef.current === token) {
         await wait(githubAutoPollIntervalMs);
         if (githubAutoPollTokenRef.current !== token) return;
-        const result = await useAccountsStore.getState().githubAutoLoginStatus(jobID);
+        const result = githubProtocolMode
+          ? await useAccountsStore.getState().githubProtocolLoginStatus(jobID)
+          : await useAccountsStore.getState().githubAutoLoginStatus(jobID);
         if (githubAutoPollTokenRef.current !== token) return;
         setGithubAutoResult(result);
         if (result.completed) {
@@ -603,10 +621,17 @@ export function AccountFormDialog({
     const notify = useNotificationsStore.getState().notify;
     setSubmitting(true);
     try {
-      const result = await useAccountsStore.getState().githubAutoLogin({
-        credentials: values.credential,
-        proxy_id: values.proxy_id.trim(),
-      });
+      const result = githubProtocolMode
+        ? await useAccountsStore.getState().githubProtocolLogin({
+            credentials: values.credential,
+            method_id: 'github_protocol',
+            proxy_id: values.proxy_id.trim(),
+          })
+        : await useAccountsStore.getState().githubAutoLogin({
+            credentials: values.credential,
+            method_id: 'github_auto',
+            proxy_id: values.proxy_id.trim(),
+          });
       setGithubAutoResult(result);
       if (result.job_id && !result.completed) {
         const token = githubAutoPollTokenRef.current + 1;
@@ -614,7 +639,11 @@ export function AccountFormDialog({
         setGithubAutoPollingJobID(result.job_id);
         notify({
           kind: 'info',
-          message: t('accounts.notify.githubAutoSubmitted'),
+          message: t(
+            githubProtocolMode
+              ? 'accounts.notify.githubProtocolSubmitted'
+              : 'accounts.notify.githubAutoSubmitted'
+          ),
         });
         void pollGitHubAutoLogin(result.job_id, token);
         return;
@@ -640,7 +669,7 @@ export function AccountFormDialog({
           <Button type="button" onClick={closeDialog} disabled={submitting}>
             {t('common.cancel')}
           </Button>
-          {!externalMode && !githubAutoMode && (
+          {!externalMode && !githubCredentialLoginMode && (
             <Button type="submit" form="account-form" variant="primary" loading={submitting}>
               {editing
                 ? t('common.save')
@@ -714,7 +743,7 @@ export function AccountFormDialog({
           />
         )}
 
-        {githubAutoMode ? (
+        {githubCredentialLoginMode ? (
           <GitHubAutoLoginPanel
             value={values.credential}
             method={selectedAuthMethod}

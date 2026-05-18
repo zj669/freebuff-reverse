@@ -64,6 +64,18 @@ func (a *Adapter) AccountAuthMethods() []channels.AccountAuthMethod {
 			CredentialDropTitle:   "Drop GitHub credential file or click to select",
 			CredentialDropHint:    "One github_user----github_password----totp_secret per line",
 		},
+		{
+			ID:                    freebuffGitHubProtocolMethodID,
+			Label:                 "GitHub Protocol",
+			Description:           "Batch login FreeBuff with the protocol-level GitHub password and TOTP flow",
+			Kind:                  channels.AccountAuthKindCredential,
+			RequiresCredential:    true,
+			CredentialInputMode:   channels.AccountCredentialInputModeGitHubProtocol,
+			CredentialPlaceholder: "github_user----github_password----totp_secret",
+			CredentialImportHint:  "Paste one GitHub credential triple per line. The protocol path sends credentials only at runtime and stores only the FreeBuff token.",
+			CredentialDropTitle:   "Drop GitHub credential file or click to select",
+			CredentialDropHint:    "One github_user----github_password----totp_secret per line",
+		},
 	}
 }
 
@@ -154,6 +166,10 @@ func (a *Adapter) CompleteAccountLogin(_ context.Context, _ string, _ channels.A
 }
 
 func (a *Adapter) startGitHubLogin(ctx context.Context, tp channels.Transport) (*channels.AccountLoginStartResult, error) {
+	return a.startGitHubLoginWithProfile(ctx, tp, channels.TransportProfile{})
+}
+
+func (a *Adapter) startGitHubLoginWithProfile(ctx context.Context, tp channels.Transport, profile channels.TransportProfile) (*channels.AccountLoginStartResult, error) {
 	fingerprintID, err := newFingerprintID()
 	if err != nil {
 		return nil, err
@@ -168,7 +184,7 @@ func (a *Adapter) startGitHubLogin(ctx context.Context, tp channels.Transport) (
 		Headers:          freebuffLoginHeaders(true),
 		Body:             payload,
 		Timeout:          30 * time.Second,
-		TransportProfile: freebuffLoginTransportProfile(true),
+		TransportProfile: mergeFreeBuffProxyProfile(freebuffLoginTransportProfile(true), profile),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("freebuff: start login: %w", err)
@@ -209,6 +225,10 @@ func (a *Adapter) startGitHubLogin(ctx context.Context, tp channels.Transport) (
 }
 
 func (a *Adapter) pollGitHubLogin(ctx context.Context, sessionID string, tp channels.Transport) (*channels.AccountLoginResult, error) {
+	return a.pollGitHubLoginWithProfile(ctx, sessionID, tp, channels.TransportProfile{})
+}
+
+func (a *Adapter) pollGitHubLoginWithProfile(ctx context.Context, sessionID string, tp channels.Transport, profile channels.TransportProfile) (*channels.AccountLoginResult, error) {
 	session, ok := a.loginSession(sessionID)
 	if !ok {
 		return nil, fmt.Errorf("freebuff: login session not found")
@@ -222,7 +242,7 @@ func (a *Adapter) pollGitHubLogin(ctx context.Context, sessionID string, tp chan
 		URL:              a.loginStatusURL(session),
 		Headers:          freebuffLoginHeaders(false),
 		Timeout:          30 * time.Second,
-		TransportProfile: freebuffLoginTransportProfile(false),
+		TransportProfile: mergeFreeBuffProxyProfile(freebuffLoginTransportProfile(false), profile),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("freebuff: poll login: %w", err)

@@ -12,7 +12,7 @@ export interface AccountAuthMethod {
   completion_mode?: AccountLoginCompletionMode;
   requires_credential: boolean;
   callback_placeholder?: string;
-  credential_input_mode?: 'import' | 'github_auto';
+  credential_input_mode?: 'import' | 'github_auto' | 'github_protocol';
   credential_placeholder?: string;
   credential_import_hint?: string;
   credential_drop_title?: string;

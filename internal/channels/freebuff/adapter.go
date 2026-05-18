@@ -24,6 +24,7 @@ const (
 
 	defaultBaseURL     = "https://www.codebuff.com"
 	defaultAuthBaseURL = "https://freebuff.com"
+	defaultGitHubURL   = "https://github.com"
 	userAgent          = "freebuff-reverse/freebuff"
 
 	agentID = "base2-free"
@@ -67,6 +68,7 @@ type Option func(*Adapter)
 type Adapter struct {
 	baseURL     string
 	authBaseURL string
+	githubURL   string
 	sessionTTL  time.Duration
 
 	mu               sync.Mutex
@@ -103,6 +105,7 @@ func New(opts ...Option) *Adapter {
 	a := &Adapter{
 		baseURL:          defaultBaseURL,
 		authBaseURL:      defaultAuthBaseURL,
+		githubURL:        defaultGitHubURL,
 		sessionTTL:       time.Hour,
 		runtimes:         make(map[string]runtime),
 		loginSessions:    make(map[string]accountLoginSession),
@@ -129,6 +132,14 @@ func WithAuthBaseURL(raw string) Option {
 	return func(a *Adapter) {
 		if normalized := normalizeBaseURL(raw); normalized != "" {
 			a.authBaseURL = normalized
+		}
+	}
+}
+
+func WithGitHubBaseURL(raw string) Option {
+	return func(a *Adapter) {
+		if normalized := normalizeBaseURL(raw); normalized != "" {
+			a.githubURL = normalized
 		}
 	}
 }

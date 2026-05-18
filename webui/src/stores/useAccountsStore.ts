@@ -31,6 +31,10 @@ interface AccountsState {
   ) => Promise<AccountLoginPollResult>;
   githubAutoLogin: (input: FreeBuffGitHubAutoLoginInput) => Promise<FreeBuffGitHubAutoLoginResult>;
   githubAutoLoginStatus: (jobID: string) => Promise<FreeBuffGitHubAutoLoginResult>;
+  githubProtocolLogin: (
+    input: FreeBuffGitHubAutoLoginInput
+  ) => Promise<FreeBuffGitHubAutoLoginResult>;
+  githubProtocolLoginStatus: (jobID: string) => Promise<FreeBuffGitHubAutoLoginResult>;
   batchUpdate: (input: BatchAccountInput) => Promise<BatchAccountResult>;
   update: (id: string, input: Partial<AccountInput>) => Promise<Account>;
   remove: (id: string) => Promise<void>;
@@ -101,6 +105,18 @@ export const useAccountsStore = create<AccountsState>((set, get) => ({
 
   githubAutoLoginStatus: async (jobID) => {
     const result = await freebuffApi.githubAutoLoginStatus(jobID);
+    set({ list: upsertFreeBuffAutoLoginAccounts(get().list, result) });
+    return result;
+  },
+
+  githubProtocolLogin: async (input) => {
+    const result = await freebuffApi.githubProtocolLogin(input);
+    set({ list: upsertFreeBuffAutoLoginAccounts(get().list, result) });
+    return result;
+  },
+
+  githubProtocolLoginStatus: async (jobID) => {
+    const result = await freebuffApi.githubProtocolLoginStatus(jobID);
     set({ list: upsertFreeBuffAutoLoginAccounts(get().list, result) });
     return result;
   },

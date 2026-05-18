@@ -53,4 +53,13 @@ export const freebuffApi = {
     apiClient.get<FreeBuffGitHubAutoLoginResult>(
       `/api/admin/freebuff/accounts/github-auto-login/${encodeURIComponent(jobID)}`
     ),
+  githubProtocolLogin: (input: FreeBuffGitHubAutoLoginInput) =>
+    apiClient.post<FreeBuffGitHubAutoLoginResult>(
+      '/api/admin/freebuff/accounts/github-protocol-login',
+      input
+    ),
+  githubProtocolLoginStatus: (jobID: string) =>
+    apiClient.get<FreeBuffGitHubAutoLoginResult>(
+      `/api/admin/freebuff/accounts/github-protocol-login/${encodeURIComponent(jobID)}`
+    ),
 };

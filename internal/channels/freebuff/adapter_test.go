@@ -19,10 +19,11 @@ import (
 )
 
 type recordedRequest struct {
-	Method  string
-	URL     string
-	Headers http.Header
-	Body    []byte
+	Method           string
+	URL              string
+	Headers          http.Header
+	Body             []byte
+	TransportProfile channels.TransportProfile
 }
 
 type lockedBuffer struct {
@@ -76,10 +77,11 @@ func (tp *sequenceTransport) Do(_ context.Context, req *channels.OutboundRequest
 	tp.mu.Lock()
 	idx := len(tp.requests)
 	tp.requests = append(tp.requests, recordedRequest{
-		Method:  req.Method,
-		URL:     req.URL,
-		Headers: req.Headers.Clone(),
-		Body:    append([]byte(nil), req.Body...),
+		Method:           req.Method,
+		URL:              req.URL,
+		Headers:          req.Headers.Clone(),
+		Body:             append([]byte(nil), req.Body...),
+		TransportProfile: req.TransportProfile,
 	})
 	tp.mu.Unlock()
 	resp, err := tp.respond(req, idx)
@@ -1914,8 +1916,8 @@ func TestTokenUsage(t *testing.T) {
 func TestAccountAuthMethodsExposeCredentialAndGitHub(t *testing.T) {
 	a := New()
 	methods := a.AccountAuthMethods()
-	if len(methods) != 3 {
-		t.Fatalf("method count = %d, want 3", len(methods))
+	if len(methods) != 4 {
+		t.Fatalf("method count = %d, want 4", len(methods))
 	}
 	if methods[0].ID != "credential" || !methods[0].RequiresCredential || methods[0].CredentialInputMode != channels.AccountCredentialInputModeImport {
 		t.Fatalf("unexpected credential method: %+v", methods[0])
@@ -1925,6 +1927,9 @@ func TestAccountAuthMethodsExposeCredentialAndGitHub(t *testing.T) {
 	}
 	if methods[2].ID != "github_auto" || !methods[2].RequiresCredential || methods[2].CredentialInputMode != channels.AccountCredentialInputModeGitHubAuto {
 		t.Fatalf("unexpected github auto method: %+v", methods[2])
+	}
+	if methods[3].ID != "github_protocol" || !methods[3].RequiresCredential || methods[3].CredentialInputMode != channels.AccountCredentialInputModeGitHubProtocol {
+		t.Fatalf("unexpected github protocol method: %+v", methods[3])
 	}
 }
 

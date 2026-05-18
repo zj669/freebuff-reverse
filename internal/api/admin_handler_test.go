@@ -33,6 +33,11 @@ type fakeCredentialImportAdapter struct {
 	schedulerAccounts  int
 	schedulerSessions  int
 	schedulerReq       channels.SchedulerSnapshotRequest
+	protocolResult     *channels.AccountCredentialImport
+	protocolErr        error
+	protocolCalls      int
+	protocolRaw        []string
+	protocolProfiles   []channels.TransportProfile
 }
 
 type fakeTransport struct{}
@@ -112,6 +117,32 @@ func (a *fakeCredentialImportAdapter) ImportAccountCredential(raw string) (*chan
 		},
 	}, nil
 }
+
+func (a *fakeCredentialImportAdapter) RunGitHubProtocolLogin(_ context.Context, raw string, _ channels.Transport, profile channels.TransportProfile) (*channels.AccountCredentialImport, error) {
+	a.protocolCalls++
+	a.protocolRaw = append(a.protocolRaw, raw)
+	a.protocolProfiles = append(a.protocolProfiles, profile)
+	if a.protocolErr != nil {
+		return nil, a.protocolErr
+	}
+	if a.protocolResult != nil {
+		return a.protocolResult, nil
+	}
+	return &channels.AccountCredentialImport{
+		Name:       "Protocol User",
+		Credential: "protocol-token",
+		Metadata:   map[string]any{"freebuff_user_id": "protocol-user"},
+	}, nil
+}
+
+type fakeProtocolStatusError struct {
+	status string
+	msg    string
+}
+
+func (e fakeProtocolStatusError) Error() string { return e.msg }
+
+func (e fakeProtocolStatusError) ProtocolLoginStatus() string { return e.status }
 
 func TestListFreeBuffModelsReturnsCatalog(t *testing.T) {
 	registry := channels.NewRegistry()
@@ -854,6 +885,304 @@ printf '{"status":"ok","imported":[{"username":"ada","account_id":"acc-auto-1","
 	}
 	if string(stdinBytes) != credentials {
 		t.Fatalf("stdin = %q, want credentials", string(stdinBytes))
+	}
+}
+
+func TestFreeBuffGitHubProtocolLoginRunsThroughRouteWithoutSidecarOrProxy(t *testing.T) {
+	dir := t.TempDir()
+	db, err := storage.Open(filepath.Join(dir, "freebuff-protocol-login.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	accountRepo := accounts.NewRepo(db)
+	systemLogRepo := systemlogs.NewRepo(db)
+	adapter := &fakeCredentialImportAdapter{
+		id: freebuffstate.ChannelID,
+		protocolResult: &channels.AccountCredentialImport{
+			Name:       "Ada Protocol",
+			Credential: "freebuff-protocol-token",
+			Metadata: map[string]any{
+				"freebuff_user_id":    "fb-u1",
+				"freebuff_user_email": "ada@example.com",
+				"session_token":       "metadata-token",
+				"totp_secret":         "metadata-totp",
+				"safe_note":           "kept",
+			},
+		},
+	}
+	registry := channels.NewRegistry()
+	if err := registry.Register(adapter); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+
+	sidecarMarker := filepath.Join(dir, "sidecar-ran")
+	sidecarPath := filepath.Join(dir, "sidecar.sh")
+	if err := os.WriteFile(sidecarPath, []byte(fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 99\n", sidecarMarker)), 0o755); err != nil {
+		t.Fatalf("write sidecar: %v", err)
+	}
+	handler := NewAdminHandler(
+		registry,
+		accounts.NewPool(accountRepo),
+		nil,
+		nil,
+		nil,
+		fakeTransport{},
+		WithFreeBuffAutoLoginConfig(filepath.Join(dir, "unused.db"), "/bin/sh", sidecarPath, filepath.Join(dir, "profiles")),
+		WithSystemLogsRepo(systemLogRepo),
+	)
+	mux := BuildRouter(handler, NewProxyHandler(registry, nil), nil, nil, nil)
+
+	credentials := "ada----pw-secret----totp-secret"
+	body, err := json.Marshal(map[string]any{
+		"credentials":  credentials,
+		"skip_refresh": true,
+	})
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/freebuff/accounts/github-protocol-login", strings.NewReader(string(body)))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var accepted freeBuffGitHubAutoLoginResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &accepted); err != nil {
+		t.Fatalf("decode accepted: %v", err)
+	}
+	if accepted.JobID == "" || accepted.MethodID != freeBuffGitHubLoginMethodProtocol || accepted.Completed {
+		t.Fatalf("accepted response = %+v", accepted)
+	}
+
+	final := waitFreeBuffGitHubProtocolJobViaMux(t, mux, accepted.JobID)
+	response := rec.Body.String() + "\n" + fmt.Sprintf("%+v", final)
+	for _, secret := range []string{"pw-secret", "totp-secret", "freebuff-protocol-token", "metadata-token", "metadata-totp"} {
+		if strings.Contains(response, secret) {
+			t.Fatalf("response leaked %q: %s", secret, response)
+		}
+	}
+	if final.Status != "ok" || len(final.Imported) != 1 || final.Imported[0].Status != "created" || len(final.Failures) != 0 {
+		t.Fatalf("final response = %+v", final)
+	}
+	if adapter.protocolCalls != 1 || len(adapter.protocolRaw) != 1 || adapter.protocolRaw[0] != credentials {
+		t.Fatalf("protocol calls/raw = %d/%+v", adapter.protocolCalls, adapter.protocolRaw)
+	}
+	if _, err := os.Stat(sidecarMarker); !os.IsNotExist(err) {
+		t.Fatalf("protocol login executed sidecar marker err=%v", err)
+	}
+
+	records, err := accountRepo.ListByChannel(freebuffstate.ChannelID)
+	if err != nil {
+		t.Fatalf("list accounts: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("records = %d, want one", len(records))
+	}
+	got := records[0]
+	if got.Credential != "freebuff-protocol-token" {
+		t.Fatalf("stored credential = %q, want protocol token", got.Credential)
+	}
+	if got.Metadata["auth_method"] != freeBuffGitHubLoginMethodProtocol || got.Metadata["github_login"] != "ada" || got.Metadata["safe_note"] != "kept" {
+		t.Fatalf("metadata missing expected fields: %+v", got.Metadata)
+	}
+	if _, ok := got.Metadata["session_token"]; ok {
+		t.Fatalf("metadata retained secret token: %+v", got.Metadata)
+	}
+	if _, ok := got.Metadata["totp_secret"]; ok {
+		t.Fatalf("metadata retained totp secret: %+v", got.Metadata)
+	}
+	if _, ok := proxypool.ProxyIDFromMetadata(got.Metadata); ok {
+		t.Fatalf("metadata has proxy id without proxy request: %+v", got.Metadata)
+	}
+
+	logs, err := systemLogRepo.List(systemlogs.Query{JobID: accepted.JobID, Limit: 20})
+	if err != nil {
+		t.Fatalf("list system logs: %v", err)
+	}
+	events := map[string]systemlogs.Entry{}
+	for _, entry := range logs {
+		events[entry.Event] = entry
+		if strings.Contains(fmt.Sprintf("%+v", entry), "pw-secret") || strings.Contains(fmt.Sprintf("%+v", entry), "totp-secret") {
+			t.Fatalf("system log leaked credentials: %+v", entry)
+		}
+	}
+	if events["protocol_started"].Metadata["method_id"] != freeBuffGitHubLoginMethodProtocol || events["protocol_completed"].Metadata["method_id"] != freeBuffGitHubLoginMethodProtocol {
+		t.Fatalf("protocol logs missing method metadata: %+v", logs)
+	}
+}
+
+func TestFreeBuffGitHubProtocolLoginPassesOptionalProxy(t *testing.T) {
+	dir := t.TempDir()
+	db, err := storage.Open(filepath.Join(dir, "freebuff-protocol-proxy.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	accountRepo := accounts.NewRepo(db)
+	proxyRepo := proxypool.NewRepo(db)
+	proxy := &proxypool.Record{
+		Name:         "US 02",
+		ProxyURL:     "socks5://user:secret@example.com:1080",
+		IsActive:     true,
+		HealthStatus: proxypool.HealthHealthy,
+	}
+	if err := proxyRepo.Create(proxy); err != nil {
+		t.Fatalf("create proxy: %v", err)
+	}
+	adapter := &fakeCredentialImportAdapter{
+		id: freebuffstate.ChannelID,
+		protocolResult: &channels.AccountCredentialImport{
+			Name:       "Proxy User",
+			Credential: "proxy-protocol-token",
+			Metadata:   map[string]any{"freebuff_user_id": "fb-proxy"},
+		},
+	}
+	registry := channels.NewRegistry()
+	if err := registry.Register(adapter); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	handler := NewAdminHandler(
+		registry,
+		accounts.NewPool(accountRepo),
+		nil,
+		nil,
+		nil,
+		fakeTransport{},
+		WithProxyPoolRepo(proxyRepo),
+	)
+
+	body, err := json.Marshal(map[string]any{
+		"credentials":  "proxy-user----pw-secret----totp-secret",
+		"proxy_id":     proxy.ID,
+		"skip_refresh": true,
+	})
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/freebuff/accounts/github-protocol-login", strings.NewReader(string(body)))
+	rec := httptest.NewRecorder()
+	handler.FreeBuffGitHubProtocolLogin(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var accepted freeBuffGitHubAutoLoginResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &accepted); err != nil {
+		t.Fatalf("decode accepted: %v", err)
+	}
+	final := waitFreeBuffGitHubProtocolJob(t, handler, accepted.JobID)
+	if final.Status != "ok" || len(final.Imported) != 1 {
+		t.Fatalf("final response = %+v", final)
+	}
+	if len(adapter.protocolProfiles) != 1 || adapter.protocolProfiles[0].ProxyURL != proxy.ProxyURL {
+		t.Fatalf("protocol profile proxy = %+v, want %q", adapter.protocolProfiles, proxy.ProxyURL)
+	}
+	if strings.Contains(fmt.Sprintf("%+v\n%s", final, rec.Body.String()), "secret") {
+		t.Fatalf("protocol response leaked proxy or credential secret: initial=%s final=%+v", rec.Body.String(), final)
+	}
+	records, err := accountRepo.ListByChannel(freebuffstate.ChannelID)
+	if err != nil {
+		t.Fatalf("list accounts: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("records = %d, want one", len(records))
+	}
+	if got, ok := proxypool.ProxyIDFromMetadata(records[0].Metadata); !ok || got != proxy.ID {
+		t.Fatalf("stored proxy id = %q/%v, want %q metadata=%+v", got, ok, proxy.ID, records[0].Metadata)
+	}
+}
+
+func TestFreeBuffGitHubProtocolLoginFailureStatusIsSanitized(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "freebuff-protocol-failure.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	adapter := &fakeCredentialImportAdapter{
+		id:          freebuffstate.ChannelID,
+		protocolErr: fakeProtocolStatusError{status: "captcha_required", msg: "captcha for pw-secret and totp-secret at https://freebuff.com/callback?code=secret-code&state=secret-state"},
+	}
+	registry := channels.NewRegistry()
+	if err := registry.Register(adapter); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	handler := NewAdminHandler(registry, accounts.NewPool(accounts.NewRepo(db)), nil, nil, nil, fakeTransport{})
+	body := strings.NewReader(`{"credentials":"ada----pw-secret----totp-secret","skip_refresh":true}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/freebuff/accounts/github-protocol-login", body)
+	rec := httptest.NewRecorder()
+	handler.FreeBuffGitHubProtocolLogin(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var accepted freeBuffGitHubAutoLoginResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &accepted); err != nil {
+		t.Fatalf("decode accepted: %v", err)
+	}
+	final := waitFreeBuffGitHubProtocolJob(t, handler, accepted.JobID)
+	if final.Status != "failed" || len(final.Failures) != 1 || final.Failures[0].Status != "captcha_required" {
+		t.Fatalf("final response = %+v", final)
+	}
+	bodyText := fmt.Sprintf("%+v", final)
+	for _, secret := range []string{"pw-secret", "totp-secret", "secret-code", "secret-state"} {
+		if strings.Contains(bodyText, secret) {
+			t.Fatalf("failure response leaked %q: %+v", secret, final)
+		}
+	}
+	if !strings.Contains(bodyText, "code=[redacted]") || !strings.Contains(bodyText, "state=[redacted]") {
+		t.Fatalf("failure response did not redact OAuth query values: %+v", final)
+	}
+}
+
+func waitFreeBuffGitHubProtocolJob(t *testing.T, handler *AdminHandler, jobID string) freeBuffGitHubAutoLoginResp {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		req := httptest.NewRequest(http.MethodGet, "/api/admin/freebuff/accounts/github-protocol-login/"+jobID, nil)
+		req.SetPathValue("jobID", jobID)
+		rec := httptest.NewRecorder()
+		handler.GetFreeBuffGitHubProtocolLogin(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("poll status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		var final freeBuffGitHubAutoLoginResp
+		if err := json.Unmarshal(rec.Body.Bytes(), &final); err != nil {
+			t.Fatalf("decode poll response: %v", err)
+		}
+		if final.Completed {
+			return final
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job did not complete; latest = %+v", final)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func waitFreeBuffGitHubProtocolJobViaMux(t *testing.T, mux http.Handler, jobID string) freeBuffGitHubAutoLoginResp {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		req := httptest.NewRequest(http.MethodGet, "/api/admin/freebuff/accounts/github-protocol-login/"+jobID, nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("poll status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		var final freeBuffGitHubAutoLoginResp
+		if err := json.Unmarshal(rec.Body.Bytes(), &final); err != nil {
+			t.Fatalf("decode poll response: %v", err)
+		}
+		if final.Completed {
+			return final
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job did not complete; latest = %+v", final)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
