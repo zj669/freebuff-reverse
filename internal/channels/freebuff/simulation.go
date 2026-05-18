@@ -26,6 +26,8 @@ type SchedulerSimulationConfig struct {
 	UnlimitedMinReserveAccounts int     `json:"unlimited_min_reserve_accounts,omitempty"`
 	PremiumBurstQueueThreshold  int     `json:"premium_burst_queue_threshold,omitempty"`
 	PremiumQueueTimeoutMS       int64   `json:"premium_queue_timeout_ms,omitempty"`
+	ModelMaxAccountRatio        float64 `json:"model_max_account_ratio,omitempty"`
+	ModelBurstAccountRatio      float64 `json:"model_burst_account_ratio,omitempty"`
 }
 
 type SchedulerSimulationAccount struct {
@@ -307,6 +309,12 @@ func simulationConfig(spec SchedulerSimulationConfig) SchedulerConfig {
 	if spec.PremiumQueueTimeoutMS > 0 {
 		cfg.PremiumQueueTimeout = time.Duration(spec.PremiumQueueTimeoutMS) * time.Millisecond
 	}
+	if spec.ModelMaxAccountRatio > 0 {
+		cfg.ModelMaxAccountRatio = spec.ModelMaxAccountRatio
+	}
+	if spec.ModelBurstAccountRatio > 0 {
+		cfg.ModelBurstAccountRatio = spec.ModelBurstAccountRatio
+	}
 	return normalizeSchedulerConfig(cfg)
 }
 
@@ -319,6 +327,8 @@ func schedulerConfigFromConfig(cfg SchedulerConfig) schedulerConfigView {
 		UnlimitedMinReserveAccounts: cfg.UnlimitedMinReserveAccounts,
 		PremiumBurstQueueThreshold:  cfg.PremiumBurstQueueThreshold,
 		PremiumQueueTimeoutMS:       cfg.PremiumQueueTimeout.Milliseconds(),
+		ModelMaxAccountRatio:        cfg.ModelMaxAccountRatio,
+		ModelBurstAccountRatio:      cfg.ModelBurstAccountRatio,
 	}
 }
 

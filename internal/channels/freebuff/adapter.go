@@ -208,6 +208,15 @@ func (a *Adapter) MaxSessionsPerAccount() int { return 1 }
 
 func (a *Adapter) MaxConcurrentPerSession() int { return 2 }
 
+func (a *Adapter) ClassifySessionCreate(key string, _ *channels.InboundRequest) channels.SessionCreateLabels {
+	model, err := modelFromKey(key)
+	if err != nil {
+		return channels.SessionCreateLabels{Model: key, QuotaGroup: ID}
+	}
+	group, _ := quotaGroupForModel(model)
+	return channels.SessionCreateLabels{Model: model, QuotaGroup: group}
+}
+
 func (a *Adapter) SessionExpiresAt(state channels.State) (time.Time, bool) {
 	if state == nil {
 		return time.Time{}, false

@@ -54,6 +54,12 @@ to set `ADMIN_PASSWORD`.
 | `FREEBUFF_REVERSE_PORT` | `30080` | Host port mapped to container port `30080`. |
 | `FREEBUFF_REVERSE_DATA_DIR` | `./data` | Host directory mounted to `/data` inside the container. |
 | `SESSION_WAIT_ON_FULL` | `true` | Whether session acquisition waits when capacity is full. |
+| `SESSION_CREATE_MAX_PARALLEL_GLOBAL` | `128` | Maximum concurrent provider session creations across all models. |
+| `SESSION_CREATE_MAX_PARALLEL_PER_KEY` | `32` | Maximum concurrent provider session creations for one selection key. |
+| `SESSION_CREATE_MAX_PARALLEL_PER_MODEL` | `32` | Maximum concurrent provider session creations for one model label. |
+| `SESSION_CREATE_MAX_PARALLEL_PER_GROUP` | `96` | Maximum concurrent provider session creations for one quota group label. |
+| `FREEBUFF_MODEL_MAX_ACCOUNT_RATIO` | `0.35` | Per-model account fair-share cap before burst allowance. |
+| `FREEBUFF_MODEL_BURST_ACCOUNT_RATIO` | `0.10` | Extra per-model burst allowance when other models are not pressuring the queue. |
 | `TRANSPORT_REQUEST_REUSE` | `false` | Enables request-scoped transport reuse when set true. |
 | `FREEBUFF_TRANSPORT_REUSE` | `false` | FreeBuff-specific alias for request-scoped transport reuse. |
 | `FREEBUFF_TRANSPORT_REUSE_SCOPE` | empty | Set to `request` to enable request-scoped reuse. |

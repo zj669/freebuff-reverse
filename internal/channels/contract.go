@@ -72,12 +72,31 @@ type SessionCandidate struct {
 }
 
 type SessionScheduleRequest struct {
-	ChannelID    string
-	SelectionKey string
-	Inbound      *InboundRequest
-	Accounts     []AccountCandidate
-	Sessions     []SessionCandidate
-	Now          time.Time
+	ChannelID      string
+	SelectionKey   string
+	Inbound        *InboundRequest
+	Accounts       []AccountCandidate
+	Sessions       []SessionCandidate
+	PendingCreates []SessionCreateCandidate
+	Now            time.Time
+}
+
+type SessionCreateCandidate struct {
+	ChannelID     string
+	AccountID     string
+	Key           string
+	Model         string
+	QuotaGroup    string
+	StartedAtUnix int64
+}
+
+type SessionCreateLabels struct {
+	Model      string
+	QuotaGroup string
+}
+
+type SessionCreateClassifier interface {
+	ClassifySessionCreate(key string, in *InboundRequest) SessionCreateLabels
 }
 
 type SessionScheduleAction string
@@ -101,9 +120,10 @@ type SessionScheduler interface {
 }
 
 type SchedulerSnapshotRequest struct {
-	Accounts []AccountCandidate
-	Sessions []SessionCandidate
-	Now      time.Time
+	Accounts       []AccountCandidate
+	Sessions       []SessionCandidate
+	PendingCreates []SessionCreateCandidate
+	Now            time.Time
 }
 
 type SchedulerSnapshotProvider interface {

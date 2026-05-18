@@ -72,6 +72,12 @@ func main() {
 		Resolver:                policyResolver,
 		StateRecorder:           freebuffStateRepo,
 		AccountMetadataResolver: proxyResolver,
+		CreateLimits: session.CreateLimitConfig{
+			MaxParallelGlobal:   cfg.SessionCreateMaxParallelGlobal,
+			MaxParallelPerKey:   cfg.SessionCreateMaxParallelPerKey,
+			MaxParallelPerModel: cfg.SessionCreateMaxParallelPerModel,
+			MaxParallelPerGroup: cfg.SessionCreateMaxParallelPerGroup,
+		},
 	})
 	restoreCtx, restoreCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	restoreFreeBuffSessions(restoreCtx, freeBuffRestoreDeps{
@@ -155,20 +161,24 @@ func main() {
 }
 
 type config struct {
-	ListenAddr                   string
-	DBPath                       string
-	WaitOnFull                   bool
-	AdminPassword                string
-	AdminSessionTTL              time.Duration
-	FreeBuffAutoLoginPython      string
-	FreeBuffAutoLoginScript      string
-	FreeBuffAutoLoginProfileRoot string
-	TransportRequestReuse        bool
-	ProxyHealthcheckEnabled      bool
-	ProxyHealthcheckURL          string
-	ProxyHealthcheckInterval     time.Duration
-	ProxyHealthcheckTimeout      time.Duration
-	ProxyHealthcheckConcurrency  int
+	ListenAddr                       string
+	DBPath                           string
+	WaitOnFull                       bool
+	AdminPassword                    string
+	AdminSessionTTL                  time.Duration
+	FreeBuffAutoLoginPython          string
+	FreeBuffAutoLoginScript          string
+	FreeBuffAutoLoginProfileRoot     string
+	TransportRequestReuse            bool
+	ProxyHealthcheckEnabled          bool
+	ProxyHealthcheckURL              string
+	ProxyHealthcheckInterval         time.Duration
+	ProxyHealthcheckTimeout          time.Duration
+	ProxyHealthcheckConcurrency      int
+	SessionCreateMaxParallelGlobal   int
+	SessionCreateMaxParallelPerKey   int
+	SessionCreateMaxParallelPerModel int
+	SessionCreateMaxParallelPerGroup int
 }
 
 func loadConfig() config {
@@ -184,11 +194,15 @@ func loadConfig() config {
 		TransportRequestReuse: getenvBool("TRANSPORT_REQUEST_REUSE", false) ||
 			getenvBool("FREEBUFF_TRANSPORT_REUSE", false) ||
 			getenv("FREEBUFF_TRANSPORT_REUSE_SCOPE", "") == "request",
-		ProxyHealthcheckEnabled:     getenvBool("PROXY_HEALTHCHECK_ENABLED", true),
-		ProxyHealthcheckURL:         getenv("PROXY_HEALTHCHECK_URL", ""),
-		ProxyHealthcheckInterval:    getenvDuration("PROXY_HEALTHCHECK_INTERVAL", time.Minute),
-		ProxyHealthcheckTimeout:     getenvDuration("PROXY_HEALTHCHECK_TIMEOUT", 10*time.Second),
-		ProxyHealthcheckConcurrency: getenvInt("PROXY_HEALTHCHECK_CONCURRENCY", 5),
+		ProxyHealthcheckEnabled:          getenvBool("PROXY_HEALTHCHECK_ENABLED", true),
+		ProxyHealthcheckURL:              getenv("PROXY_HEALTHCHECK_URL", ""),
+		ProxyHealthcheckInterval:         getenvDuration("PROXY_HEALTHCHECK_INTERVAL", time.Minute),
+		ProxyHealthcheckTimeout:          getenvDuration("PROXY_HEALTHCHECK_TIMEOUT", 10*time.Second),
+		ProxyHealthcheckConcurrency:      getenvInt("PROXY_HEALTHCHECK_CONCURRENCY", 5),
+		SessionCreateMaxParallelGlobal:   getenvInt("SESSION_CREATE_MAX_PARALLEL_GLOBAL", 128),
+		SessionCreateMaxParallelPerKey:   getenvInt("SESSION_CREATE_MAX_PARALLEL_PER_KEY", 32),
+		SessionCreateMaxParallelPerModel: getenvInt("SESSION_CREATE_MAX_PARALLEL_PER_MODEL", 32),
+		SessionCreateMaxParallelPerGroup: getenvInt("SESSION_CREATE_MAX_PARALLEL_PER_GROUP", 96),
 	}
 	return c
 }

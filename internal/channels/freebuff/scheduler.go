@@ -31,6 +31,8 @@ type SchedulerConfig struct {
 	UnlimitedMinReserveAccounts int           `json:"unlimited_min_reserve_accounts"`
 	PremiumBurstQueueThreshold  int           `json:"premium_burst_queue_threshold"`
 	PremiumQueueTimeout         time.Duration `json:"premium_queue_timeout"`
+	ModelMaxAccountRatio        float64       `json:"model_max_account_ratio"`
+	ModelBurstAccountRatio      float64       `json:"model_burst_account_ratio"`
 }
 
 type premiumScheduler struct {
@@ -69,12 +71,36 @@ type schedulerConfigView struct {
 	UnlimitedMinReserveAccounts int     `json:"unlimited_min_reserve_accounts"`
 	PremiumBurstQueueThreshold  int     `json:"premium_burst_queue_threshold"`
 	PremiumQueueTimeoutMS       int64   `json:"premium_queue_timeout_ms"`
+	ModelMaxAccountRatio        float64 `json:"model_max_account_ratio"`
+	ModelBurstAccountRatio      float64 `json:"model_burst_account_ratio"`
 }
 
 type schedulerQueueView struct {
-	PremiumDepth int            `json:"premium_depth"`
-	DepthByModel map[string]int `json:"depth_by_model,omitempty"`
-	TimeoutMS    int64          `json:"timeout_ms"`
+	PremiumDepth          int            `json:"premium_depth"`
+	DepthByModel          map[string]int `json:"depth_by_model,omitempty"`
+	PendingCreatesByModel map[string]int `json:"pending_creates_by_model,omitempty"`
+	PendingCreatesByGroup map[string]int `json:"pending_creates_by_group,omitempty"`
+	TimeoutMS             int64          `json:"timeout_ms"`
+}
+
+type schedulerPendingCreateView struct {
+	ChannelID     string `json:"channel_id,omitempty"`
+	SelectionKey  string `json:"selection_key"`
+	Model         string `json:"model,omitempty"`
+	QuotaGroup    string `json:"quota_group,omitempty"`
+	StartedAtUnix int64  `json:"started_at_unix"`
+}
+
+type schedulerModelLimitView struct {
+	Model              string `json:"model"`
+	QuotaGroup         string `json:"quota_group"`
+	ActiveSessions     int    `json:"active_sessions"`
+	PendingCreates     int    `json:"pending_creates"`
+	ActiveTotal        int    `json:"active_total"`
+	SoftCap            int    `json:"soft_cap"`
+	BurstCap           int    `json:"burst_cap"`
+	State              string `json:"state"`
+	OtherModelPressure bool   `json:"other_model_pressure,omitempty"`
 }
 
 type schedulerAccountView struct {
@@ -118,12 +144,14 @@ type schedulerSessionView struct {
 }
 
 type schedulerSnapshot struct {
-	Config   schedulerConfigView    `json:"config"`
-	Limits   schedulerLimits        `json:"limits"`
-	Queue    schedulerQueueView     `json:"queue"`
-	Warnings []string               `json:"warnings"`
-	Accounts []schedulerAccountView `json:"accounts"`
-	Sessions []schedulerSessionView `json:"sessions"`
+	Config         schedulerConfigView          `json:"config"`
+	Limits         schedulerLimits              `json:"limits"`
+	Queue          schedulerQueueView           `json:"queue"`
+	Warnings       []string                     `json:"warnings"`
+	Accounts       []schedulerAccountView       `json:"accounts"`
+	Sessions       []schedulerSessionView       `json:"sessions"`
+	PendingCreates []schedulerPendingCreateView `json:"pending_creates,omitempty"`
+	ModelLimits    []schedulerModelLimitView    `json:"model_limits,omitempty"`
 }
 
 func defaultSchedulerConfig() SchedulerConfig {
@@ -134,12 +162,16 @@ func defaultSchedulerConfig() SchedulerConfig {
 		UnlimitedMinReserveAccounts: 1,
 		PremiumBurstQueueThreshold:  2,
 		PremiumQueueTimeout:         1500 * time.Millisecond,
+		ModelMaxAccountRatio:        0.35,
+		ModelBurstAccountRatio:      0.10,
 	}
 	cfg.PremiumCoreRatio = envFloat("FREEBUFF_PREMIUM_CORE_RATIO", cfg.PremiumCoreRatio)
 	cfg.PremiumMaxRatio = envFloat("FREEBUFF_PREMIUM_MAX_RATIO", cfg.PremiumMaxRatio)
 	cfg.UnlimitedReserveRatio = envFloat("FREEBUFF_UNLIMITED_RESERVE_RATIO", cfg.UnlimitedReserveRatio)
 	cfg.UnlimitedMinReserveAccounts = envInt("FREEBUFF_UNLIMITED_MIN_RESERVE_ACCOUNTS", cfg.UnlimitedMinReserveAccounts)
 	cfg.PremiumBurstQueueThreshold = envInt("FREEBUFF_PREMIUM_BURST_QUEUE_THRESHOLD", cfg.PremiumBurstQueueThreshold)
+	cfg.ModelMaxAccountRatio = envFloat("FREEBUFF_MODEL_MAX_ACCOUNT_RATIO", cfg.ModelMaxAccountRatio)
+	cfg.ModelBurstAccountRatio = envFloat("FREEBUFF_MODEL_BURST_ACCOUNT_RATIO", cfg.ModelBurstAccountRatio)
 	if timeoutMS := envInt("FREEBUFF_PREMIUM_QUEUE_TIMEOUT_MS", 0); timeoutMS > 0 {
 		cfg.PremiumQueueTimeout = time.Duration(timeoutMS) * time.Millisecond
 	}
@@ -158,6 +190,8 @@ func normalizeSchedulerConfig(cfg SchedulerConfig) SchedulerConfig {
 	cfg.PremiumCoreRatio = clampRatio(cfg.PremiumCoreRatio, 0.35)
 	cfg.PremiumMaxRatio = clampRatio(cfg.PremiumMaxRatio, 0.70)
 	cfg.UnlimitedReserveRatio = clampRatio(cfg.UnlimitedReserveRatio, 0.25)
+	cfg.ModelMaxAccountRatio = clampRatio(cfg.ModelMaxAccountRatio, 0.35)
+	cfg.ModelBurstAccountRatio = clampRatio(cfg.ModelBurstAccountRatio, 0.10)
 	if cfg.PremiumMaxRatio < cfg.PremiumCoreRatio {
 		cfg.PremiumMaxRatio = cfg.PremiumCoreRatio
 	}
@@ -245,7 +279,17 @@ func (s *premiumScheduler) schedulePremium(_ context.Context, req channels.Sessi
 	defer s.mu.Unlock()
 
 	s.resetExpiredLocked(now)
-	limits := s.limitsLocked(req.Accounts, req.Sessions, now)
+	limits := s.limitsLocked(req.Accounts, req.Sessions, req.PendingCreates, now)
+	admission := s.modelAdmissionLocked(req, model, QuotaGroupPremiumShared, limits, now)
+	if admission.capped {
+		s.queueDepthByModel[model]++
+		return channels.SessionScheduleDecision{
+			Action:      channels.SessionScheduleWait,
+			WaitTimeout: s.cfg.PremiumQueueTimeout,
+			Reason:      admission.reason,
+			Finish:      s.finishQueueWait(model),
+		}, nil
+	}
 	reason := "premium_core_create"
 	switch {
 	case limits.TotalActiveAccounts == 0:
@@ -303,6 +347,17 @@ func (s *premiumScheduler) scheduleUnlimited(req channels.SessionScheduleRequest
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.resetExpiredLocked(now)
+	limits := s.limitsLocked(req.Accounts, req.Sessions, req.PendingCreates, now)
+	admission := s.modelAdmissionLocked(req, model, QuotaGroupUnlimited, limits, now)
+	if admission.capped {
+		s.queueDepthByModel[model]++
+		return channels.SessionScheduleDecision{
+			Action:      channels.SessionScheduleWait,
+			WaitTimeout: s.cfg.PremiumQueueTimeout,
+			Reason:      admission.reason,
+			Finish:      s.finishQueueWait(model),
+		}
+	}
 	reason := "unlimited_low_tier_first"
 	preferred := s.preferredUnlimitedAccountsLocked(req.Accounts, now, reason)
 	for _, id := range preferred {
@@ -544,7 +599,7 @@ func (s *premiumScheduler) preferredUnlimitedAccountsLocked(accounts []channels.
 	return out
 }
 
-func (s *premiumScheduler) limitsLocked(accounts []channels.AccountCandidate, sessions []channels.SessionCandidate, now time.Time) schedulerLimits {
+func (s *premiumScheduler) limitsLocked(accounts []channels.AccountCandidate, sessions []channels.SessionCandidate, pending []channels.SessionCreateCandidate, now time.Time) schedulerLimits {
 	activeAccounts := 0
 	for _, candidate := range accounts {
 		if candidate.Active {
@@ -552,7 +607,7 @@ func (s *premiumScheduler) limitsLocked(accounts []channels.AccountCandidate, se
 		}
 	}
 	limits := s.accountLimits(activeAccounts)
-	limits.PremiumActiveAccounts = activePremiumAccountCount(sessions, now)
+	limits.PremiumActiveAccounts = activePremiumAccountCount(sessions, pending, now)
 	return limits
 }
 
@@ -600,8 +655,125 @@ func (s *premiumScheduler) accountLimits(activeAccounts int) schedulerLimits {
 	return limits
 }
 
-func activePremiumAccountCount(sessions []channels.SessionCandidate, now time.Time) int {
+type modelAdmission struct {
+	capped bool
+	reason string
+}
+
+func (s *premiumScheduler) modelAdmissionLocked(req channels.SessionScheduleRequest, model, group string, limits schedulerLimits, now time.Time) modelAdmission {
+	activeSessions := activeModelSessionCount(req.Sessions, model, now)
+	pendingCreates := pendingModelCreateCount(req.PendingCreates, model)
+	activeTotal := activeSessions + pendingCreates
+	groupUsable := limits.TotalActiveAccounts
+	if group == QuotaGroupPremiumShared && limits.MaxPremiumAccounts > 0 {
+		groupUsable = limits.MaxPremiumAccounts
+	}
+	if groupUsable < 1 {
+		groupUsable = 1
+	}
+	softCap, burstCap := s.modelCaps(limits.TotalActiveAccounts, groupUsable, group)
+	otherPressure := s.otherModelPressureLocked(model, group)
+	switch {
+	case activeTotal >= burstCap:
+		return modelAdmission{capped: true, reason: "model_burst_capacity_limited: model=" + model}
+	case activeTotal >= softCap && otherPressure:
+		return modelAdmission{capped: true, reason: "model_fair_share_limited: model=" + model}
+	default:
+		return modelAdmission{}
+	}
+}
+
+func (s *premiumScheduler) modelCaps(totalActiveAccounts, groupUsableAccounts int, group string) (int, int) {
+	models := enabledModelCountForGroup(group)
+	if models < 1 {
+		models = 1
+	}
+	softCap := int(math.Ceil(float64(groupUsableAccounts) / float64(models)))
+	if softCap < 1 {
+		softCap = 1
+	}
+	hardCap := int(math.Ceil(float64(totalActiveAccounts) * s.cfg.ModelMaxAccountRatio))
+	if hardCap < softCap {
+		hardCap = softCap
+	}
+	burstExtra := int(math.Ceil(float64(totalActiveAccounts) * s.cfg.ModelBurstAccountRatio))
+	burstCap := hardCap + burstExtra
+	if burstCap < softCap {
+		burstCap = softCap
+	}
+	if groupUsableAccounts > 0 && burstCap > groupUsableAccounts {
+		burstCap = groupUsableAccounts
+	}
+	if groupUsableAccounts > models && models > 1 && burstCap >= groupUsableAccounts {
+		burstCap = groupUsableAccounts - 1
+	}
+	if burstCap < 1 {
+		burstCap = 1
+	}
+	return softCap, burstCap
+}
+
+func enabledModelCountForGroup(group string) int {
+	n := 0
+	for _, profile := range modelCatalog {
+		if profile.Enabled && profile.QuotaGroup == group {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *premiumScheduler) otherModelPressureLocked(model, group string) bool {
+	for queuedModel, depth := range s.queueDepthByModel {
+		if queuedModel == model || depth <= 0 {
+			continue
+		}
+		if queuedGroup, ok := quotaGroupForModel(queuedModel); ok && queuedGroup == group {
+			return true
+		}
+	}
+	return false
+}
+
+func activeModelSessionCount(sessions []channels.SessionCandidate, model string, now time.Time) int {
+	count := 0
+	for _, session := range sessions {
+		if !session.Healthy {
+			continue
+		}
+		if session.ExpiresAtUnix > 0 && now.Unix() >= session.ExpiresAtUnix {
+			continue
+		}
+		if sessionModel(session) == model {
+			count++
+		}
+	}
+	return count
+}
+
+func pendingModelCreateCount(pending []channels.SessionCreateCandidate, model string) int {
+	count := 0
+	for _, create := range pending {
+		if create.Model == model {
+			count++
+		}
+	}
+	return count
+}
+
+func sessionModel(session channels.SessionCandidate) string {
+	if model := session.State.String(stateModel); model != "" {
+		return model
+	}
+	if model, err := modelFromKey(session.Key); err == nil {
+		return model
+	}
+	return ""
+}
+
+func activePremiumAccountCount(sessions []channels.SessionCandidate, pending []channels.SessionCreateCandidate, now time.Time) int {
 	seen := map[string]struct{}{}
+	countWithoutAccount := 0
 	for _, session := range sessions {
 		if !session.Healthy || session.AccountID == "" {
 			continue
@@ -609,12 +781,22 @@ func activePremiumAccountCount(sessions []channels.SessionCandidate, now time.Ti
 		if session.ExpiresAtUnix > 0 && now.Unix() >= session.ExpiresAtUnix {
 			continue
 		}
-		model := session.State.String(stateModel)
+		model := sessionModel(session)
 		if group, ok := quotaGroupForModel(model); ok && group == QuotaGroupPremiumShared {
 			seen[session.AccountID] = struct{}{}
 		}
 	}
-	return len(seen)
+	for _, create := range pending {
+		if create.QuotaGroup != QuotaGroupPremiumShared {
+			continue
+		}
+		if create.AccountID == "" {
+			countWithoutAccount++
+			continue
+		}
+		seen[create.AccountID] = struct{}{}
+	}
+	return len(seen) + countWithoutAccount
 }
 
 func (s *premiumScheduler) historyForLocked(accountID string, now time.Time) premiumAccountHistory {
@@ -678,7 +860,7 @@ func (s *premiumScheduler) Snapshot(_ context.Context, req channels.SchedulerSna
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.resetExpiredLocked(now)
-	limits := s.limitsLocked(req.Accounts, req.Sessions, now)
+	limits := s.limitsLocked(req.Accounts, req.Sessions, req.PendingCreates, now)
 	if limits.Warnings == nil {
 		limits.Warnings = []string{}
 	}
@@ -760,6 +942,8 @@ func (s *premiumScheduler) Snapshot(_ context.Context, req channels.SchedulerSna
 		})
 	}
 	sort.Slice(sessions, func(i, j int) bool { return sessions[i].ID < sessions[j].ID })
+	pendingCreates := pendingCreateViews(req.PendingCreates)
+	modelLimits := s.modelLimitViewsLocked(req, limits, now)
 	return schedulerSnapshot{
 		Config: schedulerConfigView{
 			PremiumCoreRatio:            s.cfg.PremiumCoreRatio,
@@ -768,17 +952,120 @@ func (s *premiumScheduler) Snapshot(_ context.Context, req channels.SchedulerSna
 			UnlimitedMinReserveAccounts: s.cfg.UnlimitedMinReserveAccounts,
 			PremiumBurstQueueThreshold:  s.cfg.PremiumBurstQueueThreshold,
 			PremiumQueueTimeoutMS:       s.cfg.PremiumQueueTimeout.Milliseconds(),
+			ModelMaxAccountRatio:        s.cfg.ModelMaxAccountRatio,
+			ModelBurstAccountRatio:      s.cfg.ModelBurstAccountRatio,
 		},
 		Limits: limits,
 		Queue: schedulerQueueView{
-			PremiumDepth: s.queueDepthTotalLocked(),
-			DepthByModel: s.queueDepthByModelLocked(),
-			TimeoutMS:    s.cfg.PremiumQueueTimeout.Milliseconds(),
+			PremiumDepth:          s.queueDepthTotalLocked(),
+			DepthByModel:          s.queueDepthByModelLocked(),
+			PendingCreatesByModel: pendingCreatesByModel(req.PendingCreates),
+			PendingCreatesByGroup: pendingCreatesByGroup(req.PendingCreates),
+			TimeoutMS:             s.cfg.PremiumQueueTimeout.Milliseconds(),
 		},
-		Warnings: warnings,
-		Accounts: accounts,
-		Sessions: sessions,
+		Warnings:       warnings,
+		Accounts:       accounts,
+		Sessions:       sessions,
+		PendingCreates: pendingCreates,
+		ModelLimits:    modelLimits,
 	}
+}
+
+func pendingCreateViews(pending []channels.SessionCreateCandidate) []schedulerPendingCreateView {
+	if len(pending) == 0 {
+		return nil
+	}
+	out := make([]schedulerPendingCreateView, 0, len(pending))
+	for _, create := range pending {
+		out = append(out, schedulerPendingCreateView{
+			ChannelID:     create.ChannelID,
+			SelectionKey:  create.Key,
+			Model:         create.Model,
+			QuotaGroup:    create.QuotaGroup,
+			StartedAtUnix: create.StartedAtUnix,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Model != out[j].Model {
+			return out[i].Model < out[j].Model
+		}
+		return out[i].StartedAtUnix < out[j].StartedAtUnix
+	})
+	return out
+}
+
+func pendingCreatesByModel(pending []channels.SessionCreateCandidate) map[string]int {
+	out := map[string]int{}
+	for _, create := range pending {
+		if create.Model == "" {
+			continue
+		}
+		out[create.Model]++
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func pendingCreatesByGroup(pending []channels.SessionCreateCandidate) map[string]int {
+	out := map[string]int{}
+	for _, create := range pending {
+		if create.QuotaGroup == "" {
+			continue
+		}
+		out[create.QuotaGroup]++
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (s *premiumScheduler) modelLimitViewsLocked(req channels.SchedulerSnapshotRequest, limits schedulerLimits, now time.Time) []schedulerModelLimitView {
+	models := map[string]struct{}{}
+	for _, session := range req.Sessions {
+		if model := sessionModel(session); model != "" {
+			models[model] = struct{}{}
+		}
+	}
+	for _, create := range req.PendingCreates {
+		if create.Model != "" {
+			models[create.Model] = struct{}{}
+		}
+	}
+	out := make([]schedulerModelLimitView, 0, len(models))
+	for model := range models {
+		group, _ := quotaGroupForModel(model)
+		groupUsable := limits.TotalActiveAccounts
+		if group == QuotaGroupPremiumShared && limits.MaxPremiumAccounts > 0 {
+			groupUsable = limits.MaxPremiumAccounts
+		}
+		softCap, burstCap := s.modelCaps(limits.TotalActiveAccounts, groupUsable, group)
+		activeSessions := activeModelSessionCount(req.Sessions, model, now)
+		pendingCreates := pendingModelCreateCount(req.PendingCreates, model)
+		activeTotal := activeSessions + pendingCreates
+		otherPressure := s.otherModelPressureLocked(model, group)
+		state := "available"
+		if activeTotal >= burstCap {
+			state = "capped"
+		} else if activeTotal >= softCap {
+			state = "burst"
+		}
+		out = append(out, schedulerModelLimitView{
+			Model:              model,
+			QuotaGroup:         group,
+			ActiveSessions:     activeSessions,
+			PendingCreates:     pendingCreates,
+			ActiveTotal:        activeTotal,
+			SoftCap:            softCap,
+			BurstCap:           burstCap,
+			State:              state,
+			OtherModelPressure: otherPressure,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Model < out[j].Model })
+	return out
 }
 
 func (s *premiumScheduler) accountPoolStateLocked(candidate channels.AccountCandidate, h premiumAccountHistory) (string, string, []string) {

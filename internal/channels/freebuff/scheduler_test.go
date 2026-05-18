@@ -488,6 +488,91 @@ func TestSchedulerSnapshotEmptyWarningsEncodeAsArrays(t *testing.T) {
 	}
 }
 
+func TestPremiumSchedulerCountsPendingCreatesAgainstPremiumLimit(t *testing.T) {
+	s := newPremiumScheduler(SchedulerConfig{
+		PremiumCoreRatio:            0.35,
+		PremiumMaxRatio:             0.70,
+		UnlimitedReserveRatio:       0.25,
+		UnlimitedMinReserveAccounts: 1,
+		PremiumBurstQueueThreshold:  1,
+		ModelMaxAccountRatio:        1,
+		ModelBurstAccountRatio:      1,
+	})
+	now := time.Now()
+	decision, err := s.Schedule(context.Background(), channels.SessionScheduleRequest{
+		SelectionKey: keyPrefix + "deepseek/deepseek-v4-pro",
+		Accounts: []channels.AccountCandidate{
+			schedulerCandidate("acc-1", 100),
+			schedulerCandidate("acc-2", 90),
+			schedulerCandidate("acc-3", 80),
+		},
+		Sessions: []channels.SessionCandidate{
+			schedulerSession("s1", "acc-1", "deepseek/deepseek-v4-pro", now.Add(time.Hour)),
+		},
+		PendingCreates: []channels.SessionCreateCandidate{
+			{ChannelID: ID, Key: keyPrefix + "moonshotai/kimi-k2.6", Model: "moonshotai/kimi-k2.6", QuotaGroup: QuotaGroupPremiumShared, StartedAtUnix: now.Unix()},
+		},
+		Now: now,
+	})
+	if err != nil {
+		t.Fatalf("schedule: %v", err)
+	}
+	if decision.Action != channels.SessionScheduleWait || !strings.Contains(decision.Reason, "premium_capacity_limited") {
+		t.Fatalf("decision = %+v, want premium capacity wait", decision)
+	}
+	if decision.Finish == nil {
+		t.Fatal("wait decision missing finish callback")
+	}
+}
+
+func TestSchedulerCapsOneHotUnlimitedModelButAllowsAnother(t *testing.T) {
+	s := newPremiumScheduler(SchedulerConfig{
+		PremiumCoreRatio:            0.35,
+		PremiumMaxRatio:             0.70,
+		UnlimitedReserveRatio:       0.25,
+		UnlimitedMinReserveAccounts: 1,
+		PremiumBurstQueueThreshold:  1,
+		ModelMaxAccountRatio:        0.10,
+		ModelBurstAccountRatio:      0.10,
+	})
+	now := time.Now()
+	accounts := make([]channels.AccountCandidate, 0, 10)
+	for i := 0; i < 10; i++ {
+		accounts = append(accounts, schedulerCandidate("acc-"+string(rune('a'+i)), 100-i))
+	}
+	req := channels.SessionScheduleRequest{
+		SelectionKey: keyPrefix + "deepseek/deepseek-v4-flash",
+		Accounts:     accounts,
+		Sessions: []channels.SessionCandidate{
+			schedulerSession("s1", "acc-a", "deepseek/deepseek-v4-flash", now.Add(time.Hour)),
+			schedulerSession("s2", "acc-b", "deepseek/deepseek-v4-flash", now.Add(time.Hour)),
+			schedulerSession("s3", "acc-c", "deepseek/deepseek-v4-flash", now.Add(time.Hour)),
+			schedulerSession("s4", "acc-d", "deepseek/deepseek-v4-flash", now.Add(time.Hour)),
+			schedulerSession("s5", "acc-e", "deepseek/deepseek-v4-flash", now.Add(time.Hour)),
+		},
+		PendingCreates: []channels.SessionCreateCandidate{
+			{ChannelID: ID, Key: keyPrefix + "deepseek/deepseek-v4-flash", Model: "deepseek/deepseek-v4-flash", QuotaGroup: QuotaGroupUnlimited, StartedAtUnix: now.Unix()},
+		},
+		Now: now,
+	}
+	decision, err := s.Schedule(context.Background(), req)
+	if err != nil {
+		t.Fatalf("schedule hot model: %v", err)
+	}
+	if decision.Action != channels.SessionScheduleWait || !strings.Contains(decision.Reason, "model_burst_capacity_limited") {
+		t.Fatalf("hot model decision = %+v, want model cap wait", decision)
+	}
+
+	req.SelectionKey = keyPrefix + "minimax/minimax-m2.7"
+	decision, err = s.Schedule(context.Background(), req)
+	if err != nil {
+		t.Fatalf("schedule other model: %v", err)
+	}
+	if decision.Action != channels.SessionScheduleCreate {
+		t.Fatalf("other model decision = %+v, want create", decision)
+	}
+}
+
 func containsString(values []string, want string) bool {
 	for _, value := range values {
 		if value == want {

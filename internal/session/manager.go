@@ -7,17 +7,16 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	"freebuff-reverse/internal/accounts"
 	"freebuff-reverse/internal/channels"
 	"freebuff-reverse/internal/idgen"
 )
 
 var (
-	ErrNoCapacity  = errors.New("session: no capacity")
-	ErrNoAdapter   = errors.New("session: channel adapter not registered")
-	ErrAccountPool = errors.New("session: account pool unavailable")
+	ErrNoCapacity   = errors.New("session: no capacity")
+	ErrNoAdapter    = errors.New("session: channel adapter not registered")
+	ErrAccountPool  = errors.New("session: account pool unavailable")
+	errRetryAcquire = errors.New("session: retry acquire")
 )
 
 type Config struct {
@@ -26,6 +25,7 @@ type Config struct {
 	Resolver                RuntimePolicyResolver
 	StateRecorder           StateRecorder
 	AccountMetadataResolver AccountMetadataResolver
+	CreateLimits            CreateLimitConfig
 }
 
 type RuntimePolicy struct {
@@ -66,10 +66,13 @@ type Manager struct {
 	byKey map[string][]*Session
 	byID  map[string]*Session
 
-	sf        singleflight.Group
-	registry  *channels.Registry
-	pool      *accounts.Pool
-	transport channels.Transport
+	registry   *channels.Registry
+	pool       *accounts.Pool
+	transport  channels.Transport
+	createGate *createGate
+
+	wakeMu sync.Mutex
+	wakeCh chan struct{}
 }
 
 func NewManager(reg *channels.Registry, pool *accounts.Pool, tp channels.Transport, cfg Config) *Manager {
@@ -77,12 +80,14 @@ func NewManager(reg *channels.Registry, pool *accounts.Pool, tp channels.Transpo
 		cfg.ReapInterval = 30 * time.Second
 	}
 	return &Manager{
-		cfg:       cfg,
-		byKey:     make(map[string][]*Session),
-		byID:      make(map[string]*Session),
-		registry:  reg,
-		pool:      pool,
-		transport: tp,
+		cfg:        cfg,
+		byKey:      make(map[string][]*Session),
+		byID:       make(map[string]*Session),
+		registry:   reg,
+		pool:       pool,
+		transport:  tp,
+		createGate: newCreateGate(cfg.CreateLimits),
+		wakeCh:     make(chan struct{}),
 	}
 }
 
@@ -97,8 +102,6 @@ func (m *Manager) Acquire(ctx context.Context, channelID string, in *channels.In
 	}
 	key := policy.SelectionKey(in)
 
-	sfKey := channelID + "|" + key
-
 	for {
 		lease, ok, fallback, err := m.tryLeaseExistingWithCapacity(ctx, channelID, key)
 		if err != nil || ok {
@@ -109,33 +112,69 @@ func (m *Manager) Acquire(ctx context.Context, channelID string, in *channels.In
 			return nil, err
 		}
 
-		decision, err := m.scheduleSession(ctx, adapter, policy, channelID, key, in)
+		decision, err := m.scheduleSession(ctx, adapter, policy, channelID, key, in, 0)
 		if err != nil {
 			return nil, err
 		}
 		switch scheduleAction(decision.Action) {
 		case channels.SessionScheduleWait:
 			lease, err := m.waitForScheduledSlot(ctx, fallback, decision)
-			if decision.Finish != nil {
-				decision.Finish()
+			finishScheduleDecision(decision)
+			if errors.Is(err, errRetryAcquire) {
+				continue
 			}
 			return lease, err
 		case channels.SessionScheduleReject:
-			if decision.Finish != nil {
-				decision.Finish()
-			}
+			finishScheduleDecision(decision)
 			return nil, channels.CapacityLimitedf(capacityReason(decision.Reason))
 		}
 
-		v, err, _ := m.sf.Do(sfKey, func() (any, error) {
-			if err := m.expireReclaimableIdleSessions(ctx, adapter, in); err != nil {
-				return nil, err
-			}
-			return m.createAndRegister(ctx, adapter, policy, channelID, key, decision.PreferredAccountIDs)
-		})
-		if decision.Finish != nil {
-			decision.Finish()
+		permit, err := m.acquireCreatePermit(ctx, adapter, channelID, key, in, fallback)
+		if err != nil {
+			finishScheduleDecision(decision)
+			return nil, err
 		}
+		finishScheduleDecision(decision)
+
+		lease, ok, fallback, err = m.tryLeaseExistingWithCapacity(ctx, channelID, key)
+		if err != nil || ok {
+			permit.Release()
+			m.notifyCapacityChanged()
+			return lease, err
+		}
+		if err := m.expireReclaimableIdleSessions(ctx, adapter, in); err != nil {
+			permit.Release()
+			m.notifyCapacityChanged()
+			return nil, err
+		}
+
+		decision, err = m.scheduleSession(ctx, adapter, policy, channelID, key, in, permit.id)
+		if err != nil {
+			permit.Release()
+			m.notifyCapacityChanged()
+			return nil, err
+		}
+		switch scheduleAction(decision.Action) {
+		case channels.SessionScheduleWait:
+			permit.Release()
+			m.notifyCapacityChanged()
+			lease, err := m.waitForScheduledSlot(ctx, fallback, decision)
+			finishScheduleDecision(decision)
+			if errors.Is(err, errRetryAcquire) {
+				continue
+			}
+			return lease, err
+		case channels.SessionScheduleReject:
+			permit.Release()
+			m.notifyCapacityChanged()
+			finishScheduleDecision(decision)
+			return nil, channels.CapacityLimitedf(capacityReason(decision.Reason))
+		}
+
+		s, err := m.createAndRegister(ctx, adapter, policy, channelID, key, decision.PreferredAccountIDs)
+		permit.Release()
+		m.notifyCapacityChanged()
+		finishScheduleDecision(decision)
 		if err != nil {
 			if fallback != nil && errors.Is(err, accounts.ErrNoEligibleAccount) {
 				if fallback.waitOnFullEnabled() {
@@ -145,7 +184,6 @@ func (m *Manager) Acquire(ctx context.Context, channelID string, in *channels.In
 			}
 			return nil, err
 		}
-		s := v.(*Session)
 
 		if err := m.ensureQuotaAvailable(s); err != nil {
 			return nil, err
@@ -157,6 +195,40 @@ func (m *Manager) Acquire(ctx context.Context, channelID string, in *channels.In
 			continue
 		}
 	}
+}
+
+func (m *Manager) acquireCreatePermit(ctx context.Context, adapter channels.ChannelAdapter, channelID, key string, in *channels.InboundRequest, fallback *Session) (*createPermit, error) {
+	if m.createGate == nil {
+		return &createPermit{}, nil
+	}
+	labels := m.createLabels(adapter, channelID, key, in)
+	return m.createGate.acquire(ctx, labels, m.shouldWaitForCapacity(fallback))
+}
+
+func (m *Manager) shouldWaitForCapacity(fallback *Session) bool {
+	if fallback != nil {
+		return fallback.waitOnFullEnabled()
+	}
+	return m.cfg.WaitOnFull
+}
+
+func (m *Manager) createLabels(adapter channels.ChannelAdapter, channelID, key string, in *channels.InboundRequest) createLabels {
+	labels := createLabels{
+		ChannelID:  channelID,
+		Key:        key,
+		Model:      key,
+		QuotaGroup: channelID,
+	}
+	if classifier, ok := adapter.(channels.SessionCreateClassifier); ok {
+		classified := classifier.ClassifySessionCreate(key, in)
+		if classified.Model != "" {
+			labels.Model = classified.Model
+		}
+		if classified.QuotaGroup != "" {
+			labels.QuotaGroup = classified.QuotaGroup
+		}
+	}
+	return labels
 }
 
 func (m *Manager) ensureQuotaAvailable(s *Session) error {
@@ -310,6 +382,7 @@ func (m *Manager) createAndRegister(
 		m.byKey[key] = append(m.byKey[key], s)
 		m.byID[id] = s
 		m.mu.Unlock()
+		m.notifyCapacityChanged()
 		return s, nil
 	}
 }
@@ -359,6 +432,7 @@ func (m *Manager) RegisterRestoredSession(ctx context.Context, channelID, accoun
 	m.byKey[key] = append(m.byKey[key], s)
 	m.byID[id] = s
 	m.mu.Unlock()
+	m.notifyCapacityChanged()
 
 	if err := m.recordSessionState(ctx, s); err != nil {
 		m.expire(s)
@@ -386,6 +460,7 @@ func (m *Manager) scheduleSession(
 	policy channels.SessionPolicy,
 	channelID, key string,
 	in *channels.InboundRequest,
+	pendingCreateBeforeID uint64,
 ) (channels.SessionScheduleDecision, error) {
 	scheduler, ok := adapter.(channels.SessionScheduler)
 	if !ok {
@@ -403,12 +478,13 @@ func (m *Manager) scheduleSession(
 		return channels.SessionScheduleDecision{}, err
 	}
 	decision, err := scheduler.ScheduleSession(ctx, channels.SessionScheduleRequest{
-		ChannelID:    channelID,
-		SelectionKey: key,
-		Inbound:      in,
-		Accounts:     accounts,
-		Sessions:     m.SchedulingCandidates(channelID),
-		Now:          now,
+		ChannelID:      channelID,
+		SelectionKey:   key,
+		Inbound:        in,
+		Accounts:       accounts,
+		Sessions:       m.SchedulingCandidates(channelID),
+		PendingCreates: m.pendingCreateCandidatesBefore(channelID, pendingCreateBeforeID),
+		Now:            now,
 	})
 	if err != nil {
 		return channels.SessionScheduleDecision{}, err
@@ -443,6 +519,12 @@ func scheduleAction(action channels.SessionScheduleAction) channels.SessionSched
 	return action
 }
 
+func finishScheduleDecision(decision channels.SessionScheduleDecision) {
+	if decision.Finish != nil {
+		decision.Finish()
+	}
+}
+
 func (m *Manager) waitForScheduledSlot(ctx context.Context, s *Session, decision channels.SessionScheduleDecision) (*channels.Lease, error) {
 	waitCtx := ctx
 	cancel := func() {}
@@ -467,7 +549,10 @@ func (m *Manager) waitForScheduledSlot(ctx context.Context, s *Session, decision
 	if decision.WaitTimeout > 0 {
 		timer := time.NewTimer(decision.WaitTimeout)
 		defer timer.Stop()
+		changed := m.capacityChanged()
 		select {
+		case <-changed:
+			return nil, errRetryAcquire
 		case <-timer.C:
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -477,6 +562,22 @@ func (m *Manager) waitForScheduledSlot(ctx context.Context, s *Session, decision
 		return nil, err
 	}
 	return nil, channels.CapacityLimitedf(capacityReason(decision.Reason))
+}
+
+func (m *Manager) capacityChanged() <-chan struct{} {
+	m.wakeMu.Lock()
+	defer m.wakeMu.Unlock()
+	return m.wakeCh
+}
+
+func (m *Manager) notifyCapacityChanged() {
+	if m == nil {
+		return
+	}
+	m.wakeMu.Lock()
+	close(m.wakeCh)
+	m.wakeCh = make(chan struct{})
+	m.wakeMu.Unlock()
 }
 
 func capacityReason(reason string) string {
@@ -603,6 +704,7 @@ func (m *Manager) handleRelease(s *Session, v channels.Verdict) {
 	s.releaseSem()
 	switch v {
 	case channels.VerdictHealthy:
+		m.notifyCapacityChanged()
 		return
 	case channels.VerdictRefresh, channels.VerdictExpire:
 		m.expire(s)
@@ -628,6 +730,7 @@ func (m *Manager) expire(s *Session) {
 	}
 	delete(m.byID, s.ID)
 	m.mu.Unlock()
+	m.notifyCapacityChanged()
 	s.fireOnExpire()
 	m.finalizeExpiredSession(s)
 }
@@ -724,6 +827,17 @@ func (m *Manager) SchedulingCandidates(channelID string) []channels.SessionCandi
 		})
 	}
 	return out
+}
+
+func (m *Manager) PendingCreateCandidates(channelID string) []channels.SessionCreateCandidate {
+	return m.pendingCreateCandidatesBefore(channelID, 0)
+}
+
+func (m *Manager) pendingCreateCandidatesBefore(channelID string, beforeID uint64) []channels.SessionCreateCandidate {
+	if m == nil || m.createGate == nil {
+		return nil
+	}
+	return m.createGate.pendingCandidatesBefore(channelID, beforeID)
 }
 
 func (m *Manager) CountByChannel() map[string]int {

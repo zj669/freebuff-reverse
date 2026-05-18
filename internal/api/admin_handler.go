@@ -377,13 +377,16 @@ func (h *AdminHandler) ListFreeBuffScheduler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	sessions := []channels.SessionCandidate{}
+	pendingCreates := []channels.SessionCreateCandidate{}
 	if h.sessions != nil {
 		sessions = h.sessions.SchedulingCandidates(freebuffstate.ChannelID)
+		pendingCreates = h.sessions.PendingCreateCandidates(freebuffstate.ChannelID)
 	}
 	snapshot, err := provider.SchedulerSnapshot(r.Context(), channels.SchedulerSnapshotRequest{
-		Accounts: accounts,
-		Sessions: sessions,
-		Now:      time.Now(),
+		Accounts:       accounts,
+		Sessions:       sessions,
+		PendingCreates: pendingCreates,
+		Now:            time.Now(),
 	})
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())

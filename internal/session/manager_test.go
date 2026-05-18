@@ -74,6 +74,54 @@ func (s *scriptedScheduler) ScheduleSession(_ context.Context, req channels.Sess
 	return decision, nil
 }
 
+type pendingCreateCapScheduler struct {
+	mu          sync.Mutex
+	maxPending  int
+	waitTimeout time.Duration
+	barrier     int
+	waiting     int
+	released    bool
+	release     chan struct{}
+	requests    []channels.SessionScheduleRequest
+}
+
+func (s *pendingCreateCapScheduler) ScheduleSession(ctx context.Context, req channels.SessionScheduleRequest) (channels.SessionScheduleDecision, error) {
+	pending := 0
+	for _, create := range req.PendingCreates {
+		if create.Key == req.SelectionKey {
+			pending++
+		}
+	}
+
+	s.mu.Lock()
+	s.requests = append(s.requests, req)
+	if pending == 0 && s.barrier > 0 && !s.released {
+		s.waiting++
+		if s.waiting >= s.barrier {
+			s.released = true
+			close(s.release)
+		}
+		release := s.release
+		s.mu.Unlock()
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return channels.SessionScheduleDecision{}, ctx.Err()
+		}
+		return channels.SessionScheduleDecision{Action: channels.SessionScheduleCreate}, nil
+	}
+	s.mu.Unlock()
+
+	if pending >= s.maxPending {
+		return channels.SessionScheduleDecision{
+			Action:      channels.SessionScheduleWait,
+			WaitTimeout: s.waitTimeout,
+			Reason:      "test_model_cap",
+		}, nil
+	}
+	return channels.SessionScheduleDecision{Action: channels.SessionScheduleCreate}, nil
+}
+
 func (r *testResolver) ResolveSessionPolicy(string, string, RuntimePolicy) RuntimePolicy {
 	return RuntimePolicy{MaxConcurrentPerSession: r.max, WaitOnFull: r.wait}
 }
@@ -125,6 +173,27 @@ func (p *blockingCreatePolicy) CreateSession(ctx context.Context, acc channels.A
 		return nil, ctx.Err()
 	}
 	return p.NoopSessionPolicy.CreateSession(ctx, acc, key, tp)
+}
+
+type multiBlockingCreatePolicy struct {
+	channels.NoopSessionPolicy
+	started chan string
+	release chan struct{}
+}
+
+func (p *multiBlockingCreatePolicy) CreateSession(ctx context.Context, acc channels.Account, key string, tp channels.Transport) (channels.State, error) {
+	p.started <- acc.ID
+	select {
+	case <-p.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	state, err := p.NoopSessionPolicy.CreateSession(ctx, acc, key, tp)
+	if state == nil {
+		state = channels.State{}
+	}
+	state["chosen_account"] = acc.ID
+	return state, err
 }
 
 type sessionTransport struct {
@@ -389,6 +458,166 @@ func TestManagerWaitOnFullCreatesNewSessionBeforeWaiting(t *testing.T) {
 	}
 }
 
+func TestManagerCreatesSameModelSessionsInParallelUpToCreateLimit(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-parallel-create.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	for i, name := range []string{"first", "second", "third"} {
+		rec := &accounts.Record{ChannelID: "demo", Name: name, Credential: "token", Priority: 100 - i, IsActive: true}
+		if err := repo.Create(rec); err != nil {
+			t.Fatalf("create account %s: %v", name, err)
+		}
+	}
+	policy := &multiBlockingCreatePolicy{
+		NoopSessionPolicy: channels.NoopSessionPolicy{
+			TTL:            time.Hour,
+			MaxPerAccount:  1,
+			MaxConcurrency: 1,
+		},
+		started: make(chan string, 3),
+		release: make(chan struct{}),
+	}
+	registry := channels.NewRegistry()
+	if err := registry.Register(&testAdapter{id: "demo", policy: policy}); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	manager := NewManager(registry, accounts.NewPool(repo), nil, Config{
+		WaitOnFull: true,
+		CreateLimits: CreateLimitConfig{
+			MaxParallelGlobal:   2,
+			MaxParallelPerKey:   2,
+			MaxParallelPerModel: 2,
+			MaxParallelPerGroup: 2,
+		},
+	})
+
+	type result struct {
+		lease *channels.Lease
+		err   error
+	}
+	results := make(chan result, 3)
+	for i := 0; i < 3; i++ {
+		go func() {
+			lease, err := manager.Acquire(context.Background(), "demo", &channels.InboundRequest{ChannelID: "demo"})
+			results <- result{lease: lease, err: err}
+		}()
+	}
+
+	started := map[string]struct{}{}
+	for len(started) < 2 {
+		select {
+		case accountID := <-policy.started:
+			started[accountID] = struct{}{}
+		case <-time.After(time.Second):
+			t.Fatalf("started creates = %+v, want two parallel creates", started)
+		}
+	}
+	select {
+	case accountID := <-policy.started:
+		t.Fatalf("third create started before limit released: %s", accountID)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(policy.release)
+	for i := 0; i < 3; i++ {
+		select {
+		case res := <-results:
+			if res.err != nil {
+				t.Fatalf("acquire result %d: %v", i, res.err)
+			}
+			defer res.lease.Release(channels.VerdictHealthy)
+		case <-time.After(time.Second):
+			t.Fatalf("missing acquire result %d", i)
+		}
+	}
+}
+
+func TestManagerRevalidatesSchedulerAfterCreatePermit(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-revalidate-create-permit.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	repo := accounts.NewRepo(db)
+	for i, name := range []string{"first", "second"} {
+		rec := &accounts.Record{ChannelID: "demo", Name: name, Credential: "token", Priority: 100 - i, IsActive: true}
+		if err := repo.Create(rec); err != nil {
+			t.Fatalf("create account %s: %v", name, err)
+		}
+	}
+	policy := &multiBlockingCreatePolicy{
+		NoopSessionPolicy: channels.NoopSessionPolicy{
+			TTL:            time.Hour,
+			MaxPerAccount:  1,
+			MaxConcurrency: 1,
+		},
+		started: make(chan string, 2),
+		release: make(chan struct{}),
+	}
+	scheduler := &pendingCreateCapScheduler{
+		maxPending:  1,
+		waitTimeout: 200 * time.Millisecond,
+		barrier:     2,
+		release:     make(chan struct{}),
+	}
+	registry := channels.NewRegistry()
+	if err := registry.Register(&testAdapter{id: "demo", policy: policy, scheduler: scheduler}); err != nil {
+		t.Fatalf("register adapter: %v", err)
+	}
+	manager := NewManager(registry, accounts.NewPool(repo), nil, Config{
+		WaitOnFull: true,
+		CreateLimits: CreateLimitConfig{
+			MaxParallelGlobal:   2,
+			MaxParallelPerKey:   2,
+			MaxParallelPerModel: 2,
+			MaxParallelPerGroup: 2,
+		},
+	})
+
+	type result struct {
+		lease *channels.Lease
+		err   error
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	results := make(chan result, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			lease, err := manager.Acquire(ctx, "demo", &channels.InboundRequest{ChannelID: "demo"})
+			results <- result{lease: lease, err: err}
+		}()
+	}
+
+	select {
+	case <-policy.started:
+	case <-time.After(time.Second):
+		t.Fatal("first create did not start")
+	}
+	select {
+	case accountID := <-policy.started:
+		t.Fatalf("second create started before scheduler capacity changed: %s", accountID)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(policy.release)
+	for i := 0; i < 2; i++ {
+		select {
+		case res := <-results:
+			if res.err != nil {
+				t.Fatalf("acquire result %d: %v", i, res.err)
+			}
+			defer res.lease.Release(channels.VerdictHealthy)
+		case <-time.After(time.Second):
+			t.Fatalf("missing acquire result %d", i)
+		}
+	}
+}
+
 func TestManagerFullSessionWithoutWaitReturnsNoCapacityWithoutBlocking(t *testing.T) {
 	db, err := storage.Open(filepath.Join(t.TempDir(), "manager-full-no-wait.db"))
 	if err != nil {
@@ -480,11 +709,15 @@ func TestManagerUsesSchedulerPreferredAccountOrder(t *testing.T) {
 	if err := repo.Create(second); err != nil {
 		t.Fatalf("create second account: %v", err)
 	}
-	scheduler := &scriptedScheduler{decisions: []channels.SessionScheduleDecision{{
+	preferredDecision := channels.SessionScheduleDecision{
 		Action:              channels.SessionScheduleCreate,
 		PreferredAccountIDs: []string{second.ID, first.ID},
 		Reason:              "test_preferred_order",
-	}}}
+	}
+	scheduler := &scriptedScheduler{decisions: []channels.SessionScheduleDecision{
+		preferredDecision,
+		preferredDecision,
+	}}
 	registry := channels.NewRegistry()
 	if err := registry.Register(&testAdapter{
 		id: "demo",
@@ -507,7 +740,7 @@ func TestManagerUsesSchedulerPreferredAccountOrder(t *testing.T) {
 	if lease.AccountID != second.ID {
 		t.Fatalf("lease account = %s, want scheduler preferred %s", lease.AccountID, second.ID)
 	}
-	if len(scheduler.requests) != 1 || len(scheduler.requests[0].Accounts) != 2 {
+	if len(scheduler.requests) != 2 || len(scheduler.requests[0].Accounts) != 2 || len(scheduler.requests[1].Accounts) != 2 {
 		t.Fatalf("scheduler requests = %+v, want account candidates", scheduler.requests)
 	}
 }
@@ -527,6 +760,7 @@ func TestManagerSchedulerWaitTimesOutAsCapacityLimited(t *testing.T) {
 	finished := make(chan struct{})
 	scheduler := &scriptedScheduler{decisions: []channels.SessionScheduleDecision{
 		{Action: channels.SessionScheduleCreate, Reason: "test_create"},
+		{Action: channels.SessionScheduleCreate, Reason: "test_create_revalidated"},
 		{Action: channels.SessionScheduleWait, WaitTimeout: 20 * time.Millisecond, Reason: "premium_queue_reuse", Finish: func() { close(finished) }},
 	}}
 	registry := channels.NewRegistry()

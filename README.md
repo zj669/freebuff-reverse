@@ -314,6 +314,12 @@ The Docker path is configured through `.env` and `docker-compose.yml`.
 | `FREEBUFF_REVERSE_PORT` | `30080` | Host port mapped to the gateway. |
 | `FREEBUFF_REVERSE_DATA_DIR` | `./data` | Host-mounted persistent data directory. |
 | `SESSION_WAIT_ON_FULL` | `true` | Wait for session capacity instead of rejecting immediately. |
+| `SESSION_CREATE_MAX_PARALLEL_GLOBAL` | `128` | Maximum concurrent session creations across all models. |
+| `SESSION_CREATE_MAX_PARALLEL_PER_KEY` | `32` | Maximum concurrent session creations for one selection key. |
+| `SESSION_CREATE_MAX_PARALLEL_PER_MODEL` | `32` | Maximum concurrent session creations for one model label. |
+| `SESSION_CREATE_MAX_PARALLEL_PER_GROUP` | `96` | Maximum concurrent session creations for one quota group label. |
+| `FREEBUFF_MODEL_MAX_ACCOUNT_RATIO` | `0.35` | Per-model account fair-share cap before burst allowance. |
+| `FREEBUFF_MODEL_BURST_ACCOUNT_RATIO` | `0.10` | Extra per-model burst allowance when other models are not pressuring the queue. |
 | `TRANSPORT_REQUEST_REUSE` | `false` | Enables request-scoped transport reuse. |
 | `FREEBUFF_TRANSPORT_REUSE` | `false` | FreeBuff-specific transport reuse toggle. |
 | `FREEBUFF_TRANSPORT_REUSE_SCOPE` | empty | Set to `request` for request-scoped transport reuse. |
