@@ -644,3 +644,36 @@ Implemented standalone FreeBuff GitHub protocol login, added explicit API/UI ent
 ### Next Steps
 
 - None - task complete
+
+
+## Session 16: Remove Camoufox browser login
+
+**Date**: 2026-05-18
+**Task**: Remove Camoufox browser login
+**Branch**: `main`
+
+### Summary
+
+Removed FreeBuff browser-simulated GitHub login and Camoufox/Playwright runtime, kept protocol login as the only automated path, added pull-only GHCR deployment docs, built and pushed ghcr.io/zj669/freebuff-reverse:latest.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `f14860d` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete

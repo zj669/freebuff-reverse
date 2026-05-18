@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-1.md`
-- **Total Sessions**: 15
+- **Total Sessions**: 16
 - **Last Active**: 2026-05-18
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-1.md` | ~646 | Active |
+| `journal-1.md` | ~679 | Active |
 <!-- @@@/auto:active-documents -->
 
 ---
@@ -29,6 +29,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 16 | 2026-05-18 | Remove Camoufox browser login | `f14860d` | `main` |
 | 15 | 2026-05-18 | GitHub protocol login | `7b1a173` | `main` |
 | 14 | 2026-05-17 | FreeBuff control plane latency work | `bd48c25`, `aa6a438`, `a1a764c` | `main` |
 | 13 | 2026-05-17 | FreeBuff scheduler strategy audit | `5d04a84`, `cfcab41` | `main` |
