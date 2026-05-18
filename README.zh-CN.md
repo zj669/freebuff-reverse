@@ -46,7 +46,7 @@ Docker 部署打包到同一个仓库里。
 - SQLite 持久化，使用 WAL 模式和增量 schema 升级。
 - 请求日志记录状态码、响应分类、耗时、token 用量、阶段耗时和必要的脱敏边界。
 - 代理池支持导入、绑定、手动测试和后台健康检查。
-- 支持 FreeBuff 账号 GitHub 自动登录 sidecar。
+- 支持 FreeBuff 账号 GitHub 协议登录。
 - Docker 镜像会把 React 管理后台构建并嵌入 Go 网关二进制。
 
 ## 架构
@@ -207,7 +207,6 @@ http://127.0.0.1:30080/
 - 客户端 auth keys。
 - 请求日志和用量记录。
 - 代理池记录。
-- FreeBuff GitHub 自动登录使用的浏览器 profile。
 
 `.env` 和数据目录都应保持私有。
 
@@ -217,6 +216,9 @@ http://127.0.0.1:30080/
 docker compose pull
 docker compose up -d
 ```
+
+也可以在没有源码仓库的服务器上直接拉取已发布镜像部署，完整示例见
+[docs/deployment/docker.md](docs/deployment/docker.md#pull-only-deployment)。
 
 ### 首次配置
 
@@ -365,7 +367,7 @@ internal/proxypool/        代理记录、导入、解析和健康检查
 internal/storage/          SQLite schema 和连接初始化
 webui/                     React + TypeScript 管理控制台源码
 web/                       生成的嵌入式单文件 UI
-scripts/                   Smoke test 和 FreeBuff auto-login sidecar
+scripts/                   Smoke test 和本地工具脚本
 docs/                      部署和运维文档
 ```
 
@@ -393,7 +395,7 @@ FreeBuff 控制面 run 创建成本较高。`session_reuse` 会在 FreeBuff 上�
 - 不要在没有 TLS 和可信反向代理的情况下公开暴露服务。
 - 使用强 `ADMIN_PASSWORD`。
 - 给不同客户端创建不同的 `sk-...` key。
-- 不要公开 `.env`、SQLite 数据库、WAL/SHM 文件、浏览器 profile、HAR 文件和日志。
+- 不要公开 `.env`、SQLite 数据库、WAL/SHM 文件、HAR 文件和日志。
 - 不要让多个 gateway 容器同时写同一个 SQLite 数据库路径。
 
 ## 许可证

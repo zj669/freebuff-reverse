@@ -1,16 +1,12 @@
 package api
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
-	"os/exec"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -23,32 +19,22 @@ import (
 )
 
 const (
-	defaultFreeBuffAutoLoginDBPath      = "./freebuff-reverse.db"
-	defaultFreeBuffAutoLoginPython      = "python3"
-	defaultFreeBuffAutoLoginScript      = "./scripts/freebuff_auto_login.py"
-	defaultFreeBuffAutoLoginProfileRoot = "./data/freebuff-login-profiles"
-
-	defaultFreeBuffAutoLoginBrowser        = "camoufox"
 	defaultFreeBuffAutoLoginTimeoutSeconds = 240
 
 	freeBuffAutoLoginJobRetention = time.Hour
 
-	freeBuffGitHubLoginMethodAuto     = "github_auto"
 	freeBuffGitHubLoginMethodProtocol = "github_protocol"
 )
 
 var freeBuffAutoLoginSensitiveQueryRE = regexp.MustCompile(`(?i)([?&](?:auth_code|code|state|token|authToken|fingerprintHash)=)[^&\s"']+`)
 
 type freeBuffGitHubAutoLoginReq struct {
-	Credentials          string `json:"credentials"`
-	MethodID             string `json:"method_id,omitempty"`
-	Browser              string `json:"browser,omitempty"`
-	Proxy                string `json:"proxy,omitempty"`
-	ProxyID              string `json:"proxy_id,omitempty"`
-	Headless             *bool  `json:"headless,omitempty"`
-	TimeoutSeconds       int    `json:"timeout_seconds,omitempty"`
-	ManualTimeoutSeconds int    `json:"manual_timeout_seconds,omitempty"`
-	SkipRefresh          bool   `json:"skip_refresh,omitempty"`
+	Credentials    string `json:"credentials"`
+	MethodID       string `json:"method_id,omitempty"`
+	Proxy          string `json:"proxy,omitempty"`
+	ProxyID        string `json:"proxy_id,omitempty"`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
+	SkipRefresh    bool   `json:"skip_refresh,omitempty"`
 }
 
 type freeBuffGitHubAutoLoginResp struct {
@@ -103,10 +89,6 @@ type freeBuffGitHubProtocolStatusError interface {
 	ProtocolLoginStatus() string
 }
 
-func (h *AdminHandler) FreeBuffGitHubAutoLogin(w http.ResponseWriter, r *http.Request) {
-	h.freeBuffGitHubCredentialLogin(w, r, freeBuffGitHubLoginMethodAuto)
-}
-
 func (h *AdminHandler) FreeBuffGitHubProtocolLogin(w http.ResponseWriter, r *http.Request) {
 	h.freeBuffGitHubCredentialLogin(w, r, freeBuffGitHubLoginMethodProtocol)
 }
@@ -133,10 +115,6 @@ func (h *AdminHandler) freeBuffGitHubCredentialLogin(w http.ResponseWriter, r *h
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.MethodID == freeBuffGitHubLoginMethodAuto && strings.TrimSpace(req.ProxyID) == "" {
-		writeJSONError(w, http.StatusBadRequest, "proxy is required for github auto login")
-		return
-	}
 	if strings.TrimSpace(req.ProxyID) != "" {
 		proxy, err := h.activeProxyRecord(r.Context(), req.ProxyID)
 		if err != nil {
@@ -149,10 +127,6 @@ func (h *AdminHandler) freeBuffGitHubCredentialLogin(w http.ResponseWriter, r *h
 
 	result := h.startFreeBuffGitHubAutoLoginJob(req, items)
 	writeJSON(w, http.StatusAccepted, result)
-}
-
-func (h *AdminHandler) GetFreeBuffGitHubAutoLogin(w http.ResponseWriter, r *http.Request) {
-	h.getFreeBuffGitHubCredentialLogin(w, r)
 }
 
 func (h *AdminHandler) GetFreeBuffGitHubProtocolLogin(w http.ResponseWriter, r *http.Request) {
@@ -176,109 +150,20 @@ func (h *AdminHandler) getFreeBuffGitHubCredentialLogin(w http.ResponseWriter, r
 func normalizeFreeBuffAutoLoginReq(req *freeBuffGitHubAutoLoginReq) error {
 	req.MethodID = strings.TrimSpace(req.MethodID)
 	if req.MethodID == "" {
-		req.MethodID = freeBuffGitHubLoginMethodAuto
+		req.MethodID = freeBuffGitHubLoginMethodProtocol
 	}
-	if req.MethodID != freeBuffGitHubLoginMethodAuto && req.MethodID != freeBuffGitHubLoginMethodProtocol {
+	if req.MethodID != freeBuffGitHubLoginMethodProtocol {
 		return fmt.Errorf("unsupported github login method")
 	}
-	req.Browser = strings.TrimSpace(req.Browser)
 	req.ProxyID = strings.TrimSpace(req.ProxyID)
 	req.Proxy = strings.TrimSpace(req.Proxy)
-	if req.Browser == "" {
-		req.Browser = defaultFreeBuffAutoLoginBrowser
-	}
-	if req.MethodID == freeBuffGitHubLoginMethodAuto && req.Browser != "camoufox" && req.Browser != "playwright" {
-		return fmt.Errorf("browser must be camoufox or playwright")
-	}
 	if req.TimeoutSeconds <= 0 {
 		req.TimeoutSeconds = defaultFreeBuffAutoLoginTimeoutSeconds
 	}
 	if req.TimeoutSeconds < 30 {
 		req.TimeoutSeconds = 30
 	}
-	if req.ManualTimeoutSeconds < 0 {
-		req.ManualTimeoutSeconds = 0
-	}
 	return nil
-}
-
-func (h *AdminHandler) runFreeBuffGitHubAutoLogin(ctx context.Context, req freeBuffGitHubAutoLoginReq, accountCount int) (*freeBuffGitHubAutoLoginResp, error) {
-	timeout := freeBuffAutoLoginRequestTimeout(req, accountCount)
-	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	headless := true
-	if req.Headless != nil {
-		headless = *req.Headless
-	}
-	args := []string{
-		h.freeBuffAutoLoginScript,
-		"--file", "-",
-		"--db", h.freeBuffAutoLoginDBPath,
-		"--profile-root", h.freeBuffAutoLoginProfileRoot,
-		"--browser", req.Browser,
-		"--timeout", strconv.Itoa(req.TimeoutSeconds),
-		"--manual-timeout", strconv.Itoa(req.ManualTimeoutSeconds),
-		"--json",
-	}
-	if headless {
-		args = append(args, "--headless")
-	} else {
-		args = append(args, "--headed")
-	}
-	if strings.TrimSpace(req.Proxy) != "" {
-		args = append(args, "--proxy", strings.TrimSpace(req.Proxy))
-	}
-	if strings.TrimSpace(req.ProxyID) != "" {
-		args = append(args, "--proxy-id", strings.TrimSpace(req.ProxyID))
-	}
-	if req.SkipRefresh {
-		args = append(args, "--skip-refresh")
-	}
-
-	cmd := exec.CommandContext(cmdCtx, h.freeBuffAutoLoginPython, args...)
-	cmd.Stdin = strings.NewReader(req.Credentials)
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	runErr := cmd.Run()
-	if result, parseErr := decodeFreeBuffAutoLoginSummary(stdout.Bytes()); parseErr == nil {
-		return result, nil
-	}
-	if errors.Is(cmdCtx.Err(), context.DeadlineExceeded) {
-		return nil, freeBuffAutoLoginHTTPError{
-			status:  http.StatusGatewayTimeout,
-			message: "freebuff github auto login timed out",
-		}
-	}
-	if runErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(runErr, &exitErr) && exitErr.ExitCode() == 2 {
-			return nil, freeBuffAutoLoginHTTPError{
-				status:  http.StatusBadRequest,
-				message: "invalid github credential input",
-			}
-		}
-		if errors.Is(runErr, exec.ErrNotFound) {
-			return nil, freeBuffAutoLoginHTTPError{
-				status:  http.StatusInternalServerError,
-				message: "freebuff auto login runtime unavailable",
-			}
-		}
-		if strings.TrimSpace(stderr.String()) != "" {
-			return nil, freeBuffAutoLoginHTTPError{
-				status:  http.StatusBadGateway,
-				message: "freebuff github auto login failed",
-			}
-		}
-		return nil, runErr
-	}
-	return nil, freeBuffAutoLoginHTTPError{
-		status:  http.StatusBadGateway,
-		message: "freebuff auto login returned invalid summary",
-	}
 }
 
 func (h *AdminHandler) runFreeBuffGitHubProtocolLogin(ctx context.Context, req freeBuffGitHubAutoLoginReq, items []string) (*freeBuffGitHubAutoLoginResp, error) {
@@ -510,41 +395,6 @@ func freeBuffProtocolMetadataKeySensitive(key string) bool {
 	return false
 }
 
-func freeBuffAutoLoginRequestTimeout(req freeBuffGitHubAutoLoginReq, accountCount int) time.Duration {
-	if accountCount < 1 {
-		accountCount = 1
-	}
-	perAccount := req.TimeoutSeconds + req.ManualTimeoutSeconds + 60
-	return time.Duration(accountCount*perAccount) * time.Second
-}
-
-func decodeFreeBuffAutoLoginSummary(out []byte) (*freeBuffGitHubAutoLoginResp, error) {
-	for i := len(out) - 1; i >= 0; i-- {
-		if out[i] != '{' {
-			continue
-		}
-		dec := json.NewDecoder(bytes.NewReader(out[i:]))
-		var result freeBuffGitHubAutoLoginResp
-		if err := dec.Decode(&result); err != nil {
-			continue
-		}
-		if strings.TrimSpace(string(out[i+int(dec.InputOffset()):])) != "" {
-			continue
-		}
-		if result.Status == "" {
-			continue
-		}
-		if result.Imported == nil {
-			result.Imported = []freeBuffGitHubAutoLoginImported{}
-		}
-		if result.Failures == nil {
-			result.Failures = []freeBuffGitHubAutoLoginFailure{}
-		}
-		return &result, nil
-	}
-	return nil, errors.New("freebuff auto login summary not found")
-}
-
 func (h *AdminHandler) startFreeBuffGitHubAutoLoginJob(req freeBuffGitHubAutoLoginReq, items []string) freeBuffGitHubAutoLoginResp {
 	now := time.Now()
 	job := &freeBuffAutoLoginJob{
@@ -563,16 +413,10 @@ func (h *AdminHandler) startFreeBuffGitHubAutoLoginJob(req freeBuffGitHubAutoLog
 	h.autoLoginMu.Unlock()
 
 	metadata := map[string]any{
-		"account_count":          len(items),
-		"method_id":              req.MethodID,
-		"timeout_seconds":        req.TimeoutSeconds,
-		"manual_timeout_seconds": req.ManualTimeoutSeconds,
-		"skip_refresh":           req.SkipRefresh,
-	}
-	if req.MethodID == freeBuffGitHubLoginMethodAuto {
-		metadata["browser"] = req.Browser
-		metadata["headless"] = freeBuffAutoLoginHeadless(req)
-		metadata["camoufox_geoip_preprobe"] = true
+		"account_count":   len(items),
+		"method_id":       req.MethodID,
+		"timeout_seconds": req.TimeoutSeconds,
+		"skip_refresh":    req.SkipRefresh,
 	}
 	if req.ProxyID != "" {
 		metadata["proxy_id"] = req.ProxyID
@@ -580,7 +424,7 @@ func (h *AdminHandler) startFreeBuffGitHubAutoLoginJob(req freeBuffGitHubAutoLog
 	if redactedProxy := proxypool.RedactProxyURL(req.Proxy); redactedProxy != "" {
 		metadata["proxy"] = redactedProxy
 	}
-	h.appendFreeBuffAutoLoginLog(job.id, systemlogs.LevelInfo, "job_accepted", freeBuffGitHubLoginLabel(req.MethodID)+" job accepted", metadata)
+	h.appendFreeBuffProtocolLoginLog(job.id, systemlogs.LevelInfo, "job_accepted", freeBuffGitHubLoginLabel(req.MethodID)+" job accepted", metadata)
 
 	go h.runFreeBuffGitHubAutoLoginJob(job.id, req, len(items), append([]string(nil), items...))
 	return result
@@ -591,29 +435,16 @@ func (h *AdminHandler) runFreeBuffGitHubAutoLoginJob(jobID string, req freeBuffG
 	publicError := ""
 	var result *freeBuffGitHubAutoLoginResp
 
-	startEvent := "sidecar_started"
-	startMessage := "GitHub auto-login sidecar started"
-	if req.MethodID == freeBuffGitHubLoginMethodProtocol {
-		startEvent = "protocol_started"
-		startMessage = "GitHub protocol-login started"
-	}
-	h.appendFreeBuffAutoLoginLog(jobID, systemlogs.LevelInfo, startEvent, startMessage, map[string]any{
+	h.appendFreeBuffProtocolLoginLog(jobID, systemlogs.LevelInfo, "protocol_started", "GitHub protocol-login started", map[string]any{
 		"account_count": accountCount,
 		"method_id":     req.MethodID,
-		"browser":       req.Browser,
 		"proxy_id":      req.ProxyID,
 	})
-	var out *freeBuffGitHubAutoLoginResp
-	var err error
-	if req.MethodID == freeBuffGitHubLoginMethodProtocol {
-		out, err = h.runFreeBuffGitHubProtocolLogin(context.Background(), req, items)
-	} else {
-		out, err = h.runFreeBuffGitHubAutoLogin(context.Background(), req, accountCount)
-	}
+	out, err := h.runFreeBuffGitHubProtocolLogin(context.Background(), req, items)
 	if err != nil {
 		publicError = freeBuffAutoLoginPublicError(err)
 		log.Printf("freebuff github login job %s method=%s failed: %s", jobID, req.MethodID, publicError)
-		h.appendFreeBuffAutoLoginLog(jobID, systemlogs.LevelError, "job_failed", publicError, map[string]any{
+		h.appendFreeBuffProtocolLoginLog(jobID, systemlogs.LevelError, "job_failed", publicError, map[string]any{
 			"account_count": accountCount,
 			"method_id":     req.MethodID,
 		})
@@ -622,18 +453,12 @@ func (h *AdminHandler) runFreeBuffGitHubAutoLoginJob(jobID string, req freeBuffG
 		result.MethodID = req.MethodID
 		redactFreeBuffAutoLoginSecrets(result, items)
 		summaryMetadata := freeBuffAutoLoginSummaryMetadata(result, accountCount)
-		completedEvent := "sidecar_completed"
-		completedMessage := "GitHub auto-login sidecar completed"
-		if req.MethodID == freeBuffGitHubLoginMethodProtocol {
-			completedEvent = "protocol_completed"
-			completedMessage = "GitHub protocol-login completed"
-		}
-		h.appendFreeBuffAutoLoginLog(jobID, freeBuffAutoLoginStatusLogLevel(result.Status, len(result.Failures)), completedEvent, completedMessage, summaryMetadata)
+		h.appendFreeBuffProtocolLoginLog(jobID, freeBuffAutoLoginStatusLogLevel(result.Status, len(result.Failures)), "protocol_completed", "GitHub protocol-login completed", summaryMetadata)
 		views, err := h.freeBuffAccountViewsByID(context.Background(), freeBuffAutoLoginAccountIDs(result.Imported))
 		if err != nil {
 			publicError = "load imported accounts failed"
 			log.Printf("freebuff github login job %s method=%s failed while loading accounts: %v", jobID, req.MethodID, err)
-			h.appendFreeBuffAutoLoginLog(jobID, systemlogs.LevelError, "job_failed", publicError, map[string]any{
+			h.appendFreeBuffProtocolLoginLog(jobID, systemlogs.LevelError, "job_failed", publicError, map[string]any{
 				"account_count": accountCount,
 				"cause":         err.Error(),
 				"method_id":     req.MethodID,
@@ -644,7 +469,7 @@ func (h *AdminHandler) runFreeBuffGitHubAutoLoginJob(jobID string, req freeBuffG
 			if status == "" {
 				status = "completed"
 			}
-			h.appendFreeBuffAutoLoginLog(jobID, freeBuffAutoLoginStatusLogLevel(status, len(result.Failures)), freeBuffAutoLoginStatusEvent(status, len(result.Failures)), freeBuffGitHubLoginLabel(req.MethodID)+" job finished", freeBuffAutoLoginSummaryMetadata(result, accountCount))
+			h.appendFreeBuffProtocolLoginLog(jobID, freeBuffAutoLoginStatusLogLevel(status, len(result.Failures)), freeBuffAutoLoginStatusEvent(status, len(result.Failures)), freeBuffGitHubLoginLabel(req.MethodID)+" job finished", freeBuffAutoLoginSummaryMetadata(result, accountCount))
 			log.Printf(
 				"freebuff github login job %s method=%s completed status=%s imported=%d failures=%d first_error=%q",
 				jobID,
@@ -668,18 +493,11 @@ func (h *AdminHandler) runFreeBuffGitHubAutoLoginJob(jobID string, req freeBuffG
 	h.autoLoginMu.Unlock()
 }
 
-func freeBuffAutoLoginHeadless(req freeBuffGitHubAutoLoginReq) bool {
-	if req.Headless == nil {
-		return true
-	}
-	return *req.Headless
-}
-
 func freeBuffGitHubLoginLabel(methodID string) string {
 	if methodID == freeBuffGitHubLoginMethodProtocol {
 		return "GitHub protocol-login"
 	}
-	return "GitHub auto-login"
+	return "GitHub login"
 }
 
 func freeBuffAutoLoginSummaryMetadata(result *freeBuffGitHubAutoLoginResp, accountCount int) map[string]any {
@@ -793,7 +611,7 @@ func freeBuffAutoLoginPublicError(err error) string {
 	if errors.As(err, &httpErr) {
 		return httpErr.message
 	}
-	return "freebuff github auto login failed"
+	return "freebuff github protocol login failed"
 }
 
 func freeBuffAutoLoginFirstFailure(failures []freeBuffGitHubAutoLoginFailure) string {

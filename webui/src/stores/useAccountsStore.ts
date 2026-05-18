@@ -29,8 +29,6 @@ interface AccountsState {
     sessionId: string,
     input: AccountLoginCompleteInput
   ) => Promise<AccountLoginPollResult>;
-  githubAutoLogin: (input: FreeBuffGitHubAutoLoginInput) => Promise<FreeBuffGitHubAutoLoginResult>;
-  githubAutoLoginStatus: (jobID: string) => Promise<FreeBuffGitHubAutoLoginResult>;
   githubProtocolLogin: (
     input: FreeBuffGitHubAutoLoginInput
   ) => Promise<FreeBuffGitHubAutoLoginResult>;
@@ -46,7 +44,7 @@ function upsertAccount(list: Account[], account: Account): Account[] {
   return list.map((item) => (item.id === account.id ? account : item));
 }
 
-function upsertFreeBuffAutoLoginAccounts(
+function upsertFreeBuffGitHubLoginAccounts(
   list: Account[],
   result: FreeBuffGitHubAutoLoginResult
 ): Account[] {
@@ -97,27 +95,15 @@ export const useAccountsStore = create<AccountsState>((set, get) => ({
     return result;
   },
 
-  githubAutoLogin: async (input) => {
-    const result = await freebuffApi.githubAutoLogin(input);
-    set({ list: upsertFreeBuffAutoLoginAccounts(get().list, result) });
-    return result;
-  },
-
-  githubAutoLoginStatus: async (jobID) => {
-    const result = await freebuffApi.githubAutoLoginStatus(jobID);
-    set({ list: upsertFreeBuffAutoLoginAccounts(get().list, result) });
-    return result;
-  },
-
   githubProtocolLogin: async (input) => {
     const result = await freebuffApi.githubProtocolLogin(input);
-    set({ list: upsertFreeBuffAutoLoginAccounts(get().list, result) });
+    set({ list: upsertFreeBuffGitHubLoginAccounts(get().list, result) });
     return result;
   },
 
   githubProtocolLoginStatus: async (jobID) => {
     const result = await freebuffApi.githubProtocolLoginStatus(jobID);
-    set({ list: upsertFreeBuffAutoLoginAccounts(get().list, result) });
+    set({ list: upsertFreeBuffGitHubLoginAccounts(get().list, result) });
     return result;
   },
 

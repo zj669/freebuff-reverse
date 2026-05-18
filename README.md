@@ -48,7 +48,7 @@ you own the accounts, credentials, network routes, and runtime data directory.
 - Request logging with response classification, token usage, phase timings, and
   redaction boundaries.
 - Proxy-pool import, binding, manual testing, and background health checks.
-- GitHub auto-login sidecar support for FreeBuff accounts.
+- GitHub protocol login support for FreeBuff accounts.
 - Docker image that embeds the React admin UI into the Go gateway binary.
 
 ## Architecture
@@ -181,14 +181,11 @@ traffic is occupying premium-capable capacity.
 For Docker deployment:
 
 - Docker Engine with the Docker Compose plugin.
-- Enough disk space for the published Python/browser runtime image used by
-  FreeBuff GitHub auto-login.
 
 For local development:
 
 - Go `1.24.1`.
 - Node.js `22` and npm for the `webui` build.
-- Python `3.12` if you use the FreeBuff auto-login sidecar locally.
 
 ## Quick Start With Docker
 
@@ -220,7 +217,6 @@ The default Compose deployment stores persistent runtime state under `./data`:
 - Auth keys.
 - Request logs and usage records.
 - Proxy-pool records.
-- Browser profiles used by FreeBuff GitHub auto-login.
 
 Keep `.env` and the configured data directory private.
 
@@ -395,7 +391,7 @@ internal/proxypool/       Proxy records, import, resolver, health checks
 internal/storage/         SQLite schema and connection setup
 webui/                    React + TypeScript admin console source
 web/                      Generated embedded single-file UI
-scripts/                  Smoke tests and FreeBuff auto-login sidecar
+scripts/                  Smoke tests and local utility scripts
 docs/                     Deployment and operations documentation
 ```
 
@@ -408,7 +404,7 @@ The admin console and backend repositories expose:
   timings.
 - Usage summaries by account and model.
 - Time-series metrics for traffic monitoring.
-- System logs from long-running operations such as auto-login and health checks.
+- System logs from long-running operations such as protocol login and health checks.
 
 Sensitive values such as credentials, auth keys, and proxy passwords should stay
 redacted at API and log boundaries.
@@ -419,8 +415,8 @@ redacted at API and log boundaries.
 - Set a strong `ADMIN_PASSWORD`; the default `admin` fallback is only for local
   development.
 - Create separate client `sk-...` keys for each client or integration.
-- Keep `.env`, SQLite databases, WAL/SHM files, browser profiles, HAR captures,
-  and logs out of public artifacts.
+- Keep `.env`, SQLite databases, WAL/SHM files, HAR captures, and logs out of
+  public artifacts.
 - Do not run multiple gateway containers against the same SQLite database path.
 - Review request logs before sharing them; they may contain prompt metadata or
   upstream error previews.
@@ -448,7 +444,7 @@ Common issues:
 | Client gets `401` | Create an auth key in the admin console and send it as `Bearer`, `x-api-key`, or `api-key`. |
 | Requests cannot acquire a session | Check FreeBuff account state, scheduler snapshot, quota status, and proxy binding health. |
 | Upstream calls are slow | Enable request transport reuse and use `FREEBUFF_RUN_SETUP_MODE=session_reuse`. |
-| Docker pull is slow | The published image includes browser dependencies for GitHub auto-login. |
+| Docker pull is slow | Check network throughput and registry availability; the default image no longer ships browser automation dependencies. |
 
 ## Contributing
 

@@ -245,7 +245,7 @@
   line-height: 1.5;
 }
 
-.githubAutoResult {
+.githubProtocolResult {
   display: flex;
   flex-direction: column;
   gap: $spacing-xs;
@@ -257,7 +257,7 @@
   color: var(--text);
 }
 
-.githubAutoJobID {
+.githubProtocolJobID {
   display: inline-flex;
   align-items: center;
   gap: $spacing-xs;
@@ -272,7 +272,7 @@
   }
 }
 
-.githubAutoFailureList {
+.githubProtocolFailureList {
   display: flex;
   flex-direction: column;
   gap: $spacing-xs;
@@ -281,7 +281,7 @@
   list-style: none;
 }
 
-.githubAutoFailureItem {
+.githubProtocolFailureItem {
   display: grid;
   grid-template-columns: minmax(80px, 0.35fr) minmax(0, 1fr);
   gap: $spacing-sm;
@@ -316,7 +316,7 @@
     padding: $spacing-md;
   }
 
-  .githubAutoFailureItem {
+  .githubProtocolFailureItem {
     grid-template-columns: 1fr;
   }
 

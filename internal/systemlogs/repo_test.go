@@ -17,13 +17,13 @@ func TestAppendListFiltersAndMetadata(t *testing.T) {
 	repo := NewRepo(db)
 	if err := repo.Append(Entry{
 		Level:     LevelInfo,
-		Component: "freebuff_auto_login",
+		Component: "freebuff_protocol_login",
 		Event:     "job_started",
 		Message:   "started",
 		JobID:     "job-a",
 		Metadata: map[string]any{
 			"account_count": 2,
-			"headless":      true,
+			"skip_refresh":  true,
 		},
 		CreatedAt: 100,
 	}); err != nil {
@@ -40,7 +40,7 @@ func TestAppendListFiltersAndMetadata(t *testing.T) {
 		t.Fatalf("append error: %v", err)
 	}
 
-	rows, err := repo.List(Query{Component: "freebuff_auto_login", JobID: "job-a", Limit: 10})
+	rows, err := repo.List(Query{Component: "freebuff_protocol_login", JobID: "job-a", Limit: 10})
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestAppendListFiltersAndMetadata(t *testing.T) {
 		t.Fatalf("rows = %d, want 1: %+v", len(rows), rows)
 	}
 	row := rows[0]
-	if row.Event != "job_started" || row.JobID != "job-a" || row.Metadata["headless"] != true {
+	if row.Event != "job_started" || row.JobID != "job-a" || row.Metadata["skip_refresh"] != true {
 		t.Fatalf("unexpected row: %+v", row)
 	}
 	if got := row.Metadata["account_count"]; got != float64(2) {

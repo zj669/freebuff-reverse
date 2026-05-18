@@ -151,7 +151,7 @@ export interface FreeBuffBatchRefreshResult {
 
 export interface FreeBuffGitHubAutoLoginInput {
   credentials: string;
-  method_id?: 'github_auto' | 'github_protocol';
+  method_id?: 'github_protocol';
   proxy_id?: string;
 }
 

@@ -34,6 +34,87 @@ http://127.0.0.1:30080/
 
 Log in with the `ADMIN_PASSWORD` from `.env`.
 
+## Pull-Only Deployment
+
+Use this path on a server that only needs to run the published image and does
+not need the source checkout.
+
+Create a deployment directory:
+
+```bash
+mkdir -p /opt/freebuff-reverse
+cd /opt/freebuff-reverse
+```
+
+Create `.env`:
+
+```bash
+cat > .env <<'EOF'
+ADMIN_PASSWORD=change-me-use-a-long-random-password
+FREEBUFF_REVERSE_PORT=30080
+FREEBUFF_REVERSE_DATA_DIR=./data
+TZ=Asia/Shanghai
+EOF
+```
+
+Create `docker-compose.yml`:
+
+```bash
+cat > docker-compose.yml <<'EOF'
+name: freebuff-reverse
+
+services:
+  freebuff-reverse:
+    image: ghcr.io/zj669/freebuff-reverse:latest
+    container_name: freebuff-reverse
+    restart: unless-stopped
+    environment:
+      LISTEN_ADDR: ":30080"
+      DB_PATH: "/data/freebuff-reverse.db"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env before starting}"
+      SESSION_WAIT_ON_FULL: "${SESSION_WAIT_ON_FULL:-true}"
+      SESSION_CREATE_MAX_PARALLEL_GLOBAL: "${SESSION_CREATE_MAX_PARALLEL_GLOBAL:-128}"
+      SESSION_CREATE_MAX_PARALLEL_PER_KEY: "${SESSION_CREATE_MAX_PARALLEL_PER_KEY:-32}"
+      SESSION_CREATE_MAX_PARALLEL_PER_MODEL: "${SESSION_CREATE_MAX_PARALLEL_PER_MODEL:-32}"
+      SESSION_CREATE_MAX_PARALLEL_PER_GROUP: "${SESSION_CREATE_MAX_PARALLEL_PER_GROUP:-96}"
+      FREEBUFF_MODEL_MAX_ACCOUNT_RATIO: "${FREEBUFF_MODEL_MAX_ACCOUNT_RATIO:-0.35}"
+      FREEBUFF_MODEL_BURST_ACCOUNT_RATIO: "${FREEBUFF_MODEL_BURST_ACCOUNT_RATIO:-0.10}"
+      TRANSPORT_REQUEST_REUSE: "${TRANSPORT_REQUEST_REUSE:-false}"
+      FREEBUFF_TRANSPORT_REUSE: "${FREEBUFF_TRANSPORT_REUSE:-false}"
+      FREEBUFF_TRANSPORT_REUSE_SCOPE: "${FREEBUFF_TRANSPORT_REUSE_SCOPE:-}"
+      FREEBUFF_RUN_SETUP_MODE: "${FREEBUFF_RUN_SETUP_MODE:-session_reuse}"
+      FREEBUFF_SESSION_RUN_MAX_AGE_MS: "${FREEBUFF_SESSION_RUN_MAX_AGE_MS:-3600000}"
+      TZ: "${TZ:-Asia/Shanghai}"
+    ports:
+      - "${FREEBUFF_REVERSE_PORT:-30080}:30080"
+    volumes:
+      - "${FREEBUFF_REVERSE_DATA_DIR:-./data}:/data"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:30080/"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+EOF
+```
+
+Pull and start:
+
+```bash
+docker compose pull
+docker compose up -d
+docker compose ps
+```
+
+The image currently published as `latest` is:
+
+```text
+ghcr.io/zj669/freebuff-reverse@sha256:63f7c7b2a2a9f737e604e9f5e6d2208b48dd4a4eeb5888c760fcb5130968a5f2
+```
+
+Pin the digest instead of `latest` in production if you want repeatable
+deployments.
+
 ## Upgrade
 
 ```bash
@@ -72,8 +153,6 @@ Docker-specific paths are already set in `docker-compose.yml`:
 ```text
 LISTEN_ADDR=:30080
 DB_PATH=/data/freebuff-reverse.db
-FREEBUFF_AUTO_LOGIN_SCRIPT=/app/scripts/freebuff_auto_login.py
-FREEBUFF_AUTO_LOGIN_PROFILE_ROOT=/data/freebuff-login-profiles
 ```
 
 ## Persistent Data
@@ -91,7 +170,6 @@ Important files:
 | `./data/freebuff-reverse.db` | SQLite database. |
 | `./data/freebuff-reverse.db-wal` | SQLite WAL file while the DB is active. |
 | `./data/freebuff-reverse.db-shm` | SQLite shared-memory file while the DB is active. |
-| `./data/freebuff-login-profiles/` | Browser profiles used by FreeBuff GitHub auto-login. |
 
 Do not run multiple containers against the same SQLite DB path.
 
@@ -128,7 +206,7 @@ rm -rf "${FREEBUFF_REVERSE_DATA_DIR:-./data}"
 ```
 
 Only run the reset command when you intentionally want to delete accounts,
-proxies, logs, auth keys, sessions, and browser profiles.
+proxies, logs, auth keys, and sessions.
 
 ## Backup And Restore
 
@@ -193,5 +271,5 @@ docker build -t ghcr.io/zj669/freebuff-reverse:latest .
 - Use a strong `ADMIN_PASSWORD`.
 - Keep `.env` private.
 - Keep the data directory private. It contains account credentials, request
-  logs, auth keys, proxy bindings, and browser profiles.
+  logs, auth keys, and proxy bindings.
 - Do not share one data directory across multiple running gateway containers.

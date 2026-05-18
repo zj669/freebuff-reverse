@@ -114,12 +114,6 @@ func main() {
 		api.WithProxyHealthcheckConfig(proxyCheckConfig),
 		api.WithAuthKeysRepo(authKeyRepo),
 		api.WithSystemLogsRepo(systemLogRepo),
-		api.WithFreeBuffAutoLoginConfig(
-			cfg.DBPath,
-			cfg.FreeBuffAutoLoginPython,
-			cfg.FreeBuffAutoLoginScript,
-			cfg.FreeBuffAutoLoginProfileRoot,
-		),
 	)
 	proxyHandler := api.NewProxyHandler(registry, runner)
 	adminAuth := api.NewAdminAuthenticator(cfg.AdminPassword, cfg.AdminSessionTTL)
@@ -166,9 +160,6 @@ type config struct {
 	WaitOnFull                       bool
 	AdminPassword                    string
 	AdminSessionTTL                  time.Duration
-	FreeBuffAutoLoginPython          string
-	FreeBuffAutoLoginScript          string
-	FreeBuffAutoLoginProfileRoot     string
 	TransportRequestReuse            bool
 	ProxyHealthcheckEnabled          bool
 	ProxyHealthcheckURL              string
@@ -183,14 +174,11 @@ type config struct {
 
 func loadConfig() config {
 	c := config{
-		ListenAddr:                   getenv("LISTEN_ADDR", ":30080"),
-		DBPath:                       getenv("DB_PATH", "./freebuff-reverse.db"),
-		WaitOnFull:                   getenv("SESSION_WAIT_ON_FULL", "false") == "true",
-		AdminPassword:                getenv("ADMIN_PASSWORD", "admin"),
-		AdminSessionTTL:              12 * time.Hour,
-		FreeBuffAutoLoginPython:      getenv("FREEBUFF_AUTO_LOGIN_PYTHON", "python3"),
-		FreeBuffAutoLoginScript:      getenv("FREEBUFF_AUTO_LOGIN_SCRIPT", "./scripts/freebuff_auto_login.py"),
-		FreeBuffAutoLoginProfileRoot: getenv("FREEBUFF_AUTO_LOGIN_PROFILE_ROOT", "./data/freebuff-login-profiles"),
+		ListenAddr:      getenv("LISTEN_ADDR", ":30080"),
+		DBPath:          getenv("DB_PATH", "./freebuff-reverse.db"),
+		WaitOnFull:      getenv("SESSION_WAIT_ON_FULL", "false") == "true",
+		AdminPassword:   getenv("ADMIN_PASSWORD", "admin"),
+		AdminSessionTTL: 12 * time.Hour,
 		TransportRequestReuse: getenvBool("TRANSPORT_REQUEST_REUSE", false) ||
 			getenvBool("FREEBUFF_TRANSPORT_REUSE", false) ||
 			getenv("FREEBUFF_TRANSPORT_REUSE_SCOPE", "") == "request",

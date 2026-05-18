@@ -18,7 +18,6 @@ import (
 const (
 	freebuffCredentialMethodID = "credential"
 	freebuffGitHubMethodID     = "github"
-	freebuffGitHubAutoMethodID = "github_auto"
 	freebuffLoginUserAgent     = "ai-sdk/openai-compatible/2.0.42/codebuff"
 	freebuffLoginPollSeconds   = 3
 )
@@ -51,18 +50,6 @@ func (a *Adapter) AccountAuthMethods() []channels.AccountAuthMethod {
 			Kind:               channels.AccountAuthKindExternalLink,
 			CompletionMode:     channels.AccountLoginCompletionPoll,
 			RequiresCredential: false,
-		},
-		{
-			ID:                    freebuffGitHubAutoMethodID,
-			Label:                 "GitHub Auto",
-			Description:           "Batch login FreeBuff with GitHub credentials and TOTP seed",
-			Kind:                  channels.AccountAuthKindCredential,
-			RequiresCredential:    true,
-			CredentialInputMode:   channels.AccountCredentialInputModeGitHubAuto,
-			CredentialPlaceholder: "github_user----github_password----totp_secret",
-			CredentialImportHint:  "Paste one GitHub credential triple per line. The local sidecar receives credentials through stdin and stores only the FreeBuff token.",
-			CredentialDropTitle:   "Drop GitHub credential file or click to select",
-			CredentialDropHint:    "One github_user----github_password----totp_secret per line",
 		},
 		{
 			ID:                    freebuffGitHubProtocolMethodID,

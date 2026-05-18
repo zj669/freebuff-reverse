@@ -23,7 +23,7 @@
 | [Database Guidelines](./database-guidelines.md) | SQLite + embedded schema, repo pattern, query conventions | Filled |
 | [Error Handling](./error-handling.md) | Sentinel + wrap pattern, boundary translation, JSON error shape | Filled |
 | [Logging Guidelines](./logging-guidelines.md) | Two-track logs (process vs request_logs), what NOT to log | Filled |
-| [Deployment Guidelines](./deployment-guidelines.md) | Docker image, Compose env, persistent data, browser sidecar runtime | Filled |
+| [Deployment Guidelines](./deployment-guidelines.md) | Docker image, Compose env, persistent data, protocol-login runtime | Filled |
 | [Admin Usage Analytics](./admin-usage-analytics.md) | `/api/admin/usage/*`, request log metadata, account usage rollups, SPA fallback | Filled |
 | [FreeBuffReverse Backend Contracts](./freebuffreverse-contracts.md) | FreeBuff-only admin contracts, no legacy compatibility, scheduler/account/session response rules | Filled |
 | [Provider Integration Boundaries](./provider-integration-boundaries.md) | Third-party provider/adapter isolation, sync vs stream paths, retry/finalization boundaries | Filled |

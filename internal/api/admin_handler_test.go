@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -753,142 +752,7 @@ func TestRefreshFreeBuffAccountPersistsUpstreamState(t *testing.T) {
 	}
 }
 
-func TestFreeBuffGitHubAutoLoginRunsSidecarThroughStdin(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "freebuff-auto-login.db")
-	db, err := storage.Open(dbPath)
-	if err != nil {
-		t.Fatalf("open storage: %v", err)
-	}
-	defer db.Close()
-
-	repo := accounts.NewRepo(db)
-	proxyRepo := proxypool.NewRepo(db)
-	proxy := &proxypool.Record{
-		Name:         "US 01",
-		ProxyURL:     "socks5://user:secret@example.com:1080",
-		IsActive:     true,
-		HealthStatus: proxypool.HealthHealthy,
-	}
-	if err := proxyRepo.Create(proxy); err != nil {
-		t.Fatalf("create proxy: %v", err)
-	}
-	account := &accounts.Record{
-		ID:         "acc-auto-1",
-		ChannelID:  freebuffstate.ChannelID,
-		Name:       "Ada",
-		Credential: "freebuff-token",
-		IsActive:   true,
-		Metadata: map[string]any{
-			"auth_method":  "github_auto",
-			"github_login": "ada",
-		},
-	}
-	if err := repo.Create(account); err != nil {
-		t.Fatalf("create account: %v", err)
-	}
-
-	argsPath := filepath.Join(dir, "args.txt")
-	stdinPath := filepath.Join(dir, "stdin.txt")
-	scriptPath := filepath.Join(dir, "fake_auto_login.sh")
-	script := fmt.Sprintf(`#!/bin/sh
-printf '%%s\n' "$@" > %q
-cat > %q
-printf 'sidecar log before json\n'
-printf '{"status":"ok","imported":[{"username":"ada","account_id":"acc-auto-1","status":"created","refreshed":true,"elapsed_ms":12}],"failures":[]}\n'
-`, argsPath, stdinPath)
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatalf("write sidecar: %v", err)
-	}
-
-	handler := NewAdminHandler(
-		nil,
-		accounts.NewPool(repo),
-		nil,
-		nil,
-		nil,
-		nil,
-		WithFreeBuffAutoLoginConfig(dbPath, "/bin/sh", scriptPath, filepath.Join(dir, "profiles")),
-		WithProxyPoolRepo(proxyRepo),
-	)
-	credentials := "ada----pw-secret----totp-secret"
-	body, err := json.Marshal(map[string]any{"credentials": credentials, "proxy_id": proxy.ID})
-	if err != nil {
-		t.Fatalf("marshal body: %v", err)
-	}
-	req := httptest.NewRequest(http.MethodPost, "/api/admin/freebuff/accounts/github-auto-login", strings.NewReader(string(body)))
-	rec := httptest.NewRecorder()
-
-	handler.FreeBuffGitHubAutoLogin(rec, req)
-
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	var decoded freeBuffGitHubAutoLoginResp
-	if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if decoded.JobID == "" || decoded.Status != "running" || decoded.Completed {
-		t.Fatalf("initial response = %+v, want running job", decoded)
-	}
-
-	var final freeBuffGitHubAutoLoginResp
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		pollReq := httptest.NewRequest(http.MethodGet, "/api/admin/freebuff/accounts/github-auto-login/"+decoded.JobID, nil)
-		pollReq.SetPathValue("jobID", decoded.JobID)
-		pollRec := httptest.NewRecorder()
-		handler.GetFreeBuffGitHubAutoLogin(pollRec, pollReq)
-		if pollRec.Code != http.StatusOK {
-			t.Fatalf("poll status = %d body=%s", pollRec.Code, pollRec.Body.String())
-		}
-		if err := json.Unmarshal(pollRec.Body.Bytes(), &final); err != nil {
-			t.Fatalf("decode poll response: %v", err)
-		}
-		if final.Completed {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("job did not complete; latest = %+v", final)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	response := rec.Body.String() + "\n" + fmt.Sprintf("%+v", final)
-	if strings.Contains(response, "pw-secret") || strings.Contains(response, "totp-secret") || strings.Contains(response, "freebuff-token") {
-		t.Fatalf("response leaked secret: %s", response)
-	}
-	decoded = final
-	if decoded.Status != "ok" || len(decoded.Imported) != 1 || decoded.Imported[0].AccountID != account.ID {
-		t.Fatalf("unexpected response: %+v", decoded)
-	}
-	if len(decoded.Accounts) != 1 || decoded.Accounts[0].ID != account.ID {
-		t.Fatalf("accounts = %+v, want imported account view", decoded.Accounts)
-	}
-
-	argsBytes, err := os.ReadFile(argsPath)
-	if err != nil {
-		t.Fatalf("read args: %v", err)
-	}
-	argsText := string(argsBytes)
-	if strings.Contains(argsText, "pw-secret") || strings.Contains(argsText, "totp-secret") {
-		t.Fatalf("credentials leaked into argv: %s", argsText)
-	}
-	if !strings.Contains(argsText, "--file\n-\n") || !strings.Contains(argsText, "--db\n"+dbPath+"\n") {
-		t.Fatalf("sidecar args missing stdin/db flags: %s", argsText)
-	}
-	if !strings.Contains(argsText, "--proxy-id\n"+proxy.ID+"\n") {
-		t.Fatalf("sidecar args missing proxy id: %s", argsText)
-	}
-	stdinBytes, err := os.ReadFile(stdinPath)
-	if err != nil {
-		t.Fatalf("read stdin: %v", err)
-	}
-	if string(stdinBytes) != credentials {
-		t.Fatalf("stdin = %q, want credentials", string(stdinBytes))
-	}
-}
-
-func TestFreeBuffGitHubProtocolLoginRunsThroughRouteWithoutSidecarOrProxy(t *testing.T) {
+func TestFreeBuffGitHubProtocolLoginRunsThroughRouteWithoutProxy(t *testing.T) {
 	dir := t.TempDir()
 	db, err := storage.Open(filepath.Join(dir, "freebuff-protocol-login.db"))
 	if err != nil {
@@ -917,11 +781,6 @@ func TestFreeBuffGitHubProtocolLoginRunsThroughRouteWithoutSidecarOrProxy(t *tes
 		t.Fatalf("register adapter: %v", err)
 	}
 
-	sidecarMarker := filepath.Join(dir, "sidecar-ran")
-	sidecarPath := filepath.Join(dir, "sidecar.sh")
-	if err := os.WriteFile(sidecarPath, []byte(fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 99\n", sidecarMarker)), 0o755); err != nil {
-		t.Fatalf("write sidecar: %v", err)
-	}
 	handler := NewAdminHandler(
 		registry,
 		accounts.NewPool(accountRepo),
@@ -929,7 +788,6 @@ func TestFreeBuffGitHubProtocolLoginRunsThroughRouteWithoutSidecarOrProxy(t *tes
 		nil,
 		nil,
 		fakeTransport{},
-		WithFreeBuffAutoLoginConfig(filepath.Join(dir, "unused.db"), "/bin/sh", sidecarPath, filepath.Join(dir, "profiles")),
 		WithSystemLogsRepo(systemLogRepo),
 	)
 	mux := BuildRouter(handler, NewProxyHandler(registry, nil), nil, nil, nil)
@@ -969,9 +827,6 @@ func TestFreeBuffGitHubProtocolLoginRunsThroughRouteWithoutSidecarOrProxy(t *tes
 	}
 	if adapter.protocolCalls != 1 || len(adapter.protocolRaw) != 1 || adapter.protocolRaw[0] != credentials {
 		t.Fatalf("protocol calls/raw = %d/%+v", adapter.protocolCalls, adapter.protocolRaw)
-	}
-	if _, err := os.Stat(sidecarMarker); !os.IsNotExist(err) {
-		t.Fatalf("protocol login executed sidecar marker err=%v", err)
 	}
 
 	records, err := accountRepo.ListByChannel(freebuffstate.ChannelID)
@@ -1186,46 +1041,33 @@ func waitFreeBuffGitHubProtocolJobViaMux(t *testing.T, mux http.Handler, jobID s
 	}
 }
 
-func TestFreeBuffGitHubAutoLoginRejectsMissingProxy(t *testing.T) {
-	db, err := storage.Open(filepath.Join(t.TempDir(), "auto-login-missing-proxy.db"))
-	if err != nil {
-		t.Fatalf("open storage: %v", err)
-	}
-	defer db.Close()
+func TestFreeBuffGitHubAutoLoginRoutesAreRemoved(t *testing.T) {
+	handler := NewAdminHandler(nil, accounts.NewPool(accounts.NewRepo(nil)), nil, nil, nil, nil)
+	mux := BuildRouter(handler, NewProxyHandler(nil, nil), nil, nil, nil)
 
-	accountRepo := accounts.NewRepo(db)
-	handler := NewAdminHandler(
-		nil,
-		accounts.NewPool(accountRepo),
-		nil,
-		nil,
-		nil,
-		nil,
-	)
-	body, err := json.Marshal(map[string]any{"credentials": "ada----pw-secret----totp-secret"})
-	if err != nil {
-		t.Fatalf("marshal body: %v", err)
-	}
-	req := httptest.NewRequest(http.MethodPost, "/api/admin/freebuff/accounts/github-auto-login", strings.NewReader(string(body)))
-	rec := httptest.NewRecorder()
-
-	handler.FreeBuffGitHubAutoLogin(rec, req)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d body=%s, want 400", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "proxy is required") {
-		t.Fatalf("body = %s, want proxy required error", rec.Body.String())
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{method: http.MethodPost, path: "/api/admin/freebuff/accounts/github-auto-login"},
+		{method: http.MethodGet, path: "/api/admin/freebuff/accounts/github-auto-login/job-a"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s %s status = %d body=%s, want 404", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
 	}
 }
 
-func TestFreeBuffGitHubAutoLoginRejectsEmptyCredentials(t *testing.T) {
+func TestFreeBuffGitHubProtocolLoginRejectsEmptyCredentials(t *testing.T) {
 	handler := NewAdminHandler(nil, accounts.NewPool(accounts.NewRepo(nil)), nil, nil, nil, nil)
 	body := strings.NewReader(`{"credentials":"  "}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/admin/freebuff/accounts/github-auto-login", body)
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/freebuff/accounts/github-protocol-login", body)
 	rec := httptest.NewRecorder()
 
-	handler.FreeBuffGitHubAutoLogin(rec, req)
+	handler.FreeBuffGitHubProtocolLogin(rec, req)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d body=%s, want 400", rec.Code, rec.Body.String())
@@ -1263,7 +1105,7 @@ func TestListSystemLogsFiltersByJob(t *testing.T) {
 	systemLogRepo := systemlogs.NewRepo(db)
 	if err := systemLogRepo.Append(systemlogs.Entry{
 		Level:     systemlogs.LevelWarn,
-		Component: "freebuff_auto_login",
+		Component: freeBuffProtocolLoginLogComponent,
 		Event:     "job_partial_failed",
 		Message:   "partial",
 		JobID:     "job-a",
@@ -1273,7 +1115,7 @@ func TestListSystemLogsFiltersByJob(t *testing.T) {
 	}
 	if err := systemLogRepo.Append(systemlogs.Entry{
 		Level:     systemlogs.LevelInfo,
-		Component: "freebuff_auto_login",
+		Component: freeBuffProtocolLoginLogComponent,
 		Event:     "job_completed",
 		Message:   "done",
 		JobID:     "job-b",
@@ -1283,7 +1125,7 @@ func TestListSystemLogsFiltersByJob(t *testing.T) {
 	}
 
 	handler := NewAdminHandler(nil, nil, nil, nil, nil, nil, WithSystemLogsRepo(systemLogRepo))
-	req := httptest.NewRequest(http.MethodGet, "/api/admin/system-logs?component=freebuff_auto_login&job_id=job-a&limit=100", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/admin/system-logs?component="+freeBuffProtocolLoginLogComponent+"&job_id=job-a&limit=100", nil)
 	rec := httptest.NewRecorder()
 
 	handler.ListSystemLogs(rec, req)
@@ -1309,7 +1151,7 @@ func TestAppendSystemLogRedactsOAuthQueryValues(t *testing.T) {
 
 	systemLogRepo := systemlogs.NewRepo(db)
 	handler := NewAdminHandler(nil, nil, nil, nil, nil, nil, WithSystemLogsRepo(systemLogRepo))
-	handler.appendFreeBuffAutoLoginLog("job-a", systemlogs.LevelWarn, "job_partial_failed", "failed url=https://freebuff.com/login?auth_code=secret-code", map[string]any{
+	handler.appendFreeBuffProtocolLoginLog("job-a", systemlogs.LevelWarn, "job_partial_failed", "failed url=https://freebuff.com/login?auth_code=secret-code", map[string]any{
 		"first_failure": "callback url=https://freebuff.com/login?auth_code=secret-code&ok=1",
 	})
 

@@ -13,7 +13,6 @@ const (
 	AccountLoginCompletionManualCallback = "manual_callback"
 
 	AccountCredentialInputModeImport         = "import"
-	AccountCredentialInputModeGitHubAuto     = "github_auto"
 	AccountCredentialInputModeGitHubProtocol = "github_protocol"
 )
 

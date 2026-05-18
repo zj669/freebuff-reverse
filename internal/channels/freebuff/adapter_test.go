@@ -1916,8 +1916,8 @@ func TestTokenUsage(t *testing.T) {
 func TestAccountAuthMethodsExposeCredentialAndGitHub(t *testing.T) {
 	a := New()
 	methods := a.AccountAuthMethods()
-	if len(methods) != 4 {
-		t.Fatalf("method count = %d, want 4", len(methods))
+	if len(methods) != 3 {
+		t.Fatalf("method count = %d, want 3", len(methods))
 	}
 	if methods[0].ID != "credential" || !methods[0].RequiresCredential || methods[0].CredentialInputMode != channels.AccountCredentialInputModeImport {
 		t.Fatalf("unexpected credential method: %+v", methods[0])
@@ -1925,11 +1925,8 @@ func TestAccountAuthMethodsExposeCredentialAndGitHub(t *testing.T) {
 	if methods[1].ID != "github" || methods[1].CompletionMode != channels.AccountLoginCompletionPoll {
 		t.Fatalf("unexpected github method: %+v", methods[1])
 	}
-	if methods[2].ID != "github_auto" || !methods[2].RequiresCredential || methods[2].CredentialInputMode != channels.AccountCredentialInputModeGitHubAuto {
-		t.Fatalf("unexpected github auto method: %+v", methods[2])
-	}
-	if methods[3].ID != "github_protocol" || !methods[3].RequiresCredential || methods[3].CredentialInputMode != channels.AccountCredentialInputModeGitHubProtocol {
-		t.Fatalf("unexpected github protocol method: %+v", methods[3])
+	if methods[2].ID != "github_protocol" || !methods[2].RequiresCredential || methods[2].CredentialInputMode != channels.AccountCredentialInputModeGitHubProtocol {
+		t.Fatalf("unexpected github protocol method: %+v", methods[2])
 	}
 }
 

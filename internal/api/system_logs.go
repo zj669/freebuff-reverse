@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	systemLogMessageMaxBytes  = 1000
-	systemLogMetadataMaxBytes = 500
+	systemLogMessageMaxBytes          = 1000
+	systemLogMetadataMaxBytes         = 500
+	freeBuffProtocolLoginLogComponent = "freebuff_protocol_login"
 )
 
 var systemLogSensitiveQueryRE = regexp.MustCompile(`(?i)([?&](?:auth_code|code|state|token|authToken|fingerprintHash)=)[^&\s"']+`)
@@ -54,10 +55,10 @@ func (h *AdminHandler) appendSystemLog(entry systemlogs.Entry) {
 	}
 }
 
-func (h *AdminHandler) appendFreeBuffAutoLoginLog(jobID, level, event, message string, metadata map[string]any) {
+func (h *AdminHandler) appendFreeBuffProtocolLoginLog(jobID, level, event, message string, metadata map[string]any) {
 	h.appendSystemLog(systemlogs.Entry{
 		Level:     level,
-		Component: "freebuff_auto_login",
+		Component: freeBuffProtocolLoginLogComponent,
 		Event:     event,
 		Message:   message,
 		JobID:     strings.TrimSpace(jobID),

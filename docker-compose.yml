@@ -16,9 +16,6 @@ services:
       SESSION_CREATE_MAX_PARALLEL_PER_GROUP: "${SESSION_CREATE_MAX_PARALLEL_PER_GROUP:-96}"
       FREEBUFF_MODEL_MAX_ACCOUNT_RATIO: "${FREEBUFF_MODEL_MAX_ACCOUNT_RATIO:-0.35}"
       FREEBUFF_MODEL_BURST_ACCOUNT_RATIO: "${FREEBUFF_MODEL_BURST_ACCOUNT_RATIO:-0.10}"
-      FREEBUFF_AUTO_LOGIN_PYTHON: "python"
-      FREEBUFF_AUTO_LOGIN_SCRIPT: "/app/scripts/freebuff_auto_login.py"
-      FREEBUFF_AUTO_LOGIN_PROFILE_ROOT: "/data/freebuff-login-profiles"
       TRANSPORT_REQUEST_REUSE: "${TRANSPORT_REQUEST_REUSE:-false}"
       FREEBUFF_TRANSPORT_REUSE: "${FREEBUFF_TRANSPORT_REUSE:-false}"
       FREEBUFF_TRANSPORT_REUSE_SCOPE: "${FREEBUFF_TRANSPORT_REUSE_SCOPE:-}"
@@ -33,7 +30,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:30080/', timeout=5).read(1)\"",
+          "wget -q -O /dev/null http://127.0.0.1:30080/",
         ]
       interval: 30s
       timeout: 10s

@@ -238,11 +238,9 @@ FreeBuff admin endpoints:
 
 FreeBuff batch account onboarding:
 
-- Browser-driven GitHub OAuth onboarding belongs in an operator-side sidecar script, not in the long-running Go API process.
-- The sidecar may use Camoufox/Playwright to complete the normal provider login flow, then import the returned FreeBuff token directly into SQLite.
-- The sidecar must never persist GitHub passwords, TOTP seeds, one-time TOTP codes, or raw login status responses containing `authToken`.
+- GitHub OAuth credential onboarding uses the Go protocol-login path, not browser automation.
+- The protocol-login path must never persist GitHub passwords, TOTP seeds, one-time TOTP codes, cookies, OAuth codes/states, or raw login status responses containing `authToken`.
 - Device verification, CAPTCHA, passkey, and other explicit GitHub user-verification steps must be surfaced as operator-action states, not bypassed in service code.
-- GitHub's one-time "Verify your two-factor authentication settings" interstitial is not a security bypass requirement; the sidecar may click the visible `skip 2FA verification` option and continue to the normal OAuth authorization page.
 
 #### 3. Contracts
 

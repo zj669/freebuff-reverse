@@ -25,7 +25,7 @@ GET  /api/admin/freebuff/models
 GET  /api/admin/freebuff/accounts
 POST /api/admin/freebuff/accounts/{id}/refresh
 POST /api/admin/freebuff/accounts/refresh
-POST /api/admin/freebuff/accounts/github-auto-login
+POST /api/admin/freebuff/accounts/github-protocol-login
 GET  /api/admin/freebuff/proxies
 POST /api/admin/freebuff/proxies
 POST /api/admin/freebuff/proxies/import
@@ -249,8 +249,8 @@ Premium sessions are model-bound, so burst pressure must be scoped to the reques
 
 ### 1. Scope / Trigger
 
-- Trigger: backend work changes proxy-pool storage, account import/update contracts, FreeBuff GitHub auto-login, session acquisition, or FreeBuff upstream transport profile construction.
-- Applies to `internal/proxypool`, `internal/api` admin handlers, `internal/session`, `internal/channels/freebuff`, `scripts/freebuff_auto_login.py`, and the SQLite schema.
+- Trigger: backend work changes proxy-pool storage, account import/update contracts, FreeBuff GitHub protocol-login, session acquisition, or FreeBuff upstream transport profile construction.
+- Applies to `internal/proxypool`, `internal/api` admin handlers, `internal/session`, `internal/channels/freebuff`, and the SQLite schema.
 - This is a cross-layer contract: one selected pool proxy can be bound to imported accounts, and later upstream calls for those accounts must use the bound proxy unless the binding is changed or cleared.
 
 ### 2. Signatures
@@ -366,7 +366,7 @@ Account binding request fields:
 }
 ```
 
-FreeBuff GitHub auto-login request field:
+FreeBuff GitHub protocol-login request field:
 
 ```json
 {
@@ -388,10 +388,10 @@ Account/admin response summary:
 }
 ```
 
-Sidecar import script arguments:
+Protocol-login transport profile:
 
 ```text
-scripts/freebuff_auto_login.py --proxy <full-proxy-url> --proxy-id <proxy-entry-id>
+TransportProfile.ProxyURL = <full-proxy-url>
 ```
 
 ### 3. Contracts
@@ -412,7 +412,7 @@ scripts/freebuff_auto_login.py --proxy <full-proxy-url> --proxy-id <proxy-entry-
 - Failed probes, non-2xx/3xx responses, timeouts, and panics set `unhealthy`, clear `latency_ms`, update `last_checked_at`, write a sanitized `last_error`, and increment `failure_count`.
 - Probe errors and skipped-import inputs must redact proxy passwords before reaching API responses, logs, or frontend state.
 - Manual credential import uses one selected proxy for every account created by that import request. Operators can later change individual account bindings from account edit.
-- GitHub auto-login resolves `proxy_id` server-side, passes the full URL to the sidecar as `--proxy`, and passes the stable ID as `--proxy-id` so imported accounts persist the same binding.
+- GitHub protocol-login resolves `proxy_id` server-side, passes the full URL through `TransportProfile.ProxyURL`, and persists the stable ID so imported accounts keep the same binding.
 - Existing accounts without `proxy_id` use direct transport.
 - Missing or disabled bound proxies are explicit unavailable states. Do not silently fall back to direct transport for an account that has a binding.
 - Session creation resolves account metadata before creating the upstream session. If a bound proxy is unavailable, that account is excluded as unavailable and another eligible account may be tried.
@@ -438,8 +438,7 @@ scripts/freebuff_auto_login.py --proxy <full-proxy-url> --proxy-id <proxy-entry-
 | Account create/update references disabled proxy | 400/409 style admin error; do not persist a newly selected disabled binding. |
 | Existing account has disabled or deleted bound proxy | Render `proxy_binding.status = "disabled"` or `"missing"` and block upstream use for that account. |
 | Account has no proxy binding | Use direct transport and render no active binding. |
-| GitHub auto-login receives `proxy_id` | Resolve to full URL server-side and pass both `--proxy` and `--proxy-id` to the sidecar. |
-| Sidecar receives `--proxy` without `--proxy-id` | Use the proxy for browser/login only; do not create a pool binding. |
+| GitHub protocol-login receives `proxy_id` | Resolve to full URL server-side, pass it via `TransportProfile.ProxyURL`, and persist the selected proxy id on imported accounts. |
 | Admin response would include full proxy credentials | Redact/drop before JSON response, logs, usage events, and UI tables. |
 
 ### 5. Good/Base/Bad Cases
@@ -466,7 +465,7 @@ scripts/freebuff_auto_login.py --proxy <full-proxy-url> --proxy-id <proxy-entry-
 - API handler tests assert single duplicate proxy creation returns 409.
 - API handler tests assert manual proxy test updates health/location fields and returns no full credentials.
 - FreeBuff adapter/session tests proving resolved proxy URLs reach session creation, account refresh, chat, stream, ads, run setup, and finalization transport profiles.
-- Sidecar or smoke tests proving GitHub auto-login receives `--proxy-id` and persists `metadata.proxy_id`.
+- Protocol-login or smoke tests proving GitHub login receives the optional proxy profile and persists `metadata.proxy_id`.
 - Frontend type-check/build tests proving typed `proxy_binding`, proxy health fields, and import skipped counts are consumed instead of parsing raw metadata in pages.
 - Browser E2E should import a proxy list twice and assert the second import reports skipped duplicates while row count stays unchanged.
 - Runtime smoke test on a fresh SQLite DB that creates a proxy, creates/imports an account with `proxy_id`, and verifies admin account views expose only redacted binding data.

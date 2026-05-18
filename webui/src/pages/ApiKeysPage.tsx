@@ -19,7 +19,7 @@ import type { AuthKey, FreeBuffProxy, FreeBuffProxyInput, SystemLogEntry } from 
 import styles from './OperationsConsole.module.scss';
 
 const defaultSystemLogFilter = {
-  component: 'freebuff_auto_login',
+  component: 'freebuff_protocol_login',
   level: '',
   job_id: '',
   limit: '100',
@@ -327,8 +327,8 @@ export function ApiKeysPage() {
   };
 
   const systemLogComponentText = (component: string) => {
-    if (component === 'freebuff_auto_login') {
-      return t('settings.systemLogs.component.freebuffAutoLogin');
+    if (component === 'freebuff_protocol_login') {
+      return t('settings.systemLogs.component.freebuffProtocolLogin');
     }
     if (component === 'proxy_pool') return t('settings.systemLogs.component.proxyPool');
     if (component === 'system') return t('settings.systemLogs.component.system');
@@ -657,8 +657,8 @@ export function ApiKeysPage() {
             options={[
               { value: '', label: t('common.all') },
               {
-                value: 'freebuff_auto_login',
-                label: t('settings.systemLogs.component.freebuffAutoLogin'),
+                value: 'freebuff_protocol_login',
+                label: t('settings.systemLogs.component.freebuffProtocolLogin'),
               },
               { value: 'proxy_pool', label: t('settings.systemLogs.component.proxyPool') },
               { value: 'system', label: t('settings.systemLogs.component.system') },

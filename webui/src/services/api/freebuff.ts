@@ -44,15 +44,6 @@ export const freebuffApi = {
     ),
   refreshAccounts: () =>
     apiClient.post<FreeBuffBatchRefreshResult>('/api/admin/freebuff/accounts/refresh'),
-  githubAutoLogin: (input: FreeBuffGitHubAutoLoginInput) =>
-    apiClient.post<FreeBuffGitHubAutoLoginResult>(
-      '/api/admin/freebuff/accounts/github-auto-login',
-      input
-    ),
-  githubAutoLoginStatus: (jobID: string) =>
-    apiClient.get<FreeBuffGitHubAutoLoginResult>(
-      `/api/admin/freebuff/accounts/github-auto-login/${encodeURIComponent(jobID)}`
-    ),
   githubProtocolLogin: (input: FreeBuffGitHubAutoLoginInput) =>
     apiClient.post<FreeBuffGitHubAutoLoginResult>(
       '/api/admin/freebuff/accounts/github-protocol-login',

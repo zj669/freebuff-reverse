@@ -35,8 +35,6 @@ func BuildRouter(
 	mux.HandleFunc("DELETE /api/admin/freebuff/proxies/{id}", requireAdmin(admin.DeleteFreeBuffProxy))
 	mux.HandleFunc("GET /api/admin/freebuff/accounts", requireAdmin(admin.ListFreeBuffAccounts))
 	mux.HandleFunc("GET /api/admin/freebuff/scheduler", requireAdmin(admin.ListFreeBuffScheduler))
-	mux.HandleFunc("POST /api/admin/freebuff/accounts/github-auto-login", requireAdmin(admin.FreeBuffGitHubAutoLogin))
-	mux.HandleFunc("GET /api/admin/freebuff/accounts/github-auto-login/{jobID}", requireAdmin(admin.GetFreeBuffGitHubAutoLogin))
 	mux.HandleFunc("POST /api/admin/freebuff/accounts/github-protocol-login", requireAdmin(admin.FreeBuffGitHubProtocolLogin))
 	mux.HandleFunc("GET /api/admin/freebuff/accounts/github-protocol-login/{jobID}", requireAdmin(admin.GetFreeBuffGitHubProtocolLogin))
 	mux.HandleFunc("POST /api/admin/freebuff/accounts/refresh", requireAdmin(admin.RefreshFreeBuffAccounts))
