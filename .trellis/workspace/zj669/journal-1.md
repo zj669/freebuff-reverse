@@ -611,3 +611,36 @@ Added traffic monitor auto-refresh, covered concurrent transport reuse, and impl
 ### Next Steps
 
 - None - task complete
+
+
+## Session 15: GitHub protocol login
+
+**Date**: 2026-05-18
+**Task**: GitHub protocol login
+**Branch**: `main`
+
+### Summary
+
+Implemented standalone FreeBuff GitHub protocol login, added explicit API/UI entrypoint, tests, and live verification.
+
+### Main Changes
+
+(Add details)
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `7b1a173` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
