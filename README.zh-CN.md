@@ -192,6 +192,52 @@ docker compose up -d
 docker compose ps
 ```
 
+如果服务器上没有源码仓库，也可以直接拉取已发布镜像部署：
+
+```bash
+mkdir -p /opt/freebuff-reverse
+cd /opt/freebuff-reverse
+
+cat > .env <<'EOF'
+ADMIN_PASSWORD=change-me-use-a-long-random-password
+FREEBUFF_REVERSE_PORT=30080
+FREEBUFF_REVERSE_DATA_DIR=./data
+TZ=Asia/Shanghai
+EOF
+
+cat > docker-compose.yml <<'EOF'
+name: freebuff-reverse
+
+services:
+  freebuff-reverse:
+    image: ghcr.io/zj669/freebuff-reverse:latest
+    container_name: freebuff-reverse
+    restart: unless-stopped
+    environment:
+      LISTEN_ADDR: ":30080"
+      DB_PATH: "/data/freebuff-reverse.db"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env before starting}"
+      TZ: "${TZ:-Asia/Shanghai}"
+    ports:
+      - "${FREEBUFF_REVERSE_PORT:-30080}:30080"
+    volumes:
+      - "${FREEBUFF_REVERSE_DATA_DIR:-./data}:/data"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:30080/"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+EOF
+
+docker compose pull
+docker compose up -d
+docker compose ps
+```
+
+更完整的 pull-only 部署模板、运行参数和 digest 固定方式见
+[docs/deployment/docker.md](docs/deployment/docker.md#pull-only-deployment)。
+
 打开管理控制台：
 
 ```text
@@ -216,9 +262,6 @@ http://127.0.0.1:30080/
 docker compose pull
 docker compose up -d
 ```
-
-也可以在没有源码仓库的服务器上直接拉取已发布镜像部署，完整示例见
-[docs/deployment/docker.md](docs/deployment/docker.md#pull-only-deployment)。
 
 ### 首次配置
 
